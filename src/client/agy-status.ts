@@ -6,7 +6,7 @@
  * plain rows and parsed notices, so this file is directly unit-testable.
  */
 
-/** The four terminal states plus the live/stale-inference bucket. */
+/** The four terminal states plus the live/stale-inference buckets. */
 export type AgyOutcome = 'running' | 'completed' | 'failed' | 'cancelled' | 'unknown'
 
 /** One `subagentCatalog` projection row, narrowed to external members. */
@@ -22,6 +22,12 @@ export interface AgyCatalogRow {
 export interface AgySettlement {
   readonly senderSessionId: string
   readonly stopReason?: string
+  /**
+   * Text blocks after the summary block, in original order. Includes partial
+   * output, the closing-message marker and diagnostic; this module does not
+   * try to recognise diagnostic formats.
+   */
+  readonly body: readonly string[]
 }
 
 /** One rendered row; `label` is always a non-empty display name. */
@@ -33,12 +39,53 @@ export interface AgyStatusRow {
   readonly outcome: AgyOutcome
 }
 
-/** Matches the plugin's volatile `agyTimeoutMs` default (10 minutes). */
-export const DEFAULT_AGY_TIMEOUT_MS = 600_000
-/** Grace after the agy deadline before a silent row becomes "unknown". */
+/** Grace after the caller-supplied background deadline before a silent row becomes "unknown". */
 export const AGY_STALE_GRACE_MS = 60_000
 /** Keep the panel bounded; the catalog itself is append-only. */
 export const AGY_MAX_ROWS = 20
+
+/** History facts needed to distinguish "settled outside the window" from "still running". */
+export interface AgyHistoryWindow {
+  /** The current page has more (older) messages — the settlement may be outside the window. */
+  readonly truncated: boolean
+  /** `record.event.time` of the oldest loaded message (Unix ms), or null when none loaded. */
+  readonly earliestTime: number | null
+}
+
+/**
+ * Seen-settlement cache, keyed by (sessionId, senderSessionId). Lives for the
+ * page lifetime, so a settlement read once cannot regress to "running" when a
+ * later page no longer contains it (R7).
+ */
+export interface AgySettlementCache {
+  /** Remember a settlement; for the same pair the latest one wins. */
+  see(sessionId: string, settlement: AgySettlement): void
+  /** All remembered settlements for a session, in first-seen key order. */
+  list(sessionId: string): readonly AgySettlement[]
+  /** Forget one session's entries, or all of them when omitted. */
+  clear(sessionId?: string): void
+}
+
+/** Create an empty in-memory settlement cache. */
+export function createSettlementCache(): AgySettlementCache {
+  const bySession = new Map<string, Map<string, AgySettlement>>()
+  return {
+    see(sessionId, settlement) {
+      if (typeof sessionId !== 'string' || typeof settlement?.senderSessionId !== 'string') return
+      let bySender = bySession.get(sessionId)
+      if (bySender === undefined) { bySender = new Map(); bySession.set(sessionId, bySender) }
+      bySender.set(settlement.senderSessionId, settlement)
+    },
+    list(sessionId) {
+      const bySender = bySession.get(sessionId)
+      return bySender === undefined ? [] : [...bySender.values()]
+    },
+    clear(sessionId) {
+      if (sessionId === undefined) bySession.clear()
+      else bySession.delete(sessionId)
+    },
+  }
+}
 
 /** Same stopReason triad the TUI panel uses (T25/externalStopOutcome). */
 export function outcomeOf(stopReason: string | undefined): 'completed' | 'failed' | 'cancelled' {
@@ -48,10 +95,24 @@ export function outcomeOf(stopReason: string | undefined): 'completed' | 'failed
   return 'failed'
 }
 
+/** Collect the text values of the content blocks after the summary block (index 0). */
+function bodyAfterSummary(content: unknown): readonly string[] {
+  if (!Array.isArray(content)) return []
+  const body: string[] = []
+  for (let index = 1; index < content.length; index++) {
+    const block = content[index]
+    if (block === null || typeof block !== 'object') continue
+    const candidate = block as { type?: unknown; text?: unknown }
+    if (candidate.type === 'text' && typeof candidate.text === 'string') body.push(candidate.text)
+  }
+  return body
+}
+
 /**
  * Parse the payload of one `user/message` event. The host's settlement notice
  * is a durable user message whose `source.kind` is `subagent-settled`; only
- * notices carrying a sender id can be reconciled with a catalog row.
+ * notices carrying a sender id can be reconciled with a catalog row. Its body
+ * is every text block after the summary block, kept in original order.
  */
 export function parseSettlement(eventData: unknown): AgySettlement | undefined {
   if (eventData === null || typeof eventData !== 'object') return undefined
@@ -62,20 +123,29 @@ export function parseSettlement(eventData: unknown): AgySettlement | undefined {
   return {
     senderSessionId: candidate.senderSessionId,
     stopReason: typeof candidate.stopReason === 'string' ? candidate.stopReason : undefined,
+    body: bodyAfterSummary((eventData as { content?: unknown }).content),
   }
 }
 
 /**
  * Fold catalog discoveries and settlements into at most `AGY_MAX_ROWS` rows.
  * Rows are de-duplicated by id (newest `createdAt` wins), sorted newest first.
- * A settlement always wins over the timeout fallback; without one a row stays
- * "running" until `createdAt + timeoutMs + AGY_STALE_GRACE_MS`, then "unknown".
+ * `settlements` must already include cached settlements seen on earlier pages
+ * plus the current page's notices; a settlement always wins over both stale
+ * inferences. With no settlement: a truncated page whose oldest message is
+ * newer than the row means the notice fell outside the window (unknown);
+ * otherwise a row stays "running" until
+ * `createdAt + backgroundTimeoutMs + AGY_STALE_GRACE_MS`, then "unknown".
+ * `backgroundTimeoutMs` is supplied by the caller (the `list` response's
+ * `agyBackgroundTimeoutMs`): no 600_000 default lives here. When omitted the
+ * deadline inference is simply disabled rather than guessed.
  */
 export function reduceAgyStatus(
   catalog: readonly AgyCatalogRow[],
   settlements: readonly AgySettlement[],
   now: number,
-  timeoutMs: number = DEFAULT_AGY_TIMEOUT_MS,
+  backgroundTimeoutMs: number = Number.POSITIVE_INFINITY,
+  history?: AgyHistoryWindow,
 ): AgyStatusRow[] {
   const byId = new Map<string, AgyCatalogRow>()
   for (const row of catalog) {
@@ -95,9 +165,17 @@ export function reduceAgyStatus(
   const rows: AgyStatusRow[] = []
   for (const row of byId.values()) {
     const settlement = settledById.get(row.id)
-    const outcome: AgyOutcome = settlement !== undefined
-      ? outcomeOf(settlement.stopReason)
-      : now > row.createdAt + timeoutMs + AGY_STALE_GRACE_MS ? 'unknown' : 'running'
+    let outcome: AgyOutcome
+    if (settlement !== undefined) {
+      outcome = outcomeOf(settlement.stopReason)
+    } else if (history?.truncated === true && history.earliestTime !== null && row.createdAt < history.earliestTime) {
+      // First entry already newer than the row: a settlement, if any, is above the window.
+      outcome = 'unknown'
+    } else if (now > row.createdAt + backgroundTimeoutMs + AGY_STALE_GRACE_MS) {
+      outcome = 'unknown'
+    } else {
+      outcome = 'running'
+    }
     rows.push({
       id: row.id,
       label: row.label || row.name || row.id,
