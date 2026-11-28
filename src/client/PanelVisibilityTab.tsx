@@ -13,6 +13,9 @@ export function PanelVisibilityTab({ subscribe, getSnapshot, set, language }: Pa
   // config value: `checked` is derived from the live snapshot on every render,
   // so a refused write simply falls back to whatever the snapshot still says.
   const [inFlight, setInFlight] = useState(0)
+  // Error state only: it never caches a switch value. The checkbox stays a pure
+  // projection of the snapshot; the alert clears on the next successful write.
+  const [writeFailed, setWriteFailed] = useState(false)
   const unavailable = snapshot.status !== 'ready' || !snapshot.writable
   const busy = inFlight > 0
   const rows: readonly { field: PanelVisibilityField; title: string; desc: string }[] = [
@@ -23,7 +26,7 @@ export function PanelVisibilityTab({ subscribe, getSnapshot, set, language }: Pa
     if (unavailable) return
     setInFlight(count => count + 1)
     void Promise.resolve(set(field, next))
-      .catch(() => false)
+      .then(ok => { setWriteFailed(ok === false) }, () => { setWriteFailed(true) })
       .finally(() => { setInFlight(count => Math.max(0, count - 1)) })
   }
   return (
@@ -45,6 +48,7 @@ export function PanelVisibilityTab({ subscribe, getSnapshot, set, language }: Pa
           <p className={styles.desc}>{row.desc}</p>
         </div>
       ))}
+      {writeFailed && <p className={styles.hint} role="alert">{t.writeFailed}</p>}
       {unavailable && <p className={styles.hint} role="status">{t.disabledHint}</p>}
     </div>
   )

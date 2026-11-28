@@ -144,9 +144,10 @@ const registrations = new Map()
 const cleanups = []
 const navigation = []
 let listLanguage
-module.exports.apply({
+const clientCtx = {
   effect(effect) { cleanups.push(effect()) },
   configForms,
+  inject(deps, callback) { if (deps.includes('configForms')) callback(clientCtx) },
   slots: { inject(_slot, callback) { cleanups.push(callback()) }, register(options, component) { const key = `${options.name}:${options.key ?? options.id ?? ''}`; registrations.set(key, { options, component }); return () => registrations.delete(key) } },
   layout: { selectPanel(id) { navigation.push(id) } },
   sessions: {
@@ -210,7 +211,8 @@ module.exports.apply({
     },
     subagents: { async interruptByUser() { return { ok: true, value: { accepted: true } } } },
   },
-})
+}
+module.exports.apply(clientCtx)
 // Registration now waits for the one-shot presets-list bootstrap; missing
 // sidebar fields deliberately keep both tabs visible.
 await new Promise(resolve => setImmediate(resolve))
@@ -479,13 +481,24 @@ console.log('Client state and compiled slot/component checks passed (patches, dr
 // --- Live sidebar visibility: conditional registration following `list.sidebar` (A6/A7). ---
 // The vm sandbox above has no timers, so this harness supplies a manually ticked
 // interval to drive the resync path deterministically without waiting 3 seconds.
-function mountLive({ sidebar = { presets: true, agy: true }, failBootstrap = false } = {}) {
+function mountLive({ sidebar = { presets: true, agy: true }, failBootstrap = false, withoutSettings = false } = {}) {
   const cleanups = []
   const registrations = new Map()
   const timers = new Map()
   let timerSeq = 0
   let listCalls = 0
   let next = { ...list, language: 'zh', sidebar }
+  let formSnapshot = { status: 'ready', value: {}, user: {}, base: undefined, revision: 1, writable: true }
+  const formListeners = new Set()
+  const localForms = {
+    get() {
+      return {
+        getSnapshot: () => formSnapshot,
+        subscribe(listener) { formListeners.add(listener); return () => formListeners.delete(listener) },
+        async set() { return true },
+      }
+    },
+  }
   let hookIndex = 0
   const states = []
   const refs = []
@@ -524,7 +537,10 @@ function mountLive({ sidebar = { presets: true, agy: true }, failBootstrap = fal
       return { ok: true, value: { ok: true, value: next } }
     } } },
     remote: {},
-    configForms,
+    ...(withoutSettings ? {} : {
+      configForms: localForms,
+      inject(deps, callback) { if (deps.includes('configForms')) callback(ctx) },
+    }),
   }
   const sandbox = {
     __PRESETS_CSS__: css, __AGY_CSS__: '', __SETTINGS_CSS__: '', document,
@@ -552,6 +568,10 @@ function mountLive({ sidebar = { presets: true, agy: true }, failBootstrap = fal
     tabs,
     activePanel() { return shallowNodes(main().component(main().options.inject())).find(node => node.props?.role === 'tabpanel')?.props.id },
     listCalls: () => listCalls,
+    notifyForm(patch) {
+      formSnapshot = { ...formSnapshot, ...patch }
+      for (const listener of [...formListeners]) listener()
+    },
     timerCount: () => timers.size,
     dispose() { for (const cleanup of cleanups.reverse()) cleanup() },
   }
@@ -633,3 +653,35 @@ function mountLive({ sidebar = { presets: true, agy: true }, failBootstrap = fal
 }
 
 console.log('Live conditional sidebar registration checks passed (tab toggling, recovery, fail-open and disposal).')
+
+// --- optional configForms: settings tab is additive, never a hard dependency ---
+{
+  const live = mountLive({ withoutSettings: true })
+  await live.ready()
+  assert.equal(live.registrations.has('main:subagent-presets'), true, 'no configForms must not block the main panel')
+  assert.equal(live.registrations.has('sidebar.panellist:subagent-presets'), true, 'no configForms must not block the sidebar')
+  assert.equal(live.registrations.has('settings.plugins.tab:dsh-subagent-registry'), false, 'no settings tab without configForms')
+  live.dispose()
+  console.log('PASS optional settings: hosts without configForms keep both main panels')
+}
+
+// --- config-form notifications resync the sidebar without the 3s poll --------
+{
+  const live = mountLive()
+  await live.ready()
+  const before = live.listCalls()
+  live.setSidebar({ presets: false, agy: true })
+  live.notifyForm({ user: { hidePresetsEntry: true } })
+  await new Promise(resolve => setImmediate(resolve))
+  assert.equal(live.listCalls(), before + 1, 'a settings write triggers an immediate list re-read')
+  assert.equal(live.injected().showPresets, false, 'sidebar follows the settings toggle without a poll tick')
+  assert.equal(live.registrations.has('settings.plugins.tab:dsh-subagent-registry'), true)
+  // Bound accessors must be stable across slot re-injection (useSyncExternalStore).
+  const face = live.registrations.get('settings.plugins.tab:dsh-subagent-registry').options.inject()
+  const again = live.registrations.get('settings.plugins.tab:dsh-subagent-registry').options.inject()
+  assert.equal(again.subscribe, face.subscribe, 'subscribe identity stays stable')
+  assert.equal(again.getSnapshot, face.getSnapshot, 'getSnapshot identity stays stable')
+  assert.equal(again.set, face.set, 'set identity stays stable')
+  live.dispose()
+  console.log('PASS immediate resync: config-form notifications drive the sidebar; bound accessors are stable')
+}

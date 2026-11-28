@@ -174,4 +174,42 @@ for (const overrides of [{ status: 'loading' }, { status: 'unavailable' }, { wri
 assert.equal(panelVisibilityStringsFor('zh').tabLabel, '子智能体面板')
 assert.equal(panelVisibilityStringsFor('en').tabLabel, 'Subagent panel')
 
+// --- failed writes show a transient alert and never cache a switch value -----
+{
+  face = makeFace({ value: { hidePresetsEntry: false }, user: {} }, () => false)
+  nodes = render(face)
+  checkbox(nodes, 'hidePresetsEntry').props.onChange({ target: { checked: true } })
+  await flush()
+  nodes = render(face)
+  const alert = nodes.find(node => node.props?.role === 'alert')
+  assert.ok(alert, 'a refused write (set => false) shows role=alert')
+  assert.equal(alert.props.children, panelVisibilityStringsFor('zh').writeFailed)
+  assert.equal(checkbox(nodes, 'hidePresetsEntry').props.checked, false, 'the checkbox remains snapshot-derived')
+  face.setSnapshot({ user: { hidePresetsEntry: true } })
+  assert.equal(checkbox(render(face), 'hidePresetsEntry').props.checked, true, 'snapshot refresh still wins')
+
+  face = makeFace({ value: { hideAgyEntry: false }, user: {} }, () => { throw new Error('offline') })
+  nodes = render(face)
+  checkbox(nodes, 'hideAgyEntry').props.onChange({ target: { checked: true } })
+  await flush()
+  assert.ok(render(face).some(node => node.props?.role === 'alert'), 'a rejecting set shows the same alert')
+
+  // The next successful write clears the alert.
+  let ok = true
+  face = makeFace({ value: { hideAgyEntry: false }, user: {} }, () => ok)
+  nodes = render(face)
+  checkbox(nodes, 'hideAgyEntry').props.onChange({ target: { checked: true } })
+  await flush()
+  assert.equal(render(face).some(node => node.props?.role === 'alert'), false)
+  ok = false
+  checkbox(render(face), 'hideAgyEntry').props.onChange({ target: { checked: true } })
+  await flush()
+  assert.ok(render(face).some(node => node.props?.role === 'alert'))
+  ok = true
+  checkbox(render(face), 'hideAgyEntry').props.onChange({ target: { checked: true } })
+  await flush()
+  assert.equal(render(face).some(node => node.props?.role === 'alert'), false, 'a later success clears the alert')
+  console.log('PASS write failure: transient role=alert and no cached switch value')
+}
+
 console.log('client-panel-visibility: PASS — snapshot-only switches, per-key writes, snapshot follow, busy and disabled states')

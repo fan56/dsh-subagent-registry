@@ -8,6 +8,8 @@ export type PanelVisibilityField = typeof PANEL_VISIBILITY_FIELDS[number];
 export interface PanelVisibilityConfig {
     hidePresetsEntry?: boolean;
     hideAgyEntry?: boolean;
+    /** Plugin-level UI language; the browser locale is only a fallback. */
+    language?: Language;
 }
 /** Bound face of the shared Host config form; no config value is cached here. */
 export interface PanelVisibilityTabFace {

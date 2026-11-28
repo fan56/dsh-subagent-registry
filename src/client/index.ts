@@ -30,7 +30,10 @@ export const PANEL_LABEL = '子智能体'
 const SETTINGS_NAMESPACE = 'dsh-subagent-registry'
 /** Visibility re-read rhythm, aligned with the agy controller's own background poll. */
 const RESYNC_MS = 3_000
-export const inject = ['slots', 'layout', 'connection', 'remote', 'remote.session', 'remote.subagents', 'sessions', 'configForms']
+// `configForms` is deliberately NOT a top-level dependency: hosts without the
+// optional settings package must still activate both main panels. The settings
+// tab is registered through an optional sub-injection below.
+export const inject = ['slots', 'layout', 'connection', 'remote', 'remote.session', 'remote.subagents', 'sessions']
 
 interface PanelVisibility {
   showPresets: boolean
@@ -236,27 +239,58 @@ export function apply(ctx: Context & { readonly connection: ConnectionHandle }):
   const fallbackLanguage: Language = browserLanguage?.toLowerCase().startsWith('en') ? 'en' : 'zh'
   let agyBackgroundTimeoutMs: number | undefined
   const agyController = new AgyController(agyClientOf(ctx, () => agyBackgroundTimeoutMs), fallbackLanguage)
-  // The shared config form is the single source for both panel-visibility
-  // switches. Bound accessors keep useSyncExternalStore identities stable.
-  const visibilityForm = ctx.configForms.get<PanelVisibilityConfig>(SETTINGS_NAMESPACE)
+  // Bridge from the optional config-form service to the unconditional sidebar
+  // effect: notifications are forwarded to every subscriber, so a settings-page
+  // toggle resyncs the entry immediately without any shadow visibility state.
+  const visibilityListeners = new Set<() => void>()
+  const subscribeVisibility = (listener: () => void): (() => void) => {
+    visibilityListeners.add(listener)
+    return () => { visibilityListeners.delete(listener) }
+  }
 
-  // Always registered: hiding both tabs only unregisters the sidebar entry,
-  // never the settings page that lets a person bring them back.
-  ctx.effect(() => {
-    const dispose = ctx.slots.inject('settings.plugins.tab', () => ctx.slots.register({
-      name: 'settings.plugins.tab',
-      id: SETTINGS_NAMESPACE,
-      order: 60,
-      label: panelVisibilityStringsFor(fallbackLanguage).tabLabel,
-      inject: (): PanelVisibilityTabFace => ({
-        subscribe: listener => visibilityForm.subscribe(listener),
-        getSnapshot: () => visibilityForm.getSnapshot(),
-        set: (field, value) => visibilityForm.set(field, value),
-        language: fallbackLanguage,
-      }),
-    }, PanelVisibilityTab))
-    return () => { dispose?.() }
-  }, 'subagent-registry: plugin settings tab')
+  // The settings tab is OPTIONAL: a host without `configForms` keeps the main
+  // panels and the sidebar. Bound accessors are created once per injection so
+  // useSyncExternalStore sees stable subscribe/getSnapshot identities.
+  ctx.inject?.(['configForms'], (settingsCtx: Context) => {
+    const visibilityForm = settingsCtx.configForms.get<PanelVisibilityConfig>(SETTINGS_NAMESPACE)
+    const subscribe = (listener: () => void): (() => void) => visibilityForm.subscribe(listener)
+    const getSnapshot = (): ReturnType<typeof visibilityForm.getSnapshot> => visibilityForm.getSnapshot()
+    const set = (field: string, value: unknown): Promise<boolean> => visibilityForm.set(field, value)
+    const configuredLanguage = (): Language => {
+      const snapshot = visibilityForm.getSnapshot()
+      const read = (layer: unknown): unknown => layer !== null && typeof layer === 'object'
+        ? (layer as { language?: unknown }).language : undefined
+      const raw = read(snapshot.user) ?? read(snapshot.value)
+      return raw !== undefined && (LANGUAGES as readonly unknown[]).includes(raw) ? raw as Language : fallbackLanguage
+    }
+
+    // Hiding both tabs only unregisters the sidebar entry, never this settings
+    // page that lets a person bring them back.
+    settingsCtx.effect(() => {
+      let activeLanguage = configuredLanguage()
+      const registerTab = (language: Language) => settingsCtx.slots.inject('settings.plugins.tab', () => settingsCtx.slots.register({
+        name: 'settings.plugins.tab',
+        id: SETTINGS_NAMESPACE,
+        order: 60,
+        label: panelVisibilityStringsFor(language).tabLabel,
+        inject: (): PanelVisibilityTabFace => ({ subscribe, getSnapshot, set, language: configuredLanguage() }),
+      }, PanelVisibilityTab))
+      let disposeTab = registerTab(activeLanguage)
+      // Snapshot changes also drive the sidebar; a late-arriving plugin language
+      // re-registers the tab label so the configured language wins over the
+      // browser fallback.
+      const unsubForm = visibilityForm.subscribe(() => {
+        for (const listener of [...visibilityListeners]) listener()
+        const next = configuredLanguage()
+        if (next !== activeLanguage) {
+          activeLanguage = next
+          disposeTab?.()
+          disposeTab = registerTab(next)
+        }
+      })
+      return () => { unsubForm(); disposeTab?.() }
+    }, 'subagent-registry: plugin settings tab')
+  })
 
   ctx.effect(() => {
     const style = document.createElement('style')
@@ -349,6 +383,9 @@ export function apply(ctx: Context & { readonly connection: ConnectionHandle }):
         // A failed re-read keeps the last known visibility rather than tearing down the entry.
       }
     }
+    // Settings-page writes notify through the config form immediately; the poll
+    // below stays as the fallback for external config edits.
+    const unsubVisibility = subscribeVisibility(() => { void resync() })
 
     void (async () => {
       // First frame keeps the fail-open bootstrap: a failed read or a reply
@@ -372,6 +409,7 @@ export function apply(ctx: Context & { readonly connection: ConnectionHandle }):
     })()
     return () => {
       disposed = true
+      unsubVisibility()
       if (poll !== undefined) clearInterval(poll)
       unregisterAll()
     }

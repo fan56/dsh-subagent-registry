@@ -823,6 +823,7 @@ export interface PanelVisibilityStrings {
   hideAgyTitle: string
   hideAgyDesc: string
   disabledHint: string
+  writeFailed: string
 }
 
 const panelVisibilityZh: PanelVisibilityStrings = {
@@ -832,6 +833,7 @@ const panelVisibilityZh: PanelVisibilityStrings = {
   hideAgyTitle: '隐藏「外部任务」tab',
   hideAgyDesc: '即时生效；对应配置键 hideAgyEntry（默认 false）。',
   disabledHint: '配置尚未就绪或不可写，开关暂不可用。',
+  writeFailed: '写入失败，开关已恢复为配置值。请重试。',
 }
 
 const panelVisibilityEn: PanelVisibilityStrings = {
@@ -841,6 +843,7 @@ const panelVisibilityEn: PanelVisibilityStrings = {
   hideAgyTitle: 'Hide the "External tasks" tab',
   hideAgyDesc: 'Applies immediately; config key hideAgyEntry (default false).',
   disabledHint: 'Settings are not ready or writable; the switches are disabled.',
+  writeFailed: 'Write failed; the switch was restored to its configured value. Please retry.',
 }
 
 /** New ru/es entries intentionally use English placeholders until translated. */

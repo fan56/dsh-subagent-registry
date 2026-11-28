@@ -190,6 +190,7 @@ export interface PanelVisibilityStrings {
     hideAgyTitle: string;
     hideAgyDesc: string;
     disabledHint: string;
+    writeFailed: string;
 }
 /** Unknown or missing languages fall back to Chinese; ru/es use their English placeholder tables. */
 export declare function panelVisibilityStringsFor(lang: Language | undefined): PanelVisibilityStrings;

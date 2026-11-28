@@ -218,7 +218,7 @@ assert.deepEqual(switchDisableRules({ saving: true }).disabled, switchDisableRul
 const uiEntries = [
   {
     id: 'engineer', version: 'v1', fields: { display_name: 'Engineer' }, body: '', source: '', structured: true,
-    switches: { model: 'p/chosen', thinking: 'high' },
+    switches: { enable: true, model: 'p/chosen', thinking: 'high' },
     effective: effective({ model: 'p/eff', thinking: 'medium' }),
   },
   {
@@ -318,6 +318,7 @@ assert.deepEqual(
 const engineerTexts = textOf(stripNodes(uiNodes, 'engineer'))
 for (const label of ['跟随 · 前台', '跟随 · 关', '跟随 · 不限']) assert.ok(engineerTexts.includes(label), `missing effective label ${label}`)
 assert.equal(fieldFor(uiNodes, 'engineer', 'model').props['data-overridden'], 'true')
+assert.equal(fieldFor(uiNodes, 'engineer', 'enable').props['data-overridden'], undefined, 'binary enable never shows the overridden mark')
 assert.equal(fieldFor(uiNodes, 'engineer', 'dispatch').props['data-overridden'], undefined)
 assert.ok(engineerTexts.includes('已指定'))
 for (const key of CLIENT_SWITCH_KEYS) assert.ok(controlFor(uiNodes, 'engineer', key).props['aria-label'], `${key} needs an aria-label`)
@@ -383,3 +384,84 @@ const callsBeforeDispose = calls.length
 assert.equal(await controller.switchSet('engineer', { model: 'p/after-dispose' }), undefined)
 assert.equal(calls.length, callsBeforeDispose, 'disposed controller ignores the write without touching the client')
 console.log('Client switch controller checks passed (optimistic writes, rollback, serialization, authoritative snapshot, load merge, greying rules, inline strip UI).')
+
+// --- P1-1: text/number inputs keep an edit-only draft (no RPC per keystroke) --
+{
+  const stripBundle = await build({
+    absWorkingDir: root, entryPoints: ['src/client/AgentSwitchStrip.tsx'],
+    outfile: resolve(root, 'client-switch-strip-test.js'), bundle: true, write: false,
+    format: 'cjs', platform: 'browser', packages: 'external', jsx: 'automatic',
+    loader: { '.module.css': 'local-css' },
+  })
+  const stripJs = stripBundle.outputFiles.find(file => file.path.endsWith('.js')).text
+  const hookStates = []
+  let hookIndex = 0
+  const statefulReact = {
+    ...react,
+    useState(initial) {
+      const at = hookIndex++
+      if (!(at in hookStates)) hookStates[at] = typeof initial === 'function' ? initial() : initial
+      return [hookStates[at], next => { hookStates[at] = typeof next === 'function' ? next(hookStates[at]) : next }]
+    },
+  }
+  const stripModule = { exports: {} }
+  runInNewContext(stripJs, {
+    module: stripModule, exports: stripModule.exports,
+    require(id) {
+      if (id === 'react') return statefulReact
+      if (id === 'react/jsx-runtime') return { jsx: element, jsxs: element, Fragment: 'Fragment' }
+      throw new Error(`Unexpected bundled dependency ${id}`)
+    },
+  })
+  const { AgentSwitchStrip } = stripModule.exports
+  const onChangeCalls = []
+  const view = {
+    values: { enable: true, model: 'gemini-4-neon' }, pending: [], saving: false,
+    updatedElsewhere: false, effective: effective({ model: 'gemini-4-neon' }),
+  }
+  const builtin = { modelOptions: [{ value: 'gemini-4-neon', name: 'Neon' }] }
+  const renderStrip = () => { hookIndex = 0; return descendants(AgentSwitchStrip({ row: { id: 'agy', displayName: 'AGY' }, view, builtin, language: 'en', onChange: (...args) => onChangeCalls.push(...args) })) }
+  let stripNodes = renderStrip()
+  const toggle = stripNodes.find(node => node.props?.type === 'button' && node.props?.children === 'Custom input')
+  assert.ok(toggle, 'built-in row renders a custom-input toggle')
+  toggle.props.onClick()
+  stripNodes = renderStrip()
+  const textInput = stripNodes.find(node => node.props?.type === 'text' && node.props?.['data-switch-key'] === 'model')
+  assert.ok(textInput, 'custom-input toggle reveals a text input')
+  textInput.props.onChange({ target: { value: 'c' } })
+  stripNodes = renderStrip()
+  assert.equal(stripNodes.find(node => node.props?.['data-switch-key'] === 'model').props.value, 'c', 'draft shows typed text')
+  assert.equal(onChangeCalls.length, 0, 'a keystroke must not submit a patch')
+  stripNodes.find(node => node.props?.['data-switch-key'] === 'model').props.onChange({ target: { value: 'claude-sonnet-5-5' } })
+  assert.equal(onChangeCalls.length, 0, 'more keystrokes still do not submit')
+  stripNodes = renderStrip()
+  stripNodes.find(node => node.props?.['data-switch-key'] === 'model').props.onBlur()
+  assert.deepEqual(JSON.parse(JSON.stringify(onChangeCalls)), [{ model: 'claude-sonnet-5-5' }], 'blur commits exactly once')
+  // Escape discards the draft and restores the snapshot value without a write.
+  stripNodes = renderStrip()
+  stripNodes.find(node => node.props?.['data-switch-key'] === 'model').props.onChange({ target: { value: 'discard-me' } })
+  stripNodes = renderStrip()
+  stripNodes.find(node => node.props?.['data-switch-key'] === 'model').props.onKeyDown({ key: 'Escape', preventDefault() {} })
+  stripNodes = renderStrip()
+  assert.equal(stripNodes.find(node => node.props?.['data-switch-key'] === 'model').props.value, 'gemini-4-neon')
+  assert.equal(onChangeCalls.length, 1, 'Escape does not submit a patch')
+  // Enter commits once too.
+  stripNodes.find(node => node.props?.['data-switch-key'] === 'model').props.onChange({ target: { value: 'gemini-4-carbon' } })
+  stripNodes = renderStrip()
+  stripNodes.find(node => node.props?.['data-switch-key'] === 'model').props.onKeyDown({ key: 'Enter', preventDefault() {} })
+  assert.deepEqual(JSON.parse(JSON.stringify(onChangeCalls.at(-1))), { model: 'gemini-4-carbon' })
+  assert.equal(onChangeCalls.length, 2, 'Enter commits exactly once')
+
+  // The numeric field behaves identically: draft while typing, one commit on blur.
+  onChangeCalls.length = 0
+  const rounds = stripNodes.find(node => node.props?.type === 'number' && node.props?.['data-switch-key'] === 'maxRounds')
+  assert.ok(rounds, 'maxRounds number input exists')
+  rounds.props.onChange({ target: { value: '1' } })
+  stripNodes = renderStrip()
+  stripNodes.find(node => node.props?.['data-switch-key'] === 'maxRounds').props.onChange({ target: { value: '12' } })
+  assert.equal(onChangeCalls.length, 0, 'typing digits does not submit')
+  stripNodes = renderStrip()
+  stripNodes.find(node => node.props?.['data-switch-key'] === 'maxRounds').props.onBlur()
+  assert.deepEqual(JSON.parse(JSON.stringify(onChangeCalls)), [{ maxRounds: 12 }], 'blur commits the parsed number once')
+  console.log('PASS draft inputs: keystrokes stay local, blur/Enter commit once, Escape restores the snapshot')
+}

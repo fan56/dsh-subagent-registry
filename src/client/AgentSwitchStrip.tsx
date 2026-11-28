@@ -30,6 +30,11 @@ export function AgentSwitchStrip({
 }: AgentSwitchStripProps) {
   const t = stringsFor(language)
   const [customModel, setCustomModel] = useState(false)
+  // Edit-only drafts: text/number fields stay local while typing so a keystroke
+  // never triggers switchSet (which would grey out and blur the input). `undefined`
+  // means "no draft"; the confirmed snapshot is the value then.
+  const [modelDraft, setModelDraft] = useState<string | undefined>(undefined)
+  const [roundsDraft, setRoundsDraft] = useState<string | undefined>(undefined)
   const name = row.displayName ?? row.id
   const count = pending ?? view.pending.length
   const saving = view.saving || count > 0
@@ -56,7 +61,9 @@ export function AgentSwitchStrip({
   const unavailable = builtin?.availability?.ok === false
   const disabled = (key: ClientSwitchKey) => rules.disabled[key] || (unavailable && key !== 'enable')
   const current = (key: ClientSwitchKey) => view.values[key] ?? null
-  const isSet = (key: ClientSwitchKey) => current(key) !== null
+  // `enable` is a binary toggle with no "follow" state: its value is always
+  // present in a list reply, so it must never light up the "已指定" override mark.
+  const isSet = (key: ClientSwitchKey) => key !== 'enable' && current(key) !== null
   const stringValue = (key: 'model' | 'thinking' | 'dispatch' | 'resume'): string => {
     const value = view.values[key]
     return value === undefined || value === null ? '' : String(value)
@@ -103,6 +110,12 @@ export function AgentSwitchStrip({
   const catalogModelValues: readonly string[] = (catalog?.groups ?? []).flatMap(group => group.models.map(model => `${group.id}/${model.id}`))
   const builtinModelValues: readonly string[] = (builtin?.modelOptions ?? []).map(option => option.value)
   const modelValue = stringValue('model')
+  const commitModel = (): void => {
+    if (modelDraft === undefined) return
+    setModelDraft(undefined)
+    if (modelDraft === modelValue) return
+    onChange({ model: modelDraft === '' ? null : modelDraft })
+  }
   const modelSelect = (
     <select
       data-switch-key="model"
@@ -136,8 +149,13 @@ export function AgentSwitchStrip({
       aria-busy={saving}
       disabled={disabled('model')}
       className={styles.control}
-      value={modelValue}
-      onChange={event => { const value = event.target.value; onChange({ model: value === '' ? null : value }) }}
+      value={modelDraft ?? modelValue}
+      onChange={event => setModelDraft(event.target.value)}
+      onBlur={commitModel}
+      onKeyDown={event => {
+        if (event.key === 'Enter') { event.preventDefault(); commitModel() }
+        else if (event.key === 'Escape') { event.preventDefault(); setModelDraft(undefined) }
+      }}
     />
     : modelSelect
   const thinkingValues: readonly string[] = rules.thinkingFollowOnly ? [] : (builtin?.thinkingOptions ?? FILE_THINKING_LEVELS)
@@ -145,6 +163,13 @@ export function AgentSwitchStrip({
   const dispatchValue = stringValue('dispatch')
   const resumeValue = stringValue('resume')
   const roundsValue = view.values.maxRounds ?? ''
+  const commitRounds = (): void => {
+    if (roundsDraft === undefined) return
+    setRoundsDraft(undefined)
+    if (roundsDraft === String(roundsValue)) return
+    const parsed = Number(roundsDraft)
+    onChange({ maxRounds: roundsDraft.trim() === '' || !Number.isInteger(parsed) || parsed < 1 ? null : parsed })
+  }
 
   return (
     <div
@@ -170,7 +195,7 @@ export function AgentSwitchStrip({
       ))}
       {field('model', t.switchModel, modelControl)}
       {builtin && (
-        <button type="button" className={styles.customToggle} disabled={disabled('model')} onClick={() => setCustomModel(!customModel)}>
+        <button type="button" className={styles.customToggle} disabled={disabled('model')} onClick={() => { setModelDraft(undefined); setCustomModel(!customModel) }}>
           {customModel ? t.selectFromList : t.customInputButton}
         </button>
       )}
@@ -229,11 +254,12 @@ export function AgentSwitchStrip({
           aria-busy={saving}
           disabled={disabled('maxRounds')}
           className={styles.control}
-          value={roundsValue}
-          onChange={event => {
-            const raw = event.target.value
-            const parsed = Number(raw)
-            onChange({ maxRounds: raw === '' || !Number.isInteger(parsed) || parsed < 1 ? null : parsed })
+          value={roundsDraft ?? roundsValue}
+          onChange={event => setRoundsDraft(event.target.value)}
+          onBlur={commitRounds}
+          onKeyDown={event => {
+            if (event.key === 'Enter') { event.preventDefault(); commitRounds() }
+            else if (event.key === 'Escape') { event.preventDefault(); setRoundsDraft(undefined) }
           }}
         />
       ))}
