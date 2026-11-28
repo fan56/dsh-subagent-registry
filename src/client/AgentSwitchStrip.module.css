@@ -1,0 +1,64 @@
+/* Inline agent switches on each preset card (T13). Shares the token palette of PresetsPage.module.css. */
+.strip {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-start;
+  gap: 10px 14px;
+  padding-top: 12px;
+  border-top: 1px solid var(--dsw-alias-border-l1);
+  min-width: 0;
+}
+.strip[data-saving='true'] { opacity: 0.72; }
+.field {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  min-width: 118px;
+  flex: 0 1 auto;
+}
+.field[data-overridden='true'] .label { color: var(--dsw-alias-brand-primary); }
+.label { font-size: 11px; line-height: 16px; color: var(--dsw-alias-label-secondary); }
+.toggle { display: inline-flex; align-items: center; gap: 6px; min-height: 30px; font-size: 12px; color: var(--dsw-alias-label-primary); cursor: pointer; }
+.toggle input { margin: 0; cursor: pointer; }
+.toggle:has(input:disabled) { cursor: not-allowed; opacity: 0.5; }
+.control {
+  box-sizing: border-box;
+  min-width: 0;
+  width: 100%;
+  min-height: 30px;
+  padding: 4px 8px;
+  font: inherit;
+  font-size: 12px;
+  line-height: 1.5;
+  color: var(--dsw-alias-label-primary);
+  background: var(--dsw-alias-bg-layer-1);
+  border: 1px solid var(--dsw-alias-border-l2);
+  border-radius: var(--dsw-radius-md);
+}
+.control:hover:not(:disabled) { border-color: var(--dsw-alias-border-l4); }
+.control:focus-visible { outline: var(--dsw-focus-ring-width, 2px) solid var(--dsw-focus-ring-color, var(--dsw-alias-brand-primary)); outline-offset: 2px; }
+.control:disabled { opacity: 0.5; cursor: not-allowed; }
+.customToggle {
+  align-self: flex-end;
+  margin-bottom: 4px;
+  padding: 0;
+  background: none;
+  border: none;
+  font: inherit;
+  font-size: 11px;
+  color: var(--dsw-alias-brand-primary);
+  cursor: pointer;
+  text-decoration: underline;
+}
+.customToggle:disabled { opacity: 0.5; cursor: not-allowed; }
+.overridden { font-size: 11px; line-height: 14px; color: var(--dsw-alias-brand-primary); font-weight: 500; }
+.follow { font-size: 11px; line-height: 14px; color: var(--dsw-alias-label-tertiary); }
+.hint { flex: 1 1 100%; margin: 0; font-size: 11px; line-height: 1.5; color: var(--dsw-alias-label-tertiary); }
+.error { flex: 1 1 100%; margin: 0; font-size: 12px; line-height: 1.5; color: var(--dsw-alias-state-error-primary); }
+.notice { flex: 1 1 100%; margin: 0; font-size: 12px; line-height: 1.5; color: var(--dsw-alias-state-warn-primary); }
+.scope { flex: 1 1 100%; margin: 0; font-size: 11px; line-height: 1.5; color: var(--dsw-alias-label-tertiary); }
+
+@media (max-width: 640px) {
+  .field { flex: 1 1 140px; }
+  .strip { gap: 8px 10px; }
+}

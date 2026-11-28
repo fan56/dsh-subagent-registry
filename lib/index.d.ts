@@ -22,6 +22,7 @@ export { agentsDir, dshHome } from './agents-dir.ts';
 export { readAgentMaxRounds } from './agent-caps.ts';
 export { assertTopLevelCaller, isRegistryChild, NestedDelegationError, NESTED_DELEGATION_ERROR_CODE, REGISTRY_DELEGATION_ENTRY_POINTS, } from './caller-guard.ts';
 export { foregroundLabel, stripForegroundLabel } from './resume.ts';
+export { wasRoundCapped } from './round-cap.ts';
 export { composeAgentRuntime, readModelProfilesDoc, workspaceProfileName } from './profile-resolution.ts';
 export { AGENT_PRESET_REGISTRY_ROW, SUBAGENT_MODEL_SELECTION_ROW, PRESET_SUPPORT_ROWS, mountPresetSupportRows, } from './preset-mount.ts';
 export declare const name = "dsh-subagent-registry";
@@ -43,41 +44,6 @@ export declare function stripFrontmatter(raw: string): string;
  * serves the bundled usage/config guide.
  */
 export declare const inject: string[];
-/**
- * Plugin config. The seven registry keys first: `agentsDir` defaults to the
- * dsh-home agents dir (`$DSH_HOME/agents`, i.e. `~/.dsh/agents`), `provider`
- * reuses dsh-base's already-assembled `spawn` provider, `toolName` names the
- * dispatch tool, `askToolName` names the follow-up tool, `leafDenyTools`
- * adds extra deny names to every child's spawn-tool deny list
- * (mandatory: all agent-spawning tools in the dsh base distribution plus
- * `toolName` itself — children cannot spawn subagents), `resume` selects when `use_agent` continues a
- * prior interrupted run of the same agent (default `auto`), and
- * `language` selects the UI/skill/seed language (`zh` Chinese default,
- * `en`, `ru`, `es`).
- *
- * The roster toggle: `disabledAgents` (volatile, default `[]`) lists agent
- * names excluded from the roster — the `/registry-config` command and a direct
- * settings edit both write it. Volatile, so a write hot-swaps the value and
- * the next roster refresh applies it without remounting; agent files are
- * never touched.
- *
- * The opt-in PTC toolchain (migrated from `@aiwayds/dsh-ptc-subagent`):
- * `ptcEnabled` (default `false`) gates the `codemode` tool registration —
- * false means the tool never registers; true registers it at standing scope
- * like the standalone plugin did. It is deliberately NOT volatile: flipping
- * it remounts the plugin, which is exactly the register/unregister act. The
- * six `jev*`/`storageDir` keys are volatile and hot-reload per call; defaults
- * are the standalone plugin's (jev OFF, zen backend, 3000 ms, usage sink
- * `<dsh home>/storages/ptc-subagent`).
- *
- * The experimental external ACP member (`agy`): `agyEnabled` (default false)
- * is NOT volatile — flipping it remounts the plugin, which is exactly the
- * `registry-acp` provider register/unregister act. The five tuning keys
- * (`agyModel`, `agyPermission`, `agyTimeoutMs`, `agyHandshakeTimeoutMs`,
- * `agyMaxConcurrent`) are volatile and read per dispatch through the loader's
- * live refs, so a settings edit never disturbs a running task. Twenty-one keys
- * in total.
- */
 export declare const Config: z<Schemastery.ObjectS<NoInfer<{
     agentsDir: z<string, string, "defined">;
     provider: z<string, string, "defined">;
@@ -87,6 +53,21 @@ export declare const Config: z<Schemastery.ObjectS<NoInfer<{
     resume: z<"off" | "auto" | "opt-in", "off" | "auto" | "opt-in", "defined">;
     language: z<"zh" | "en" | "ru" | "es", "zh" | "en" | "ru" | "es", "defined">;
     disabledAgents: z<NoInfer<string[]>, NoInfer<string[]>, "volatile-defined">;
+    agentSwitches: z<NoInfer<import("@deepseek-ai/cosmokit").Dict<{
+        model?: string | null | undefined;
+        thinking?: string | null | undefined;
+        dispatch?: string | null | undefined;
+        resume?: string | null | undefined;
+        maxRounds?: number | null | undefined;
+    } & import("@deepseek-ai/cosmokit").Dict, string>>, NoInfer<import("@deepseek-ai/cosmokit").Dict<Schemastery.ObjectT<NoInfer<{
+        model: z<string, string, "plain">;
+        thinking: z<string, string, "plain">;
+        dispatch: z<string, string, "plain">;
+        resume: z<string, string, "plain">;
+        maxRounds: z<number, number, "plain">;
+    }>>, string>>, "volatile-defined">;
+    roundCapGrace: z<number, number, "volatile-defined">;
+    hidePresetsEntry: z<boolean, boolean, "volatile-defined">;
     ptcEnabled: z<boolean, boolean, "defined">;
     jevEnabled: z<boolean, boolean, "volatile-defined">;
     jevBackend: z<"zen" | "native" | "openrouter", "zen" | "native" | "openrouter", "volatile-defined">;
@@ -94,12 +75,16 @@ export declare const Config: z<Schemastery.ObjectS<NoInfer<{
     jevTimeoutMs: z<number, number, "volatile-defined">;
     jevSecretFile: z<string, string, "volatile-defined">;
     storageDir: z<string, string, "volatile-defined">;
-    agyEnabled: z<boolean, boolean, "defined">;
+    agyEnabled: z<boolean, boolean, "volatile-defined">;
+    agyBackground: z<boolean, boolean, "volatile-defined">;
+    agyThinking: z<"" | "low" | "medium" | "high" | "xhigh", "" | "low" | "medium" | "high" | "xhigh", "volatile-defined">;
+    agyBackgroundTimeoutMs: z<number, number, "volatile-defined">;
     agyModel: z<string, string, "volatile-defined">;
     agyPermission: z<"allow" | "reject", "allow" | "reject", "volatile-defined">;
     agyTimeoutMs: z<number, number, "volatile-defined">;
     agyHandshakeTimeoutMs: z<number, number, "volatile-defined">;
     agyMaxConcurrent: z<number, number, "volatile-defined">;
+    hideAgyEntry: z<boolean, boolean, "volatile-defined">;
 }>>, Schemastery.ObjectT<NoInfer<{
     agentsDir: z<string, string, "defined">;
     provider: z<string, string, "defined">;
@@ -109,6 +94,21 @@ export declare const Config: z<Schemastery.ObjectS<NoInfer<{
     resume: z<"off" | "auto" | "opt-in", "off" | "auto" | "opt-in", "defined">;
     language: z<"zh" | "en" | "ru" | "es", "zh" | "en" | "ru" | "es", "defined">;
     disabledAgents: z<NoInfer<string[]>, NoInfer<string[]>, "volatile-defined">;
+    agentSwitches: z<NoInfer<import("@deepseek-ai/cosmokit").Dict<{
+        model?: string | null | undefined;
+        thinking?: string | null | undefined;
+        dispatch?: string | null | undefined;
+        resume?: string | null | undefined;
+        maxRounds?: number | null | undefined;
+    } & import("@deepseek-ai/cosmokit").Dict, string>>, NoInfer<import("@deepseek-ai/cosmokit").Dict<Schemastery.ObjectT<NoInfer<{
+        model: z<string, string, "plain">;
+        thinking: z<string, string, "plain">;
+        dispatch: z<string, string, "plain">;
+        resume: z<string, string, "plain">;
+        maxRounds: z<number, number, "plain">;
+    }>>, string>>, "volatile-defined">;
+    roundCapGrace: z<number, number, "volatile-defined">;
+    hidePresetsEntry: z<boolean, boolean, "volatile-defined">;
     ptcEnabled: z<boolean, boolean, "defined">;
     jevEnabled: z<boolean, boolean, "volatile-defined">;
     jevBackend: z<"zen" | "native" | "openrouter", "zen" | "native" | "openrouter", "volatile-defined">;
@@ -116,11 +116,15 @@ export declare const Config: z<Schemastery.ObjectS<NoInfer<{
     jevTimeoutMs: z<number, number, "volatile-defined">;
     jevSecretFile: z<string, string, "volatile-defined">;
     storageDir: z<string, string, "volatile-defined">;
-    agyEnabled: z<boolean, boolean, "defined">;
+    agyEnabled: z<boolean, boolean, "volatile-defined">;
+    agyBackground: z<boolean, boolean, "volatile-defined">;
+    agyThinking: z<"" | "low" | "medium" | "high" | "xhigh", "" | "low" | "medium" | "high" | "xhigh", "volatile-defined">;
+    agyBackgroundTimeoutMs: z<number, number, "volatile-defined">;
     agyModel: z<string, string, "volatile-defined">;
     agyPermission: z<"allow" | "reject", "allow" | "reject", "volatile-defined">;
     agyTimeoutMs: z<number, number, "volatile-defined">;
     agyHandshakeTimeoutMs: z<number, number, "volatile-defined">;
     agyMaxConcurrent: z<number, number, "volatile-defined">;
+    hideAgyEntry: z<boolean, boolean, "volatile-defined">;
 }>>, "plain">;
 export declare function apply(ctx: Context, config: RunAgentConfig): void;

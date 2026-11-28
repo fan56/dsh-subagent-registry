@@ -113,17 +113,61 @@ export interface Strings {
     confirmTarget: (id: string) => string;
     deletedNotice: (id: string) => string;
     savedNotice: (id: string) => string;
+    switchFollow: string;
+    switchFollows: (value: string) => string;
+    switchSet: string;
+    switchEnable: string;
+    switchEnableAria: (name: string, on: boolean) => string;
+    switchModel: string;
+    switchThinking: string;
+    switchDispatch: string;
+    switchResume: string;
+    switchRounds: string;
+    switchForeground: string;
+    switchBackground: string;
+    switchResumeOn: string;
+    switchResumeOff: string;
+    switchResumeAuto: string;
+    switchResumeOptIn: string;
+    switchNoCap: string;
+    switchNotApplicable: string;
+    switchFixed: string;
+    switchSaving: string;
+    switchSaveFailed: (name: string, error: string) => string;
+    switchUpdatedElsewhere: string;
+    switchInvalid: (field: string, reason: string) => string;
+    switchAgyBusy: string;
+    switchResumeBgHint: string;
+    switchBrokenHint: string;
+    switchEffortUnsupported: (model: string) => string;
+    switchEffectiveHint: string;
 }
 /** Unknown or missing languages fall back to the Chinese defaults. */
 export declare function stringsFor(lang: Language | undefined): Strings;
-/** Per-language UI strings for the agy (external subagent) panel. */
+/** Per-language UI strings for the external-task tab and its panel. */
 export interface AgyStrings {
+    tabPresets: string;
+    tabAgy: string;
     title: string;
-    subtitle: string;
+    description: string;
     refresh: string;
     refreshing: string;
     emptyTitle: string;
     emptyHint: string;
+    tokens: string;
+    toolCalls: string;
+    model: string;
+    thinking: string;
+    elapsed: string;
+    defaultValue: string;
+    fallback: string;
+    viewResult: string;
+    viewDetails: string;
+    collapse: string;
+    shownAfterSettlement: string;
+    noSettlementDetails: string;
+    unknownClosed: string;
+    unknownOutsideHistory: string;
     stop: string;
     stopping: string;
     stopAria: (label: string) => string;
@@ -136,5 +180,17 @@ export interface AgyStrings {
     stopFailed: (label: string, error: string) => string;
     settlementFailed: (error: string) => string;
 }
-/** Only zh/en are authored for this panel; other locales fall back to Chinese. */
+/** Unknown or missing languages fall back to Chinese; ru/es use their English placeholder tables. */
 export declare function agyStringsFor(lang: Language | undefined): AgyStrings;
+/** Copy of the Plugins-settings tab that toggles the two panel tabs. */
+export interface PanelVisibilityStrings {
+    tabLabel: string;
+    hidePresetsTitle: string;
+    hidePresetsDesc: string;
+    hideAgyTitle: string;
+    hideAgyDesc: string;
+    disabledHint: string;
+    writeFailed: string;
+}
+/** Unknown or missing languages fall back to Chinese; ru/es use their English placeholder tables. */
+export declare function panelVisibilityStringsFor(lang: Language | undefined): PanelVisibilityStrings;

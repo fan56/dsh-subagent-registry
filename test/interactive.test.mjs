@@ -429,6 +429,64 @@ try {
     console.log('PASS ask_agent one-shot target hint')
   }
 
+  // External task ids are rejected before sendMessage; they settle by notice.
+  {
+    let sent = 0
+    const ctx = {
+      subagents: {
+        waitForTreeWork() {},
+        async listDescendants() {
+          return [{ kind: 'child', depth: 1, id: 'agy-external', mode: 'external' }]
+        },
+        async sendMessage() { sent++; return 'must-not-send' },
+      },
+      get: () => undefined,
+    }
+    const tool = askAgentTool(ctx, { agentsDir: AGENTS_DIR, toolName: 'ask_agent' })
+    await assert.rejects(
+      tool.execute({ agent_id: 'agy-external', message: 'continue' }, EXEC),
+      /external task; it cannot receive follow-ups[\s\S]*Wait for its settlement notice/,
+      'external id gets the explicit no-follow-up error',
+    )
+    assert.equal(sent, 0, 'external task is never delivered a follow-up')
+    console.log('PASS ask_agent external id rejection before sendMessage')
+  }
+
+  // A catalog read failure falls through to the original host delivery path.
+  {
+    const ctx = {
+      subagents: {
+        async listChildren() { throw new Error('catalog unavailable') },
+        async sendMessage() {
+          throw new SubagentError('subagent "c1" has no supported continuation state and cannot be resumed; choose a different target', 'NOT_RESUMABLE')
+        },
+      },
+      get: () => undefined,
+    }
+    const tool = askAgentTool(ctx, { agentsDir: AGENTS_DIR, toolName: 'ask_agent' })
+    await assert.rejects(
+      tool.execute({ agent_id: 'c1', message: 'x' }, EXEC),
+      /only background dispatches/,
+      'catalog failure does not misclassify the target as external',
+    )
+    console.log('PASS ask_agent catalog read failure falls through')
+  }
+
+  // Naming the built-in agy member keeps the stable ACP foreground-only error.
+  {
+    const tool = askAgentTool({}, {
+      agentsDir: AGENTS_DIR,
+      toolName: 'ask_agent',
+      agy: { enabled: true, resolveExecutable: () => '/usr/local/bin/agy' },
+    })
+    await assert.rejects(
+      tool.execute({ agent: 'agy', message: 'continue' }, EXEC),
+      /ACP_FOREGROUND_ONLY.*Follow-up turns, resume and fresh are not supported/,
+      'agy by name is still not a follow-up target',
+    )
+    console.log('PASS ask_agent agy by name keeps ACP_FOREGROUND_ONLY')
+  }
+
   // No candidate: the error names the background dispatch remedy.
   {
     const ctx = {
@@ -649,6 +707,73 @@ try {
     assert.deepEqual(ctx.started[0].request.toolFilter, { deny: ['subagent', 'subagent_fork', 'subagent_codex', 'subagent_claude_code', 'workflow', 'ralph', 'use_agent'] }, 'every continuable child denies spawn tools')
     assert.equal(ctx.started[0].request.maxDepth, undefined, 'no maxDepth: nested subagents are gone')
     console.log('PASS use_agent per-call background:true')
+  }
+
+  // Inline foreground overrides frontmatter; explicit background still wins.
+  // The unsupported effort is dropped and the shared notice leads both outputs.
+  {
+    const ctx = bgCtx()
+    ctx.llm = { async resolveModelInfo() { return { reasoning: { efforts: [{ id: 'low' }] } } } }
+    ctx.subagents.startActivation = async (spec) => {
+      ctx.started.push(spec)
+      return {
+        childId: 'switch-child', messageId: 'switch-message',
+        result: Promise.resolve({ stopReason: 'completed', output: [{ type: 'text', text: 'switch done' }] }),
+        async dispose() {},
+      }
+    }
+    const tool = runAgentTool(ctx, {
+      agentsDir: BG_AGENTS_DIR, provider: 'spawn', toolName: 'use_agent',
+      agentSwitches: { worker: { dispatch: 'foreground', model: 'vendor/no-max', thinking: 'max' } },
+    })
+    const foreground = await tool.execute({ agent: 'worker', prompt: 'x' }, EXEC)
+    assert.equal(foreground.kind, 'agent-result', 'inline foreground overrides background frontmatter')
+    assert.equal(ctx.started[0].delivery, 'caller')
+    assert.match(foreground.output[0]?.text ?? '', /^Inline switch settings for this profile:/)
+    assert.equal(ctx.started[0].request.agentOptions.provider, 'vendor')
+    assert.equal(ctx.started[0].request.agentOptions.model, 'no-max')
+    assert.equal(ctx.started[0].request.agentOptions.reasoningEffort, undefined)
+
+    const background = await tool.execute({ agent: 'worker', prompt: 'x', background: true }, EXEC)
+    assert.equal(background.kind, 'agent-start', 'explicit background wins over inline foreground')
+    assert.equal(ctx.started[1].delivery, 'parent')
+    assert.match(background.output[0]?.text ?? '', /^Inline switch settings for this profile:/)
+    console.log('PASS use_agent inline dispatch priority and foreground notice')
+  }
+
+  // Inline background reaches decideBackgroundMode and prefixes its start notice.
+  {
+    const ctx = bgCtx()
+    ctx.llm = { async resolveModelInfo() { return { reasoning: { efforts: [{ id: 'low' }] } } } }
+    const tool = runAgentTool(ctx, {
+      agentsDir: BG_AGENTS_DIR, provider: 'spawn', toolName: 'use_agent',
+      agentSwitches: { fg: { dispatch: 'background', model: 'vendor/no-max', thinking: 'max' } },
+    })
+    const result = await tool.execute({ agent: 'fg', prompt: 'x' }, EXEC)
+    assert.equal(result.kind, 'agent-start', 'inline background overrides the foreground default')
+    assert.equal(ctx.started[0].delivery, 'parent')
+    assert.match(result.output[0]?.text ?? '', /^Inline switch settings for this profile:/)
+    assert.match(result.output[1]?.text ?? '', /^Started background agent/)
+    assert.equal(ctx.started[0].request.agentOptions.provider, 'vendor')
+    assert.equal(ctx.started[0].request.agentOptions.model, 'no-max')
+    assert.equal(ctx.started[0].request.agentOptions.reasoningEffort, undefined)
+    console.log('PASS use_agent inline background path and start notice')
+  }
+
+  // A switch-selected background mode is named in the resume mutual-exclusion error.
+  {
+    const ctx = bgCtx()
+    const tool = runAgentTool(ctx, {
+      agentsDir: BG_AGENTS_DIR, provider: 'spawn', toolName: 'use_agent',
+      agentSwitches: { fg: { dispatch: 'background' } },
+    })
+    await assert.rejects(
+      tool.execute({ agent: 'fg', prompt: 'x', resume: true }, EXEC),
+      /mutually exclusive.*inline switch settings/,
+      'switch-selected background conflict identifies its source',
+    )
+    assert.equal(ctx.started.length, 0)
+    console.log('PASS use_agent switch-background/resume error source')
   }
 
   // resume and background are mutually exclusive.

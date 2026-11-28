@@ -7,7 +7,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { activateExternal, runAgentTool, visibleBuiltinAgy } from '../lib/tool-run-agent.js'
 import { builtinAgyEdition } from '../lib/builtin-agy.js'
-import { ACP_CODES } from '../lib/acp/errors.js'
+import { ACP_CODES, AGY_THINKING_INVALID_MESSAGE, AGY_THINKING_NOT_AGY_MESSAGE } from '../lib/acp/errors.js'
 import { Config } from '../lib/index.js'
 
 const DIR = mkdtempSync(join(tmpdir(), 'acp-routing-'))
@@ -70,7 +70,9 @@ function fakeActivation({ result, onDispose } = {}) {
   }
   const signal = new AbortController().signal
   const prompt = [{ type: 'text', text: 'brief' }]
-  await activateExternal(ctx, 'registry-acp', 'agy', prompt, signal, 'parent', parent())
+  await activateExternal(ctx, 'registry-acp', 'agy', prompt, signal, 'parent', parent(), 'model-x', {
+    thinking: 'high', background: true, agyTimeoutMs: 123, agyBackgroundTimeoutMs: 456,
+  })
   assert.equal(specs.length, 1)
   const spec = specs[0]
   assert.equal(spec.provider, 'registry-acp')
@@ -78,10 +80,15 @@ function fakeActivation({ result, onDispose } = {}) {
   assert.equal(spec.delivery, 'parent')
   assert.equal(spec.signal, signal)
   assert.equal(spec.prompt, prompt)
+  assert.equal(spec.model, 'model-x')
+  assert.equal(spec.thinking, 'high')
+  assert.equal(spec.background, true)
+  assert.equal(spec.agyTimeoutMs, 123)
+  assert.equal(spec.agyBackgroundTimeoutMs, 456)
   for (const forbidden of ['childId', 'name', 'persona', 'toolFilter', 'agentOptions']) {
     assert.equal(Object.hasOwn(spec, forbidden), false, `spec must not carry ${forbidden}`)
   }
-  console.log('PASS activateExternal: minimal spec, no childId/name/composition')
+  console.log('PASS activateExternal: minimal spec + ACP fields, no childId/name/composition')
 }
 
 // --- nested caller refused before any host call -----------------------------
@@ -99,18 +106,30 @@ function fakeActivation({ result, onDispose } = {}) {
   console.log('PASS activateExternal: nested caller rejected before host call')
 }
 
-// --- use_agent routes agy before loadAgent and reuses the foreground settle -
+// --- use_agent routes agy before loadAgent; background is the live default ---
 
 {
   const specs = []
   const { activation, count } = fakeActivation()
+  let backgroundDefault = true
   const ctx = {
     subagents: { startActivation: async (spec) => { specs.push(spec); return activation } },
   }
-  const tool = runAgentTool(ctx, config())
+  const tool = runAgentTool(ctx, config({
+    agyBackground: { get: () => backgroundDefault },
+    agyTimeoutMs: 111,
+    agyBackgroundTimeoutMs: 222,
+  }))
   assert.match(tool.description, /ONE AT A TIME/, 'S7: dispatch serially')
   assert.match(tool.description, /ACP_BUSY/, 'S7: name the immediate over-cap failure')
   assert.match(tool.description, /- agy \(Gemini plan · Experimental\)/, 'built-in roster line present')
+  assert.match(tool.description, /defaults to background dispatch/, 'default background is documented')
+  assert.match(tool.description, /settlement notice/, 'background result delivery is documented')
+  // The web stop-tab hint now lives in agyStatusLine (terminal fix batch), not
+  // in the use_agent description; subagents-command.test.mjs covers that copy.
+  assert.doesNotMatch(tool.description, /外部任务/, 'no stale web stop-tab hint in the tool description')
+  assert.match(tool.description, /same directory/, 'same-directory warning is documented')
+  assert.match(tool.description, /agyThinking/, 'thinking parameter is documented')
   // T34: a stop is a user decision, not a transient failure. The description
   // must suppress the model's tendency to re-dispatch after a cancellation.
   assert.match(tool.description, /NOT a transient error/, 'cancellation is not a transient error')
@@ -119,9 +138,36 @@ function fakeActivation({ result, onDispose } = {}) {
   assert.match(tool.description, /do NOT retry the same task on your own/, 'never auto-retry on stop')
   assert.match(tool.description, /wait for the user's instruction/, 'report and wait instead')
   assert.match(tool.description, /re-dispatch only if the user explicitly asks/, 'user may still re-dispatch')
-  const output = await tool.execute({ agent: 'agy', prompt: 'do the task' }, exec())
-  assert.deepEqual(output.output, [{ type: 'text', text: 'done' }], 'child output returned verbatim')
-  assert.equal(specs.length, 1)
+
+  const started = await tool.execute({ agent: 'agy', prompt: 'do the task' }, exec())
+  assert.equal(started.kind, 'agent-start', 'omitted background returns an id by default')
+  assert.equal(started.subagentId, 'child-1')
+  assert.equal(started.label, 'Gemini plan · Experimental')
+  const startText = started.output.map((block) => block.text ?? '').join('')
+  assert.match(startText, /ask_agent and send_message do not apply/, 'external follow-ups are refused')
+  assert.match(startText, /settlement notice with the result/, 'host settlement returns the result')
+  assert.doesNotMatch(startText, /stop button/, 'no stale web stop-button hint in the start output')
+  assert.match(startText, /other faces can only wait for settlement or timeout/, 'non-web stop limit is named')
+  assert.match(startText, /do not dispatch agy to modify that same directory/, 'same-directory warning is present')
+  assert.equal(count(), 0, 'background activation is not disposed by the dispatch tool')
+  assert.equal(specs[0].background, true)
+  assert.equal(specs[0].agyTimeoutMs, 111)
+  assert.equal(specs[0].agyBackgroundTimeoutMs, 222)
+
+  backgroundDefault = false
+  const foreground = await tool.execute({ agent: 'agy', prompt: 'do the task' }, exec())
+  assert.equal(foreground.kind, 'agent-result', 'live config flip changes the omitted default')
+  assert.deepEqual(foreground.output, [{ type: 'text', text: 'done' }], 'foreground output returned verbatim')
+  assert.equal(specs[1].background, false)
+  assert.equal(count(), 1, 'foreground settle disposed the activation')
+
+  const explicitBackground = await tool.execute({ agent: 'agy', prompt: 'x', background: true }, exec())
+  assert.equal(explicitBackground.kind, 'agent-start', 'explicit true overrides live false')
+  const explicitForeground = await tool.execute({ agent: 'agy', prompt: 'x', background: false }, exec())
+  assert.equal(explicitForeground.kind, 'agent-result', 'explicit false overrides live true')
+  assert.equal(specs[2].background, true)
+  assert.equal(specs[3].background, false)
+
   const spec = specs[0]
   assert.equal(spec.provider, 'registry-acp')
   assert.equal(spec.delivery, 'parent', 'parent delivery puts agy in the host catalog')
@@ -131,24 +177,22 @@ function fakeActivation({ result, onDispose } = {}) {
   const text = spec.prompt[0].text
   assert.ok(text.includes(builtinAgyEdition('en').body), 'persona is inlined into the prompt')
   assert.ok(text.includes('\n\n---\n\ndo the task'), 'task brief follows the persona')
-  assert.equal(count(), 1, 'settleForegroundRun disposed the run before returning')
-  console.log('PASS execute: built-in agy dispatched through the minimal spec, settled and disposed')
+  console.log('PASS execute: live background default, explicit overrides, start guidance, foreground settle')
 }
 
-// --- unsupported modes and disabled toggle are pre-release rejections -------
+// --- resume/fresh and disabled toggle are pre-release rejections ------------
 
 {
   const calls = []
   const ctx = { subagents: { startActivation: async (spec) => { calls.push(spec); return fakeActivation().activation } } }
   const tool = runAgentTool(ctx, config())
   for (const args of [
-    { agent: 'agy', prompt: 'x', background: true },
     { agent: 'agy', prompt: 'x', resume: true },
     { agent: 'agy', prompt: 'x', fresh: true },
   ]) {
     await assert.rejects(() => tool.execute(args, exec()), (error) => {
       assert.match(error.message, new RegExp(`\\[${ACP_CODES.FOREGROUND_ONLY}\\]`))
-      assert.match(error.message, /one-shot foreground/)
+      assert.match(error.message, /Follow-up turns, resume and fresh are not supported/)
       return true
     }, `${Object.keys(args)[2]} rejected with ACP_FOREGROUND_ONLY`)
   }
@@ -158,7 +202,7 @@ function fakeActivation({ result, onDispose } = {}) {
     /disabled by the disabledAgents plugin config/,
   )
   assert.equal(calls.length, 0, 'no activation for any refused call')
-  console.log('PASS pre-release errors: background/resume/fresh → ACP_FOREGROUND_ONLY; toggle refuses')
+  console.log('PASS pre-release errors: resume/fresh → ACP_FOREGROUND_ONLY; toggle refuses')
 }
 
 // --- user-owned agy.md shadows the built-in ---------------------------------
@@ -212,9 +256,9 @@ function fakeActivation({ result, onDispose } = {}) {
   assert.equal(tool.parameters.required.includes('agyModel'), false, 'agyModel is not required')
   assert.match(tool.description, /Pass agyModel/, 'description teaches the per-call override')
 
-  await tool.execute({ agent: 'agy', prompt: 'x' }, exec())
+  await tool.execute({ agent: 'agy', prompt: 'x', background: false }, exec())
   assert.equal(specs.at(-1).model, 'gemini-4-carbon', 'config value is the default for agy')
-  await tool.execute({ agent: 'agy', prompt: 'x', agyModel: 'claude-sonnet-5-5' }, exec())
+  await tool.execute({ agent: 'agy', prompt: 'x', background: false, agyModel: 'claude-sonnet-5-5' }, exec())
   assert.equal(specs.at(-1).model, 'claude-sonnet-5-5', 'per-call value overrides the config key')
   assert.equal(Object.hasOwn(specs.at(-1), 'agentOptions'), false, 'model does not ride as agentOptions')
 
@@ -227,6 +271,75 @@ function fakeActivation({ result, onDispose } = {}) {
   )
   assert.equal(specs.length, 2, 'no activation for a non-agy agyModel call')
   console.log('PASS agyModel: config default, per-call override, fail-loud on non-agy')
+}
+
+// --- agyThinking schema, execution-layer validation and spec forwarding -----
+
+{
+  const defaults = Config({})
+  assert.equal(defaults.agyBackground.get(), true, 'agy background defaults to true')
+  assert.equal(defaults.agyThinking.get(), '', 'agy thinking defaults to unset')
+
+  const specs = []
+  const ctx = { subagents: { startActivation: async (spec) => { specs.push(spec); return fakeActivation().activation } } }
+  const tool = runAgentTool(ctx, config({ agyThinking: 'medium' }))
+  assert.deepEqual(tool.parameters.properties.agyThinking.enum, ['low', 'medium', 'high', 'xhigh'])
+  assert.equal(tool.parameters.required.includes('agyThinking'), false, 'agyThinking is optional')
+
+  await tool.execute({ agent: 'agy', prompt: 'x', agyThinking: 'high' }, exec())
+  assert.equal(specs.at(-1).thinking, 'high', 'per-call tier overrides config')
+  await tool.execute({ agent: 'agy', prompt: 'x' }, exec())
+  assert.equal(specs.at(-1).thinking, 'medium', 'omission uses configured tier')
+
+  await assert.rejects(
+    () => tool.execute({ agent: 'workhorse', prompt: 'x', agyThinking: 'high' }, exec()),
+    (error) => {
+      assert.equal(error.message, AGY_THINKING_NOT_AGY_MESSAGE)
+      return true
+    },
+    'non-agy target is rejected before agent-file loading',
+  )
+  for (const invalid of ['extreme', '', 7, null]) {
+    await assert.rejects(
+      () => tool.execute({ agent: 'agy', prompt: 'x', agyThinking: invalid }, exec()),
+      (error) => {
+        assert.equal(error.message, AGY_THINKING_INVALID_MESSAGE)
+        return true
+      },
+      `invalid tier ${String(invalid)} is rejected in execute`,
+    )
+  }
+  assert.equal(specs.length, 2, 'no activation for invalid agyThinking calls')
+  console.log('PASS agyThinking: enum, config fallback, per-call override, execution validation')
+}
+
+// --- a bare result header is metadata, not partial output -------------------
+
+{
+  const header = '[agy · model-x · 1.0s · default · 12 tokens · 1 tool calls]'
+  for (const [blocks, expectPartial] of [
+    [[{ type: 'text', text: header }], false],
+    [[{ type: 'text', text: header }, { type: 'text', text: 'actual partial output' }], true],
+    [[{ type: 'text', text: `${header}\nactual partial output` }], true],
+  ]) {
+    const { activation, count } = fakeActivation({
+      result: { stopReason: 'error', output: blocks },
+    })
+    const ctx = { subagents: { startActivation: async () => activation } }
+    const tool = runAgentTool(ctx, config())
+    await assert.rejects(
+      () => tool.execute({ agent: 'agy', prompt: 'x', background: false }, exec()),
+      (error) => {
+        assert.match(error.message, /subagent run failed \(agent "agy"\)/)
+        assert.equal(error.message.includes('Partial output before the run ended:'), expectPartial)
+        assert.equal(error.message.includes(header), false, 'result header is not repeated as partial output')
+        if (expectPartial) assert.match(error.message, /actual partial output/)
+        return true
+      },
+    )
+    assert.equal(count(), 1, 'failed foreground run is disposed')
+  }
+  console.log('PASS foreground failure: pure result header omitted, real partial output retained')
 }
 
 rmSync(DIR, { recursive: true, force: true })

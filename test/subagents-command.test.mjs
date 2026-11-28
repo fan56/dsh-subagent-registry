@@ -13,6 +13,7 @@ import {
   writeRegistryConfig,
   makePtcEnabledReader,
   loadSubagentsStrings,
+  buildAgyQuestion,
   DISABLE_QUESTION_ID,
   OPT_IN_QUESTION_ID,
   SUBAGENTS_SETTINGS_NAMESPACE,
@@ -327,6 +328,9 @@ const INVOCATION = { agent: { id: 'root-1' }, rawInput: '', signal: new AbortCon
   try {
     const ctx = fakeCtx({
       askImpl: () => ({ answers: [{ id: DISABLE_QUESTION_ID, selected: ['gamma'] }] }),
+      // The plan writer merges against the host's committed snapshot; keep the
+      // fixture's described value aligned with the wizard's live roster state.
+      describeValue: { disabledAgents: ['beta', 'gamma'] },
     })
     const result = await handleSubagentsCommand(makeDeps(ctx, dir, {
       disabledAgents: ['beta', 'gamma'],
@@ -376,6 +380,48 @@ const INVOCATION = { agent: { id: 'root-1' }, rawInput: '', signal: new AbortCon
   }
 }
 
+// --- writeRegistryConfig(plan): conflict retry re-reads and merges the latest value ---
+
+{
+  // Two writers on the same whole-key object. Our plan adds `gamma`; between
+  // attempt 1 (conflict) and attempt 2 another writer flips `beta`. The retry
+  // must be recomputed from the newest snapshot so neither field is lost.
+  const describeValue = {
+    agentSwitches: { alpha: { enabled: true }, beta: { enabled: true } },
+  }
+  let attempts = 0
+  const ctx = fakeCtx({
+    describeValue,
+    mutateImpl: (n) => {
+      attempts++
+      if (n === 1) {
+        describeValue.agentSwitches = {
+          ...describeValue.agentSwitches,
+          beta: { enabled: false },
+        }
+        throw Object.assign(new Error('SETTINGS_CONFLICT'), { code: 'SETTINGS_CONFLICT' })
+      }
+    },
+  })
+  const plan = (current) => [{
+    op: 'set',
+    path: ['agentSwitches'],
+    value: { ...(current.agentSwitches ?? {}), gamma: { enabled: true } },
+  }]
+  const message = await writeRegistryConfig(ctx, plan)
+  assert.equal(message, undefined, 'the retried plan write lands')
+  assert.equal(attempts, 2, 'one conflict retry')
+  assert.equal(ctx.recorded.describeCalls, 2, 'each attempt re-reads the latest snapshot')
+  assert.deepEqual(ctx.recorded.mutations[0].ops[0].value, {
+    alpha: { enabled: true }, beta: { enabled: true }, gamma: { enabled: true },
+  }, 'first attempt used the original snapshot')
+  assert.deepEqual(ctx.recorded.mutations[1].ops[0].value, {
+    alpha: { enabled: true }, beta: { enabled: false }, gamma: { enabled: true },
+  }, 'retry merged the concurrent beta change instead of replaying stale ops')
+  assert.equal(ctx.recorded.mutations[1].expectedRevision, 7, 'retry still carries the refreshed revision')
+  console.log('PASS writeRegistryConfig(plan): conflict retry merges latest value, no lost field')
+}
+
 // --- writeRegistryConfig: missing settings service ---
 
 {
@@ -397,6 +443,33 @@ const INVOCATION = { agent: { id: 'root-1' }, rawInput: '', signal: new AbortCon
   const brokenCtx = { get: () => { throw new Error('no') } }
   assert.equal(makePtcEnabledReader(brokenCtx, false)(), false, 'a throwing describe degrades to the fallback')
   console.log('PASS makePtcEnabledReader: live value, fallback, defensive')
+}
+
+// --- agy wizard copy: packaged four-language tables describe async dispatch --
+
+{
+  for (const language of ['zh', 'en', 'ru', 'es']) {
+    const strings = loadSubagentsStrings(language)
+    const question = buildAgyQuestion(strings, { enabled: true, resolved: true })
+    const copy = [strings.qAgyDetail, strings.qAgyEnableDesc, strings.agyBlurb, strings.agyEnabledLine, strings.agyDisabledLine, strings.agyStatusLine].join('\n')
+    assert.doesNotMatch(copy, /Foreground one-shot only|foreground only|no background\/resume|next plugin mount|dsh restart/, `${language} drops stale foreground/remount copy`)
+    assert.match(copy, /agyThinking/, `${language} names the thinking parameter`)
+    assert.match(strings.qAgyEnableDesc, /agyThinking/, `${language} enable option names the thinking parameter`)
+    assert.match(strings.agyStatusLine, /agyBackground/, `${language} status names the live background default`)
+    assert.match(strings.agyStatusLine, /background=false/, `${language} status explains foreground opt-in`)
+    assert.match(strings.agyStatusLine, /settlement notice|结算通知/, `${language} status explains result delivery`)
+    // The stop tab is localized: only the Chinese locale keeps 「外部任务」;
+    // en/ru/es use the localized "External tasks" name.
+    assert.match(strings.agyStatusLine, language === 'zh' ? /外部任务/ : /External tasks/, `${language} status names the web stop tab`)
+    if (language === 'zh') {
+      assert.match(question.detail, /默认后台派活/)
+      assert.match(question.detail, /外部任务不能追问/)
+    } else {
+      assert.match(question.detail, /Background is the default/)
+      assert.match(question.detail, /External tasks cannot be followed up/)
+    }
+  }
+  console.log('PASS agy wizard copy: four locales describe background default, thinking and settlement')
 }
 
 console.log('\nAll subagents-command assertions passed.')

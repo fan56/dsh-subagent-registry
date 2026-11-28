@@ -128,12 +128,12 @@ const GOLDEN_Q2 = [
       assert.deepEqual(q3.options.map((o) => o.label), [EN.qAgyEnableLabel, EN.qAgyDisableLabel], 'Q3 uses the two locale labels')
       assert.deepEqual(agyQuestionLabels(EN), AGY_LABELS, 'builder and handler share the same label source')
       assert.match(q3.options[0].description, /Gemini plan/i, 'enable description: plan billing')
-      assert.match(q3.options[0].description, /foreground/i, 'enable description: foreground only')
+      assert.match(q3.options[0].description, /background by default/i, 'enable description: background by default')
       assert.match(q3.options[0].description, /agyMaxConcurrent/, 'enable description: concurrency key')
       assert.match(q3.options[1].description, /use_agent/, 'disable description: removed from the roster')
       for (const mark of marks) assert.ok(q3.detail.includes(mark), `detail has ${mark}`)
       for (const mark of absent) assert.ok(!q3.detail.includes(mark), `detail omits ${mark}`)
-      assert.match(q3.detail, /foreground/i, 'detail: foreground one-shot')
+      assert.match(q3.detail, /background/i, 'detail: background by default')
       assert.match(q3.detail, /agyMaxConcurrent/, 'detail: concurrency key')
       assert.match(q3.detail, /Permission/i, 'detail: local agy settings decide permissions')
       assert.doesNotMatch(q3.question, /uncheck/i, 'question no longer suggests unchecking')
@@ -145,7 +145,7 @@ const GOLDEN_Q2 = [
     assert.deepEqual(zhQ3.options.map((o) => o.label), [ZH.qAgyEnableLabel, ZH.qAgyDisableLabel], 'zh labels come from the zh locale')
     assert.match(zhQ3.options[0].description, /Gemini 套餐额度/, 'zh enable description: plan billing')
     assert.match(zhQ3.options[1].description, /use_agent/, 'zh disable description: roster removal')
-    assert.match(zhQ3.detail, /前台/, 'zh detail: foreground one-shot')
+    assert.match(zhQ3.detail, /后台/, 'zh detail: background by default')
     console.log('PASS Q3: only with wiring, single-select two locale labels, state + resolution in detail')
   } finally {
     rmSync(dir, { recursive: true, force: true })
@@ -166,7 +166,7 @@ const GOLDEN_Q2 = [
     assert.match(result.text, /Experimental/, 'enabling run shows the status line')
     assert.match(result.text, /hooks/i)
     assert.match(result.text, /permission/i)
-    assert.match(result.text, /~9s/)
+    assert.doesNotMatch(result.text, /~9s/, 'the ~9s wait claim is gone (background default)')
     console.log('PASS Q3 enable: agyEnabled=true + warning on the enabling run')
   } finally {
     rmSync(dir, { recursive: true, force: true })
@@ -181,12 +181,14 @@ const GOLDEN_Q2 = [
     const ctx = withConfigEditor(fakeCtx([{ id: AGY_QUESTION_ID, selected: [AGY_LABELS.disable] }]))
     const result = await handleSubagentsCommand(deps(ctx, dir, ON), INVOCATION)
     assert.equal(result.kind, 'success')
-    assert.equal(ctx.recorded.edits.length, 1, 'non-volatile write goes through the config editor')
-    assert.equal(ctx.recorded.edits[0].agyEnabled, false, 'picking disable writes false while agy is on')
+    assert.equal(ctx.recorded.mutations.length, 1, 'the volatile agy write goes through settings.mutate')
+    assert.ok(ctx.recorded.mutations[0].ops.some((op) => op.path[0] === 'agyEnabled' && op.value === false), 'picking disable writes false while agy is on')
     assert.match(result.text, /agyEnabled → false/)
     assert.doesNotMatch(result.text, /ptcEnabled/)
-    assert.equal('disabledAgents' in ctx.recorded.edits[0], false)
-    console.log('PASS Q3 disable: agyEnabled=false from the on state, no cross-talk')
+    assert.equal(ctx.recorded.edits.length, 0, 'no config editor write for the volatile switch')
+    // P1-4: Q3 now writes both keys in one mutate so the roster hides agy too.
+    assert.ok(ctx.recorded.mutations[0].ops.some((op) => op.path[0] === 'disabledAgents' && op.value.includes('agy')), 'Q3 disable parks agy in disabledAgents')
+    console.log('PASS Q3 disable: agyEnabled=false + parked in disabledAgents from the on state')
   } finally {
     rmSync(dir, { recursive: true, force: true })
   }
@@ -267,11 +269,11 @@ const GOLDEN_Q2 = [
     const ctx = withConfigEditor(fakeCtx([{ id: AGY_QUESTION_ID, selected: [AGY_LABELS.enable] }]))
     const result = await handleSubagentsCommand(deps(ctx, dir, OFF, { isPtcEnabled: () => true }), INVOCATION)
     assert.equal(result.kind, 'success')
-    assert.equal(ctx.recorded.edits.length, 1, 'the write uses the non-volatile config editor')
-    assert.equal(ctx.recorded.edits[0].agyEnabled, true)
-    assert.equal(ctx.recorded.edits[0].ptcEnabled, true, 'MF-A: ptcEnabled value untouched (still true)')
-    assert.equal('disabledAgents' in ctx.recorded.edits[0], false, 'MF-A: no disabledAgents write')
-    assert.equal(ctx.recorded.mutations.length, 0, 'MF-A: no volatile ptc write either')
+    assert.equal(ctx.recorded.mutations.length, 1, 'the write goes through the volatile settings path')
+    assert.ok(ctx.recorded.mutations[0].ops.some((op) => op.path[0] === 'agyEnabled' && op.value === true))
+    assert.ok(!ctx.recorded.mutations[0].ops.some((op) => op.path[0] === 'ptcEnabled'), 'MF-A: no ptcEnabled write')
+    assert.ok(!ctx.recorded.mutations[0].ops.some((op) => op.path[0] === 'disabledAgents'), 'MF-A: no disabledAgents write')
+    assert.equal(ctx.recorded.edits.length, 0, 'MF-A: no config editor write either')
     assert.doesNotMatch(result.text, /ptcEnabled/)
     assert.doesNotMatch(result.text, /Disabled:/)
     console.log('PASS MF-A lock: Q2 skipped + Q3=enable never touches ptcEnabled / disabledAgents')
@@ -320,11 +322,11 @@ const GOLDEN_Q2 = [
       disabledAgents: ['beta'],
     }), INVOCATION)
     assert.equal(result.kind, 'success')
-    assert.equal(ctx.recorded.edits.length, 1, 'one config editor write')
-    assert.equal(ctx.recorded.edits[0].agyEnabled, true, 'only agyEnabled flips')
-    assert.equal(ctx.recorded.edits[0].ptcEnabled, true, 'ptcEnabled untouched')
-    assert.deepEqual(ctx.recorded.edits[0].disabledAgents, ['beta'], 'disabledAgents untouched')
-    assert.equal(ctx.recorded.mutations.length, 0, 'no volatile write')
+    assert.equal(ctx.recorded.mutations.length, 1, 'one settings.mutate write')
+    assert.ok(ctx.recorded.mutations[0].ops.some((op) => op.path[0] === 'agyEnabled' && op.value === true), 'only agyEnabled flips')
+    assert.ok(!ctx.recorded.mutations[0].ops.some((op) => op.path[0] === 'ptcEnabled'), 'ptcEnabled untouched')
+    assert.ok(!ctx.recorded.mutations[0].ops.some((op) => op.path[0] === 'disabledAgents'), 'disabledAgents untouched')
+    assert.equal(ctx.recorded.edits.length, 0, 'no config editor write')
     assert.equal(existsSync(join(dir, 'ptc-subagent.md')), true, 'existing template kept')
     console.log('PASS custom-only Q1/Q2 + Q3 agy: agyEnabled alone changes')
   } finally {
@@ -389,10 +391,9 @@ const GOLDEN_Q2 = [
   try {
     const ctx = withConfigEditor(fakeCtx([{ id: AGY_QUESTION_ID, selected: [AGY_LABELS.enable] }]), { ptcEnabled: true, agyEnabled: false })
     await handleSubagentsCommand(deps(ctx, dir, OFF), INVOCATION)
-    assert.equal(ctx.recorded.edits.length, 1, 'non-volatile write goes through the config editor')
-    assert.equal(ctx.recorded.edits[0].agyEnabled, true)
-    assert.equal(ctx.recorded.edits[0].ptcEnabled, true, 'unrelated keys are preserved')
-    assert.equal(ctx.recorded.mutations.length, 0, 'settings.mutate is not used for non-volatile writes')
+    assert.equal(ctx.recorded.mutations.length, 1, 'the wizard agy write goes through settings.mutate')
+    assert.ok(ctx.recorded.mutations[0].ops.some((op) => op.path[0] === 'agyEnabled' && op.value === true))
+    assert.equal(ctx.recorded.edits.length, 0, 'the volatile switch does not use the config editor')
 
     const nestedCtx = fakeCtx([])
     const nested = withConfigEditor(nestedCtx)
@@ -402,7 +403,60 @@ const GOLDEN_Q2 = [
     ])
     assert.match(message, /Unsupported config path \(config\.nested\)/, 'nested path is reported, not skipped')
     assert.equal(nested.recorded.edits.length, 0, 'no partial edit is applied')
-    console.log('PASS config editor: full-row write + nested path error')
+    console.log('PASS config editor: volatile agy write via mutate + nested path error')
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
+}
+
+// --- busy Q3 disable is refused before ANY disk side effect (New P1-3) ------
+{
+  const dir = agentsDir()
+  try {
+    const ctx = fakeCtx([
+      { id: OPT_IN_QUESTION_ID, selected: ['minimal-subagent'] },
+      { id: AGY_QUESTION_ID, selected: [AGY_LABELS.disable] },
+    ])
+    const result = await handleSubagentsCommand(deps(ctx, dir, ON, { isAgyBusy: () => true }), INVOCATION)
+    assert.equal(result.kind, 'error')
+    assert.equal(result.text, EN.agyBusyRefuse)
+    assert.equal(ctx.recorded.mutations.length, 0, 'a busy refusal must not write config')
+    assert.equal(ctx.recorded.refreshes, 0, 'a busy refusal must not refresh the roster')
+    assert.equal(existsSync(join(dir, 'minimal-subagent.md')), false, 'Q2 template must not be installed before the refusal')
+    console.log('PASS busy Q3 disable: refused before opt-in install and config write')
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
+}
+
+// --- plan-form write merges into the newest snapshot on SETTINGS_CONFLICT ---
+{
+  const dir = agentsDir()
+  try {
+    const ctx = fakeCtx([{ id: DISABLE_QUESTION_ID, selected: ['alpha'] }])
+    const originalGet = ctx.get.bind(ctx)
+    const settings = originalGet('settings')
+    ctx.get = (name) => name === 'settings' ? settings : originalGet(name)
+    let conflicted = false
+    const originalMutate = settings.mutate.bind(settings)
+    settings.mutate = async (ns, ops, revision) => {
+      if (!conflicted) {
+        conflicted = true
+        // A concurrent writer parks `gamma` while our first attempt is in flight.
+        ctx.recorded.current = { ...(ctx.recorded.current ?? {}), disabledAgents: ['gamma'] }
+        throw Object.assign(new Error('conflict'), { code: 'SETTINGS_CONFLICT' })
+      }
+      return originalMutate(ns, ops, revision)
+    }
+    const originalDescribe = settings.describe.bind(settings)
+    settings.describe = () => [{ ns: SUBAGENTS_SETTINGS_NAMESPACE, revision: 7, value: ctx.recorded.current ?? {} }]
+    await handleSubagentsCommand(deps(ctx, dir, OFF, { disabledAgents: [] }), INVOCATION)
+    assert.equal(ctx.recorded.mutations.length, 1, 'conflict retried once')
+    const disabledOp = ctx.recorded.mutations[0].ops.find(op => op.path[0] === 'disabledAgents')
+    assert.ok(disabledOp, 'Q1 wrote the new disabled list')
+    assert.ok(disabledOp.value.includes('gamma'), 'the retry merges the concurrent writer\'s entry')
+    assert.ok(disabledOp.value.includes('alpha'), 'the retry keeps this wizard\'s choice')
+    console.log('PASS plan-form write: conflict retry merges the newest disabledAgents')
   } finally {
     rmSync(dir, { recursive: true, force: true })
   }

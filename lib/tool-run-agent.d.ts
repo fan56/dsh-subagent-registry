@@ -29,8 +29,9 @@ import { type BuiltinAgyDefinition } from './builtin-agy.ts';
 import { type ScopeKey } from '@deepseek-ai/dsh-scope';
 import { type ChildComposition } from './host-compat.ts';
 import { type AgentFile, type ThinkingLevel } from './agents-dir.ts';
-import type { VolatileRef } from './ptc/config.ts';
+import { type VolatileRef } from './ptc/config.ts';
 import { type ResumeMode } from './resume.ts';
+import { type RoundCapController } from './round-cap.ts';
 /**
  * The `disabledAgents` config value in either shape it arrives in: the live
  * volatile reference the loader hands `apply` (hot-swapped on a settings
@@ -38,8 +39,31 @@ import { type ResumeMode } from './resume.ts';
  * disabled.
  */
 export type DisabledAgentsInput = VolatileRef<readonly string[]> | readonly string[] | undefined;
+/** The volatile per-agent switch dictionary, or a plain value in tests/older hosts. */
+export type AgentSwitchesInput = VolatileRef<Readonly<Record<string, unknown>> | null | undefined> | Readonly<Record<string, unknown>> | null | undefined;
+/** The volatile round-cap grace value, or a plain value in tests/older hosts. */
+export type RoundCapGraceInput = VolatileRef<number | null | undefined> | number | null | undefined;
+/** Frozen per-dispatch budget passed to T5a before startActivation. */
+export interface AgentRoundCapSettings {
+    readonly cap: number | null;
+    readonly grace: number;
+}
 /** Read the current disabled-agent list out of either input shape. */
 export declare function currentDisabledAgents(input: DisabledAgentsInput): readonly string[];
+/** Read the whole switch dictionary at execute time so hot swaps apply immediately. */
+export declare function currentAgentSwitches(input: AgentSwitchesInput): Readonly<Record<string, unknown>> | null | undefined;
+/** Normalize the live grace value; the schema default is seven rounds. */
+export declare function currentRoundCapGrace(input: RoundCapGraceInput): number;
+/** Mark a caller-delivery child as a foreground ledger holder (idempotent). */
+export declare function holdForegroundRoundCap(childId: unknown): void;
+/** Release a foreground ledger holder after settlement or failed activation. */
+export declare function releaseForegroundRoundCap(childId: unknown): void;
+/** Whether subagent/end must preserve this entry for foreground result routing. */
+export declare function isForegroundRoundCapChild(childId: unknown): boolean;
+/** Resolve the same frozen cap/grace pair for a fresh, resumed, or ask_agent activation. */
+export declare function roundCapSettingsForAgent(agentName: string, meta: AgentFile['meta'], cfg: Pick<RunAgentConfig, 'agentSwitches' | 'roundCapGrace' | 'resume'>): AgentRoundCapSettings;
+/** Read the TUI's in-process surface marker from the calling agent's scope. */
+export declare function isTuiSurfaceAgent(agent: unknown): boolean;
 /** Whether one agent name is toggled off through the `disabledAgents` key. */
 export declare function isAgentDisabled(name: string, input: DisabledAgentsInput): boolean;
 /** The writable knob surface for this plugin (a subset of the Config schema). */
@@ -73,11 +97,20 @@ export interface RunAgentConfig {
      * even when the model names it directly.
      */
     disabledAgents?: DisabledAgentsInput;
+    /** Live per-agent inline overrides; omitted fields follow composed runtime defaults. */
+    agentSwitches?: AgentSwitchesInput;
+    /** Live grace period paired with each resolved per-activation round cap. */
+    roundCapGrace?: RoundCapGraceInput;
+    /** T5a host adapter; absent keeps direct/legacy tool tests unchanged. */
+    roundCapController?: RoundCapController;
+    /** Effect-owned web-mount predicate read at dispatch time. */
+    isWebMounted?: () => boolean;
     /**
      * Experimental built-in `agy` member wiring. Absent means the built-in is
-     * never visible (the default); the switch is non-volatile so a flip remounts
-     * the plugin, while the resolver cache is filled asynchronously at inject
-     * time. The host manager resolves `cwd`; this seam only decides visibility.
+     * never visible (the default); `enabled` is a volatile live value, so a flip
+     * registers/unregisters the provider without remounting the plugin, while the
+     * resolver cache is filled asynchronously at inject time. The host manager
+     * resolves `cwd`; this seam only decides visibility.
      */
     agy?: {
         enabled: boolean;
@@ -89,6 +122,14 @@ export interface RunAgentConfig {
      * argument on `use_agent` overrides this value.
      */
     agyModel?: string;
+    /** Default dispatch mode when an agy call omits `background`; default true. */
+    agyBackground?: boolean | VolatileRef<boolean>;
+    /** Default agy thinking tier; empty/undefined leaves agy's default unchanged. */
+    agyThinking?: string | VolatileRef<string>;
+    /** Foreground agy task deadline in milliseconds. */
+    agyTimeoutMs?: number | VolatileRef<number>;
+    /** Background agy task deadline in milliseconds. */
+    agyBackgroundTimeoutMs?: number | VolatileRef<number>;
     /** UI language for the built-in member's localized roster line. */
     language?: Language;
 }
@@ -241,6 +282,13 @@ export interface BuildStartRequestInput {
  * or any nested spawn capability — subagents cannot call subagents.
  */
 export declare function buildStartRequest(input: BuildStartRequestInput): Omit<SubagentStartRequest, 'signal'> & ChildComposition;
+/** Per-dispatch ACP fields forwarded verbatim to the external provider. */
+export interface ExternalActivationFields {
+    thinking?: string;
+    background?: boolean;
+    agyTimeoutMs?: number;
+    agyBackgroundTimeoutMs?: number;
+}
 /**
  * Start one external one-shot activation (the built-in `agy` member) with the
  * MINIMAL spec: no `childId`, no `name`, no `persona`/`toolFilter` reservation.
@@ -248,11 +296,11 @@ export declare function buildStartRequest(input: BuildStartRequestInput): Omit<S
  * a reserved childId as UNSUPPORTED_CAPABILITY and has no local Agent to carry
  * a parked composition. The persona is inlined into `prompt` by the caller.
  *
- * `model` is an optional per-dispatch model family for the built-in agy member.
- * It rides as an extra spec field (not `agentOptions`, which this provider does
- * not advertise) and the host manager forwards it verbatim to `provider.start`.
+ * `model` and `fields` are optional per-dispatch ACP settings. They ride as
+ * extra spec fields (not `agentOptions`, which this provider does not advertise)
+ * and the host manager forwards them verbatim to `provider.start`.
  */
-export declare function activateExternal(ctx: Context, provider: string, label: string, prompt: ContentBlock[], signal: AbortSignal, delivery: 'parent' | 'caller', parent: Agent, model?: string): Promise<SubagentActivation>;
+export declare function activateExternal(ctx: Context, provider: string, label: string, prompt: ContentBlock[], signal: AbortSignal, delivery: 'parent' | 'caller', parent: Agent, model?: string, fields?: ExternalActivationFields): Promise<SubagentActivation>;
 /** Map a non-`completed` stop reason to a human headline for the parent model. */
 export declare function stopReasonError(reason: string): string;
 /** Read + parse one agent file, throwing a friendly, roster-aware error. */

@@ -10,8 +10,8 @@ const ASK = 'ask_agent'
 const FORK_HINT = ' Use `subagent_fork` only when inheriting the current conversation is necessary.'
 const GUIDANCE_WITH_FORK = [
   `When delegating, use a matching role from the \`${ROSTER}\` roster with a self-contained prompt.${FORK_HINT}`,
-  'Start independent calls together; use `background=true` for custom agents and continue useful work. Wait in the foreground only when your next step depends on the result.',
-  `Use \`${ASK}\` to follow up with a background custom agent and wait for its reply.`,
+  'Start independent custom-agent calls together; use `background=true` and continue useful work. Wait in the foreground only when your next step depends on the result. Do not batch agy with other calls: dispatch only one agy task at a time.',
+  `Use \`${ASK}\` to follow up with a background custom agent and wait for its reply; external agy tasks cannot be followed up.`,
 ].join('\n\n')
 const GUIDANCE_NO_FORK = GUIDANCE_WITH_FORK.replace(FORK_HINT, '')
 
@@ -65,8 +65,10 @@ const BACKTICK_LIST = 'Start independent delegations with `subagent` or `subagen
   assert.equal(result.sections.length, 1)
   assert.equal(result.sections[0].text, GUIDANCE_WITH_FORK, 'backtick-list host section is replaced, fork hint kept')
   assert.match(result.sections[0].text, /Use `subagent_fork` only/)
+  assert.match(result.sections[0].text, /Do not batch agy with other calls: dispatch only one agy task at a time/)
+  assert.match(result.sections[0].text, /external agy tasks cannot be followed up/)
   dispose()
-  console.log('PASS 0.2.1 backtick-list section recognized, fork hint kept')
+  console.log('PASS 0.2.1 backtick-list section recognized, fork hint and serial agy guidance kept')
 }
 
 // --- rc.5 section with an appended tail: prefix still matches, tail replaced ---

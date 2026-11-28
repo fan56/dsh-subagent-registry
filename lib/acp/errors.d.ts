@@ -71,6 +71,9 @@ export interface AcpRule {
  * code for everything unrecognised.
  */
 export declare const ACP_CLASSIFICATION_RULES: readonly AcpRule[];
+/** Parameter-validation copy shared by the dispatcher and execution layer. */
+export declare const AGY_THINKING_INVALID_MESSAGE = "agyThinking must be one of low, medium, high, xhigh";
+export declare const AGY_THINKING_NOT_AGY_MESSAGE = "agyThinking only applies to the built-in agy member";
 /** A classified failure: stable code, stage, safe fact and actionable copy. */
 export declare class AcpError extends Error {
     readonly code: AcpCode;

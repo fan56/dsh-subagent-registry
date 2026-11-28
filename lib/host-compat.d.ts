@@ -4,6 +4,7 @@ import type { Agent } from '@deepseek-ai/dsh-agent';
 import type { SessionId } from '@deepseek-ai/dsh-session';
 import type { SubagentResult, SubagentStartRequest } from '@deepseek-ai/dsh-subagent';
 import type { ToolRestriction } from '@deepseek-ai/dsh-tools';
+import { RoundCapController, type RoundCapEntry, type RoundCapHookCause } from './round-cap.ts';
 export interface LegacyRun {
     readonly id: SessionId;
     readonly localAgent: Agent | undefined;
@@ -78,4 +79,29 @@ export declare function releaseChildComposition(childId: SessionId): void;
  * the reservation when the delegating parent session is disposed.
  */
 export declare function installChildCompositionListener(ctx: Context): () => void;
+/** Sink invoked after the child handle receives the policy hook cancellation. */
+export type RoundCapHardStopSink = (entry: RoundCapEntry, cause: RoundCapHookCause) => void;
+export interface RoundCapRuntimeOptions {
+    /** T5b replaces the no-op registered by index.ts with result/notice routing. */
+    onHardStop?: RoundCapHardStopSink;
+    now?: () => number;
+    queueMicrotask?: (callback: () => void) => void;
+    maxEntries?: number;
+    /** Low-frequency live-session fallback; defaults to five seconds. */
+    pollIntervalMs?: number;
+    /** Injectable timers keep wiring tests deterministic. */
+    setInterval?: (callback: () => void, delayMs: number) => unknown;
+    clearInterval?: (handle: unknown) => void;
+}
+export interface RoundCapRuntime {
+    readonly controller: RoundCapController;
+    /** Live effect-owned web-mount state, read at dispatch time. */
+    readonly isWebMounted: () => boolean;
+    /** Call inside the web inject effect; its disposer clears the flag. */
+    mountWeb(): () => void;
+    /** Install root-scope event listeners and the polling fallback. */
+    install(): () => void;
+}
+/** Build the IO adapter around T4's pure controller without changing its contract. */
+export declare function createRoundCapRuntime(ctx: Context, options?: RoundCapRuntimeOptions): RoundCapRuntime;
 export {};

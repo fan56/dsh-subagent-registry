@@ -1,4 +1,4 @@
-import { createElement } from 'react'
+import { createElement, useEffect, useRef, useState, type KeyboardEvent } from 'react'
 import type { Context } from '@deepseek-ai/cordis'
 import type { MainPanelId } from '@deepseek-ai/dsh-client-ui-layout/client'
 import type {} from '@deepseek-ai/dsh-client-ui-sidebar/client'
@@ -6,21 +6,51 @@ import type {} from '@deepseek-ai/dsh-client-ui-renderer/client'
 import type { ConnectionHandle } from '@deepseek-ai/dsh-client-connection/client'
 import type {} from '@deepseek-ai/dsh-api-remotes/client'
 import type {} from '@deepseek-ai/dsh-api-session-controller/client'
-import { PRESETS_CHANNEL, PRESETS_ENDPOINT_PREFIX, type PresetReply } from '../preset-contract.ts'
+// Type-only: pulls the SlotMap entry for `settings.plugins.tab` and the
+// ctx.configForms Context merge (the form service is a cordis service, never a
+// value import from the settings plugin).
+import type {} from '@deepseek-ai/dsh-client-ui-settings/client'
+import { PRESETS_CHANNEL, PRESETS_ENDPOINT_PREFIX, type Language, type PresetReply, type SubagentList } from '../preset-contract.ts'
 import { PresetsPage } from './PresetsPage.tsx'
 import { PresetsController, type PresetsClient } from './presets-state.ts'
 import { AgyPage } from './AgyPage.tsx'
-import { AgyController, type AgyClient } from './agy-state.ts'
+import { AGY_LIST_TIMEOUT_FIELD, AgyController, type AgyClient, type AgySettlementPage } from './agy-state.ts'
 import { parseSettlement, type AgyCatalogRow, type AgySettlement } from './agy-status.ts'
+import { agyStringsFor, LANGUAGES, panelVisibilityStringsFor } from './strings.ts'
+import { PanelVisibilityTab } from './PanelVisibilityTab.tsx'
+import type { PanelVisibilityConfig, PanelVisibilityTabFace } from './panel-visibility-state.ts'
 
 // Supplied by build-client.mjs inside the ModuleLoader factory, never a global stylesheet.
 declare const __PRESETS_CSS__: string
 declare const __AGY_CSS__: string
+declare const __SETTINGS_CSS__: string
 export const PANEL_ID = 'subagent-presets' as MainPanelId
 export const PANEL_LABEL = '子智能体'
-export const AGY_PANEL_ID = 'subagent-agy' as MainPanelId
-export const AGY_PANEL_LABEL = 'agy'
+/** Settings namespace, spelled here rather than imported: client code must not pull a Host module into the browser bundle. */
+const SETTINGS_NAMESPACE = 'dsh-subagent-registry'
+/** Visibility re-read rhythm, aligned with the agy controller's own background poll. */
+const RESYNC_MS = 3_000
+// `configForms` is deliberately NOT a top-level dependency: hosts without the
+// optional settings package must still activate both main panels. The settings
+// tab is registered through an optional sub-injection below.
 export const inject = ['slots', 'layout', 'connection', 'remote', 'remote.session', 'remote.subagents', 'sessions']
+
+interface PanelVisibility {
+  showPresets: boolean
+  showAgy: boolean
+  language: Language
+}
+
+export type SubagentTab = 'presets' | 'agy'
+
+export interface SubagentPageProps extends PanelVisibility {
+  controller: PresetsController
+  agyController: AgyController
+  /** Tab to start on after a conditional re-registration; kept outside the panel so a remount does not lose it. */
+  initialActive?: SubagentTab
+  /** Reports the active tab back to the registration effect for the next remount. */
+  onActiveChange?: (tab: SubagentTab) => void
+}
 
 export function SubagentIcon({ size }: { size?: number }) {
   const edge = typeof size === 'number' && size > 0 ? size : 16
@@ -46,42 +76,43 @@ export function SubagentIcon({ size }: { size?: number }) {
   )
 }
 
-/** Distinct glyph so the agy panel is not visually confused with the presets panel. */
-export function AgyIcon({ size }: { size?: number }) {
-  const edge = typeof size === 'number' && size > 0 ? size : 16
-  return createElement(
-    'svg',
-    {
-      width: edge,
-      height: edge,
-      viewBox: '0 0 24 24',
-      fill: 'none',
-      stroke: 'currentColor',
-      strokeWidth: 1.8,
-      strokeLinecap: 'round',
-      strokeLinejoin: 'round',
-      'aria-hidden': 'true',
-    },
-    createElement('rect', { x: 4, y: 4, width: 16, height: 16, rx: 3 }),
-    createElement('path', { d: 'M8 12h8M12 8v8' }),
-  )
-}
-
 const failureText = (error: unknown): string => {
   if (error && typeof error === 'object' && typeof (error as { message?: unknown }).message === 'string') return (error as { message: string }).message
   if (error && typeof error === 'object' && typeof (error as { code?: unknown }).code === 'string') return (error as { code: string }).code
   return String(error)
 }
 
+function currentSessionIdOf(ctx: Context & { readonly connection: ConnectionHandle }): string | undefined {
+  // Host precedent: the Session retained under the `mainView` source is the current one.
+  const list = ctx.sessions.list.getSnapshot()
+  const rows = Object.values(list.byId) as readonly { id: string; retainedBy: { mainView?: number } }[]
+  return rows.find(row => (row.retainedBy.mainView ?? 0) > 0)?.id
+}
+
+/** One page RPC supplies both settlement bodies and the loaded-history window. */
+async function readSettlementPage(ctx: Context & { readonly connection: ConnectionHandle }, sessionId: string): Promise<AgySettlementPage> {
+  const request = { address: { kind: 'session', sessionId }, maxMessages: 200 } as Parameters<typeof ctx.remote.session.page>[0]
+  const result = await ctx.remote.session.page(request)
+  if (!result.ok) throw new Error(failureText(result.error))
+  const found: AgySettlement[] = []
+  let earliestTime: number | null = null
+  for (const record of result.value.records) {
+    const time = record.event.time
+    if (typeof time === 'number' && Number.isFinite(time) && (earliestTime === null || time < earliestTime)) earliestTime = time
+    if (record.event.type !== 'user/message') continue
+    const settlement = parseSettlement(record.event.data)
+    if (settlement !== undefined) found.push(settlement)
+  }
+  return { settlements: found, hasMore: result.value.hasMore, earliestTime }
+}
+
 /** Adapt the injected host services to the narrow face AgyController consumes. */
-function agyClientOf(ctx: Context & { readonly connection: ConnectionHandle }): AgyClient {
+function agyClientOf(
+  ctx: Context & { readonly connection: ConnectionHandle },
+  backgroundTimeoutMs: () => number | undefined,
+): AgyClient {
   return {
-    currentSessionId() {
-      // Host precedent: the Session retained under the `mainView` source is the current one.
-      const list = ctx.sessions.list.getSnapshot()
-      const rows = Object.values(list.byId) as readonly { id: string; retainedBy: { mainView?: number } }[]
-      return rows.find(row => (row.retainedBy.mainView ?? 0) > 0)?.id
-    },
+    currentSessionId: () => currentSessionIdOf(ctx),
     catalog(sessionId) {
       const values = ctx.sessions.list.getSnapshot().projectionsBySession[sessionId]?.values as unknown as Record<string, unknown> | undefined
       const raw = values?.subagentCatalog
@@ -95,19 +126,13 @@ function agyClientOf(ctx: Context & { readonly connection: ConnectionHandle }): 
       }
       return rows
     },
-    async settlements(sessionId) {
-      const request = { address: { kind: 'session', sessionId }, maxMessages: 200 } as Parameters<typeof ctx.remote.session.page>[0]
-      const result = await ctx.remote.session.page(request)
-      if (!result.ok) throw new Error(failureText(result.error))
-      const found: AgySettlement[] = []
-      for (const record of result.value.records) {
-        const event = record.event as { type?: unknown; data?: unknown } | undefined
-        if (event?.type !== 'user/message') continue
-        const settlement = parseSettlement(event.data)
-        if (settlement !== undefined) found.push(settlement)
-      }
-      return found
+    async page(sessionId) {
+      return readSettlementPage(ctx, sessionId)
     },
+    async settlements(sessionId) {
+      return (await readSettlementPage(ctx, sessionId)).settlements
+    },
+    backgroundTimeoutMs,
     async refresh(sessionId) {
       await ctx.sessions.refreshProjections(sessionId as Parameters<typeof ctx.sessions.refreshProjections>[0])
     },
@@ -121,9 +146,84 @@ function agyClientOf(ctx: Context & { readonly connection: ConnectionHandle }): 
   }
 }
 
+/** Single sidebar entry with two accessible tabs; PresetsPage stays unchanged. */
+export function SubagentPage({ controller, agyController, showPresets, showAgy, language, initialActive, onActiveChange }: SubagentPageProps) {
+  type TabKey = SubagentTab
+  const resolveActive = (wanted: TabKey): TabKey => {
+    if (wanted === 'presets' && !showPresets) return showAgy ? 'agy' : 'presets'
+    if (wanted === 'agy' && !showAgy) return showPresets ? 'presets' : 'agy'
+    return wanted
+  }
+  const [active, setActive] = useState<TabKey>(() => resolveActive(initialActive ?? (showPresets ? 'presets' : 'agy')))
+  const [focusedTab, setFocusedTab] = useState<TabKey>()
+  const tabRefs = useRef<Partial<Record<TabKey, HTMLElement | null>>>({})
+  const choose = (next: TabKey): void => { setActive(next); onActiveChange?.(next) }
+  useEffect(() => {
+    const next = resolveActive(active)
+    if (next !== active) { setActive(next); onActiveChange?.(next) }
+  }, [active, showPresets, showAgy])
+  if (!showPresets && !showAgy) return null
+  const t = agyStringsFor(language)
+  const tabKeys: TabKey[] = []
+  if (showPresets) tabKeys.push('presets')
+  if (showAgy) tabKeys.push('agy')
+  const tab = (key: TabKey, label: string) => createElement('button', {
+    key,
+    type: 'button',
+    role: 'tab',
+    id: `${PANEL_ID}-${key}-tab`,
+    'aria-selected': active === key,
+    'aria-controls': active === key ? `${PANEL_ID}-${key}-panel` : undefined,
+    tabIndex: active === key ? 0 : -1,
+    ref: button => { tabRefs.current[key] = button },
+    onFocus: () => setFocusedTab(key),
+    onBlur: () => setFocusedTab(current => current === key ? undefined : current),
+    onClick: () => choose(key),
+    onKeyDown: (event: KeyboardEvent<HTMLButtonElement>) => {
+      const index = tabKeys.indexOf(key)
+      let next: TabKey | undefined
+      if (event.key === 'ArrowRight') next = tabKeys[(index + 1) % tabKeys.length]
+      else if (event.key === 'ArrowLeft') next = tabKeys[(index - 1 + tabKeys.length) % tabKeys.length]
+      else if (event.key === 'Home') next = tabKeys[0]
+      else if (event.key === 'End') next = tabKeys.at(-1)
+      if (next === undefined) return
+      event.preventDefault()
+      choose(next)
+      tabRefs.current[next]?.focus()
+    },
+    style: {
+      appearance: 'none',
+      border: 0,
+      borderBottom: active === key ? '2px solid var(--dsw-alias-brand-primary)' : '2px solid transparent',
+      background: 'transparent',
+      color: active === key ? 'var(--dsw-alias-label-primary)' : 'var(--dsw-alias-label-secondary)',
+      font: 'inherit',
+      fontSize: 13,
+      padding: '8px 4px',
+      cursor: 'pointer',
+      outline: focusedTab === key ? '2px solid var(--dsw-focus-ring-color, var(--dsw-alias-brand-primary))' : undefined,
+      outlineOffset: focusedTab === key ? 2 : undefined,
+    },
+  }, label)
+  return createElement('div', { style: { display: 'flex', flexDirection: 'column', height: '100%', minWidth: 0 } },
+    createElement('div', { role: 'tablist', 'aria-label': `${t.tabPresets} / ${t.tabAgy}`, style: { display: 'flex', gap: 20, padding: '0 24px', borderBottom: '1px solid var(--dsw-alias-border-l1)' } },
+      showPresets && tab('presets', t.tabPresets),
+      showAgy && tab('agy', t.tabAgy),
+    ),
+    active === 'presets' && showPresets && createElement('div', {
+      role: 'tabpanel', id: `${PANEL_ID}-presets-panel`, 'aria-labelledby': `${PANEL_ID}-presets-tab`,
+      style: { flex: 1, minHeight: 0, minWidth: 0 },
+    }, createElement(PresetsPage, { controller })),
+    active === 'agy' && showAgy && createElement('div', {
+      role: 'tabpanel', id: `${PANEL_ID}-agy-panel`, 'aria-labelledby': `${PANEL_ID}-agy-tab`,
+      style: { flex: 1, minHeight: 0, minWidth: 0 },
+    }, createElement(AgyPage, { controller: agyController })),
+  )
+}
+
 export function apply(ctx: Context & { readonly connection: ConnectionHandle }): void {
   const client: PresetsClient = {
-    async call<T>(endpoint: 'list' | 'save' | 'remove', payload: unknown): Promise<PresetReply<T>> {
+    async call<T>(endpoint: 'list' | 'save' | 'remove' | 'switch-set', payload: unknown): Promise<PresetReply<T>> {
       const result = await ctx.connection.rpc.call(PRESETS_CHANNEL, `${PRESETS_ENDPOINT_PREFIX}${endpoint}`, payload)
       if (!result.ok) throw new Error(result.error.message)
       return result.value as PresetReply<T>
@@ -136,7 +236,62 @@ export function apply(ctx: Context & { readonly connection: ConnectionHandle }):
   }
   const controller = new PresetsController(client)
   const browserLanguage = typeof navigator === 'undefined' ? undefined : navigator.language
-  const agyController = new AgyController(agyClientOf(ctx), browserLanguage?.toLowerCase().startsWith('en') ? 'en' : 'zh')
+  const fallbackLanguage: Language = browserLanguage?.toLowerCase().startsWith('en') ? 'en' : 'zh'
+  let agyBackgroundTimeoutMs: number | undefined
+  const agyController = new AgyController(agyClientOf(ctx, () => agyBackgroundTimeoutMs), fallbackLanguage)
+  // Bridge from the optional config-form service to the unconditional sidebar
+  // effect: notifications are forwarded to every subscriber, so a settings-page
+  // toggle resyncs the entry immediately without any shadow visibility state.
+  const visibilityListeners = new Set<() => void>()
+  const subscribeVisibility = (listener: () => void): (() => void) => {
+    visibilityListeners.add(listener)
+    return () => { visibilityListeners.delete(listener) }
+  }
+
+  // The settings tab is OPTIONAL: a host without `configForms` keeps the main
+  // panels and the sidebar. Bound accessors are created once per injection so
+  // useSyncExternalStore sees stable subscribe/getSnapshot identities.
+  ctx.inject?.(['configForms'], (settingsCtx: Context) => {
+    const visibilityForm = settingsCtx.configForms.get<PanelVisibilityConfig>(SETTINGS_NAMESPACE)
+    const subscribe = (listener: () => void): (() => void) => visibilityForm.subscribe(listener)
+    const getSnapshot = (): ReturnType<typeof visibilityForm.getSnapshot> => visibilityForm.getSnapshot()
+    const set = (field: string, value: unknown): Promise<boolean> => visibilityForm.set(field, value)
+    const configuredLanguage = (): Language => {
+      const snapshot = visibilityForm.getSnapshot()
+      const read = (layer: unknown): unknown => layer !== null && typeof layer === 'object'
+        ? (layer as { language?: unknown }).language : undefined
+      const raw = read(snapshot.user) ?? read(snapshot.value)
+      return raw !== undefined && (LANGUAGES as readonly unknown[]).includes(raw) ? raw as Language : fallbackLanguage
+    }
+
+    // Hiding both tabs only unregisters the sidebar entry, never this settings
+    // page that lets a person bring them back.
+    settingsCtx.effect(() => {
+      let activeLanguage = configuredLanguage()
+      const registerTab = (language: Language) => settingsCtx.slots.inject('settings.plugins.tab', () => settingsCtx.slots.register({
+        name: 'settings.plugins.tab',
+        id: SETTINGS_NAMESPACE,
+        order: 60,
+        label: panelVisibilityStringsFor(language).tabLabel,
+        inject: (): PanelVisibilityTabFace => ({ subscribe, getSnapshot, set, language: configuredLanguage() }),
+      }, PanelVisibilityTab))
+      let disposeTab = registerTab(activeLanguage)
+      // Snapshot changes also drive the sidebar; a late-arriving plugin language
+      // re-registers the tab label so the configured language wins over the
+      // browser fallback.
+      const unsubForm = visibilityForm.subscribe(() => {
+        for (const listener of [...visibilityListeners]) listener()
+        const next = configuredLanguage()
+        if (next !== activeLanguage) {
+          activeLanguage = next
+          disposeTab?.()
+          disposeTab = registerTab(next)
+        }
+      })
+      return () => { unsubForm(); disposeTab?.() }
+    }, 'subagent-registry: plugin settings tab')
+  })
+
   ctx.effect(() => {
     const style = document.createElement('style')
     style.dataset.plugin = '@aiwayds/dsh-subagent-registry'
@@ -150,17 +305,113 @@ export function apply(ctx: Context & { readonly connection: ConnectionHandle }):
     style.textContent = __AGY_CSS__
     document.head.append(style)
     return () => { style.remove(); agyController.dispose() }
-  }, 'subagent-agy: style and controller')
-  ctx.slots.inject('main', () => ctx.slots.register({
-    name: 'main', key: PANEL_ID, inject: () => ({ controller }),
-  }, PresetsPage))
-  ctx.slots.inject('main', () => ctx.slots.register({
-    name: 'main', key: AGY_PANEL_ID, inject: () => ({ controller: agyController }),
-  }, AgyPage))
-  ctx.slots.inject('sidebar.panellist', () => ctx.slots.register({
-    name: 'sidebar.panellist', id: PANEL_ID, label: PANEL_LABEL, order: 50,
-  }, SubagentIcon))
-  ctx.slots.inject('sidebar.panellist', () => ctx.slots.register({
-    name: 'sidebar.panellist', id: AGY_PANEL_ID, label: AGY_PANEL_LABEL, order: 60,
-  }, AgyIcon))
+  }, 'subagent-presets: agy style and controller')
+  ctx.effect(() => {
+    const style = document.createElement('style')
+    style.dataset.plugin = '@aiwayds/dsh-subagent-registry:settings'
+    style.textContent = __SETTINGS_CSS__
+    document.head.append(style)
+    return () => { style.remove() }
+  }, 'subagent-registry: settings tab style')
+
+  ctx.effect(() => {
+    let disposed = false
+    let poll: ReturnType<typeof setInterval> | undefined
+    let registered = false
+    let disposers: (() => void)[] = []
+    let activeTab: SubagentTab = 'presets'
+    let visibility: PanelVisibility = { showPresets: true, showAgy: true, language: fallbackLanguage }
+    let appliedKey: string | undefined
+    const keyOf = (value: PanelVisibility): string => `${value.showPresets}:${value.showAgy}`
+
+    const unregisterAll = (): void => {
+      for (; disposers.length > 0;) disposers.pop()?.()
+      registered = false
+      appliedKey = undefined
+    }
+
+    /** dsh-context conditionalRegister: when the visible tab set moves, drop every slot and rebuild. */
+    const register = (): void => {
+      if (disposed || !visibility.showPresets && !visibility.showAgy) return
+      const disposeMain = ctx.slots.inject('main', () => ctx.slots.register({
+        name: 'main', key: PANEL_ID,
+        inject: () => ({
+          controller, agyController,
+          showPresets: visibility.showPresets, showAgy: visibility.showAgy, language: visibility.language,
+          initialActive: activeTab,
+          onActiveChange: (tab: SubagentTab) => { activeTab = tab },
+        }),
+      }, SubagentPage))
+      if (typeof disposeMain === 'function') disposers.push(disposeMain)
+      const disposeSidebar = ctx.slots.inject('sidebar.panellist', () => ctx.slots.register({
+        name: 'sidebar.panellist', id: PANEL_ID, label: PANEL_LABEL, order: 50,
+      }, SubagentIcon))
+      if (typeof disposeSidebar === 'function') disposers.push(disposeSidebar)
+      registered = true
+      appliedKey = keyOf(visibility)
+    }
+
+    const sync = (next: PanelVisibility): void => {
+      if (disposed) return
+      const nextKey = keyOf(next)
+      if (registered && appliedKey === nextKey) { visibility = next; return }
+      if (registered) unregisterAll()
+      visibility = next
+      register()
+    }
+
+    /** Live timeout/language are refreshed on every read; `sidebar` is the registration fact. */
+    const readFacts = (value: SubagentList): PanelVisibility => {
+      const supplied = value[AGY_LIST_TIMEOUT_FIELD]
+      agyBackgroundTimeoutMs = typeof supplied === 'number' && Number.isFinite(supplied) ? supplied : undefined
+      const suppliedLanguage = value.language
+      const language = suppliedLanguage && (LANGUAGES as readonly string[]).includes(suppliedLanguage) ? suppliedLanguage : fallbackLanguage
+      agyController.setLanguage(language)
+      return {
+        showPresets: value.sidebar?.presets !== false,
+        showAgy: value.sidebar?.agy !== false,
+        language,
+      }
+    }
+
+    const resync = async (): Promise<void> => {
+      if (disposed) return
+      try {
+        const reply = await client.call<SubagentList>('list', null)
+        if (reply.ok && !disposed) sync(readFacts(reply.value))
+      } catch {
+        // A failed re-read keeps the last known visibility rather than tearing down the entry.
+      }
+    }
+    // Settings-page writes notify through the config form immediately; the poll
+    // below stays as the fallback for external config edits.
+    const unsubVisibility = subscribeVisibility(() => { void resync() })
+
+    void (async () => {
+      // First frame keeps the fail-open bootstrap: a failed read or a reply
+      // without `sidebar` still registers both tabs.
+      let initial: PanelVisibility = { showPresets: true, showAgy: true, language: fallbackLanguage }
+      try {
+        const reply = await client.call<SubagentList>('list', null)
+        if (reply.ok) initial = readFacts(reply.value)
+      } catch {
+        // A failed bootstrap must not block this or any other client feature.
+      }
+      if (disposed) return
+      visibility = initial
+      sync(initial)
+      // The agy poll only runs while its tab is mounted, and the whole entry can
+      // unregister, so recovery needs an independent lightweight list reader.
+      if (typeof setInterval === 'function') {
+        poll = setInterval(() => { void resync() }, RESYNC_MS)
+        ;(poll as unknown as { unref?: () => void } | undefined)?.unref?.()
+      }
+    })()
+    return () => {
+      disposed = true
+      unsubVisibility()
+      if (poll !== undefined) clearInterval(poll)
+      unregisterAll()
+    }
+  }, 'subagent-presets: live conditional tabbed registration')
 }

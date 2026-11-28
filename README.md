@@ -30,9 +30,10 @@
   `ptcEnabled` 等配置键显式开启后才生效（见下）。
 - **⚠️ Experimental（实验性功能，默认关闭）— 经 agy 使用 Gemini 套餐** —
   `agyEnabled` 默认 `false`；打开后「agy」出现在 `use_agent` 名册（不在
-  `ask_agent` 名册里）。走 Google Gemini AI Pro 套餐额度，registry 自带 ACP
-  客户端直连 `agy acp`，不依赖 profile、不占 DeepSeek 额度，用量不进 dsh
-  用量统计（见下节）。
+  `ask_agent` 名册里）。0.26.0 起默认后台派发：调用立即返回任务 id，结果以结算
+  通知回父会话（升级说明见下节）。走 Google Gemini AI Pro 套餐额度，registry
+  自带 ACP 客户端直连 `agy acp`，不依赖 profile、不占 DeepSeek 额度，用量不进
+  dsh 用量统计（见下节）。
 - **站在官方 subagent 机制之上** — 不自建执行器：每个自定义 agent 都通过 dsh
   官方的 `spawn` provider 启动，子代理就是货真价实的 dsh subagent（完整会话、
   持久化、continuable）。官方 subagent 栈的新能力（如与父级的双向通信）本插件
@@ -90,6 +91,76 @@
 
 本次客户端包需要重新构建和安装；已有进程若未重载插件需重启以加载新的客户端入口。加载入口后，预设 CRUD 本身不需要重启。
 
+## 行内开关（Agent switches）
+
+「子智能体」页的每张 agent 卡片带一行**行内开关**，写入即改即生效（后续派发读活值，
+不需要重启）：启用、模型、思考档位、运行方式、断点续跑、轮次上限六项。开关值保存在
+本 profile 的插件配置键 `agentSwitches` 里（volatile），**永不改写 agent 文件**；
+未指定的开关显示「跟随 · <当前生效值>」，按 agent 文件、模型 profile 与部署默认取值。
+写入走 presets 的 `switch-set` 端点；经本页删除 agent 时会一并剪除它遗留的开关条目，
+同名重建不会恢复旧值。
+
+- **启用**：就是名册开关（写 `disabledAgents`）——关掉的 agent 从
+  `use_agent`/`ask_agent` 名册隐藏、按名调用被拒。二值开关，没有「跟随」。
+- **模型**：完整的 `provider/model`；只给 provider 名的值按「跟随」处理。
+- **思考档位**：与 agent 文件同一白名单（`off/low/medium/high/xhigh/max`）；合成出的
+  档位不被生效模型支持时自动去掉档位，并在该次派发结果前置一条说明。
+- **运行方式**：`foreground` / `background`；调用参数 `background` 仍然优先。
+- **断点续跑**：开 = `auto`（对该 agent 显式放开自动续跑）、关 = `off`；优先级为
+  调用参数 > 行内开关 > 插件全局 `resume` 档位（见下段优先级表）。显式
+  `resume: true` 仍可续跑被轮次强停的任务。后台派发本来就干净启动，该开关不参与。
+- **轮次上限**：正整数，替代 agent 文件的 `maxRounds`；「跟随」= 不限（或文件里的
+  `maxRounds`）。
+
+**优先级**（高到低）：调用参数 > 行内开关 > 模型 profile > agent 文件 > 部署默认。
+
+**收尾梯与执行边界**：见下节「开关与轮次上限的执行边界」
+（提醒 → 宽限 → 强停；TUI、agy 与宿主唤醒路径的例外）。
+
+## 开关与轮次上限的执行边界
+
+本节说明行内开关与 `maxRounds` 在哪条执行链上生效、哪些场景不生效（归属设计见
+`docs/adr/0002-round-cap-enforcement-ownership.md`）。
+
+- **轮次梯只在本插件的 web profile 执行。** 只有本插件从 web profile 派出、且调用方
+  不是 TUI 会话的 child 才登记到轮次台账：跑到上限时注入一次收尾提醒，再给
+  `roundCapGrace`（默认 `7`；`0` = 只提醒、永不强停）轮宽限，宽限用完仍未结束则
+  强停，并把带「到轮次上限被截断」标记的部分输出交回调用方（后台运行经宿主结算
+  通知投回父会话）。预算按每次激活计：续跑与 `ask_agent` 跟进各自重新登记、拿新预算。
+- **TUI 不受本插件轮次梯影响。** TUI 派出的 child 仍走宿主 tui-pi 的硬停梯；归属
+  门控确保两套梯不重复执行。同一进程、同一 profile 下，模型/档位/运行方式/续跑/
+  轮次上限五项开关值本身仍作用于本插件的派发，轮次梯的执行另按归属判断。
+- **agy（外部任务）不适用轮次上限。** agy 行的运行方式与轮次上限是固定项，
+  `maxRounds` / 行内轮次开关对它不适用；后台任务只受 `agyBackgroundTimeoutMs`
+  （默认 60 分钟）约束，前台任务受 `agyTimeoutMs` 约束（见「实验性：经 agy 使用
+  Gemini 套餐（默认关闭）」一节）。
+- **已知限制：非插件路径唤醒的 child 不设上限。** 经宿主 `send_message`、冷恢复等
+  非插件路径唤醒的 child 不经过本插件的登记点，因此不设轮次上限；台账只在内存，
+  插件重挂后在途 child 也不再受限（有意不取消用户正在跑的 child）。
+- 其余边界：child 卡在单个长工具调用上时轮数不再增长、**永不到期**（墙钟超时是
+  另一个特性）；被轮次上限强停的运行不再自动续跑，显式 `resume: true` 仍可续跑并
+  拿新预算；开关只能替代生效值、不能清除 agent 文件里的配置；「启用」是二值开关；
+  界面显示的「生效值」是按服务进程工作目录计算的列表时刻快照。
+
+## Web 面板：子智能体与外部任务（单入口双 tab）
+
+web 管理面板合并为**单入口双 tab**：侧栏单一入口「子智能体」，页内 tab1
+「子智能体」= 预置 agent 列表（行内开关，见上文
+「行内开关（Agent switches）」一节），tab2「外部任务」= agy 外部任务面板；原独立的 agy 侧栏入口移除（pin 过它的会丢 pin）。开关实时
+生效：`hideAgyEntry` / `hidePresetsEntry` 改配置即时增减对应 tab、免刷新；两个
+都藏时侧栏入口不注册（决策见 `docs/adr/0001-external-tasks-default-background.md`）。
+
+「设置 → 插件 → 子智能体面板」tab 提供两个开关，分别控制这两个 tab 的显示。开关与
+配置键严格同源双向映射：手改 `hidePresetsEntry` / `hideAgyEntry` 后开关跟随，拨动开关
+则写回同一个键；无需本地缓存，即时生效。
+
+「外部任务」tab 每行显示状态徽标（靠文字不只靠颜色）、创建时间与耗时、指标格
+（tokens、工具调用数、模型、档位；运行中显示「—」）；已结束的行（已完成/失败/
+已取消）可原地展开查看结算正文（失败与已取消行的按钮文案是「查看详情」），不发
+二次请求。行状态「未知」的两种情形（父会话已关闭 / 结算滑出 200 条窗口）见
+「实验性：经 agy 使用 Gemini 套餐（默认关闭）」一节。面板数据来自结算消息里的
+结果头与控制器内存缓存，插件不落盘、不建自己的运行表；刷新页面后缓存重置，窗口外的行显示「未知」。
+
 ## 定义自己的 agent
 
 往 `~/.dsh/agents/` 丢一个文件：
@@ -107,7 +178,7 @@ You are my-agent. 这段 markdown 正文会原样作为 system prompt。
 
 Frontmatter 字段：`name`（必填）、`description`、`display_name`、`model`
 （`provider/model`，缺省继承）、`thinking`（`off/low/medium/high/max`，缺省继承）、
-`deep`（已弃用，仅为兼容保留、运行时忽略；所有子代理都是叶子，不能再开子代理）、`background`（`true` = 默认后台跑）、`maxRounds`（正整数，per-agent 轮数上限，覆盖 `dsh-tui.maxRounds` 全局值；宿主 TUI 的硬停梯消费）。
+`deep`（已弃用，仅为兼容保留、运行时忽略；所有子代理都是叶子，不能再开子代理）、`background`（`true` = 默认后台跑）、`maxRounds`（正整数，per-agent 轮数上限，覆盖 `dsh-tui.maxRounds` 全局值；web profile 由本插件的轮次梯执行，TUI 仍走宿主硬停梯，见「开关与轮次上限的执行边界」）。
 未知字段静默忽略。
 
 ### 并发与轮数上限（0.1.7 起）
@@ -121,7 +192,8 @@ Frontmatter 字段：`name`（必填）、`description`、`display_name`、`mode
 `deep` frontmatter 仅为兼容保留，运行时忽略；不支持嵌套委派，子代理不能派生后代。
 
 `maxRounds`（per-agent 轮数上限）**本插件继续保留**：官方 subagent seam 没有轮数
-预算能力，该键仍由宿主 TUI 的硬停梯消费。
+预算能力；web profile 由本插件的轮次梯执行（提醒 → 宽限 → 强停），TUI 仍由宿主
+硬停梯消费，见「开关与轮次上限的执行边界」。
 
 → **完整参考**：[docs/AGENT-FORMAT.md](./docs/AGENT-FORMAT.md)（英文）——每个字段
 的校验与失败行为、`thinking` 语义、续跑机制、后台派发、配置项、已知边界。
@@ -140,9 +212,12 @@ Frontmatter 字段：`name`（必填）、`description`、`display_name`、`mode
 | `resume`        | `auto`          | 续跑档位：`auto` / `opt-in` / `off`。                                                             |
 | `language`      | `zh`            | 界面语言：`zh`（中文，默认）/ `en`（English）/ `ru`（Русский）/ `es`（Español）。作用于 web 管理面板文案、内置技能正文与模型路由描述、首次播种的预置 agent 模板（`templates/agents/<language>/`）；改后重启 dsh 生效，已存在的 agent 文件不会被改写。 |
 | `disabledAgents` | `[]`（volatile） | **名册开关**：名单里的 agent 从 `use_agent`/`ask_agent` 名册隐藏、按名调用被拒；**只过滤名册，永不改动 agent 文件**。volatile 写热生效；`/registry-config` 命令可代写，执行期还会按活值再查（模型硬调停用名会被拒绝）。 |
+| `agentSwitches` | `{}`（volatile） | **行内开关存储**：按 agent 名保存已指定的开关值，五项——`model`（完整 `provider/model`）/`thinking`（档位）/`dispatch`（`foreground`/`background`）/`resume`（`on`/`off`）/`maxRounds`（正整数）；缺省字段 = 跟随 agent 文件与默认。详见「行内开关」一节。 |
+| `roundCapGrace` | `7`（volatile） | 轮次上限的收尾宽限轮数：到上限先提醒一次，再宽限这么多轮，之后强停并交回带标记的部分输出；`0` = 只提醒、永不强停。 |
+| `hidePresetsEntry` | `false`（volatile） | 隐藏侧栏「子智能体」tab（宿主自带入口不受影响）；与 `hideAgyEntry` 都为 true 时侧栏入口不注册。实时生效、免刷新。 |
 | `ptcEnabled`    | `false`         | **opt-in 门控**：false（默认）不注册任何额外工具；true 在插件下次挂载（重启 dsh）时按 standing scope 注册 `codemode` 工具（主代理与派发子代理都可见）。Experimental（试验性功能，默认关闭）。 |
 | `jevEnabled` 等 六键 | 见 ptc 章节 | jev 能力的 volatile 配置：`jevEnabled`（默认 false = 零 jev 调用）/`jevBackend`（zen）/`jevModel`（'' = 后端默认）/`jevTimeoutMs`（3000）/`jevSecretFile`（''）/`storageDir`（'' = `<dsh home>/storages/ptc-subagent`）。 |
-| `agyEnabled` 等六键 | 见下节 | 实验性 agy 成员的配置（默认关闭）：`agyEnabled`（默认 false，非 volatile）/`agyModel`（'' = agy 默认）/`agyPermission`（reject）/`agyTimeoutMs`（600000）/`agyHandshakeTimeoutMs`（20000）/`agyMaxConcurrent`（1）；后五键 volatile。 |
+| `agyEnabled` 等十键 | 见下节 | 实验性 agy 成员的配置（默认关闭）：`agyEnabled`（默认 false）/`agyModel`（'' = agy 默认）/`agyThinking`（'' = agy 默认）/`agyBackground`（true）/`agyBackgroundTimeoutMs`（3600000）/`agyPermission`（reject）/`agyTimeoutMs`（600000）/`agyHandshakeTimeoutMs`（20000）/`agyMaxConcurrent`（1）/`hideAgyEntry`（false）；十键全部 volatile、即改即生效。 |
 
 ## /registry-config 命令
 
@@ -201,18 +276,23 @@ NO_PROVIDER）时，命令降级为错误文案，指引用手改配置键（`di
 **它是什么。** `agy` = Antigravity CLI。开关打开后，registry 用自带的 ACP 客户端
 直连本机 `agy acp`，走 **Google Gemini AI Pro 套餐额度**——不依赖任何 profile、
 不占 DeepSeek 额度；agy 的用量**不进 dsh 用量统计**。「agy」出现在 `use_agent`
-名册，**不在 `ask_agent` 名册里**（`ask_agent` 追问的是后台 dsh 子代理，agy 只支持
-一次性前台派活）。0.24.0 起 agy 以 `parent` delivery 进入宿主目录，因此每次调用结束后父会话会收到一条结算通知（含 agy 输出摘要），主模型可能多一轮；这样 `list_agents`、web 面板、宿主中断工具能看到它。若本机 `~/.dsh/agents/agy.md` 存在，名册里列出的是你这个普通的
-dsh 成员文件，而不是内置 agy。
+名册，**不在 `ask_agent` 名册里**（`ask_agent` 追问的是后台 dsh 子代理；外部
+agy 任务不能追问，结果由结算通知送回，见下）。agy 以外部任务形式进入宿主目录：
+0.26.0 起**默认后台派发**，调用在握手完成后立即返回任务 id，任务在后台跑，结束后
+父会话收到一条结算通知（含输出与结果头）——这样 `list_agents`、web「外部任务」
+面板、宿主中断工具能看到它。若本机 `~/.dsh/agents/agy.md` 存在，名册里列出的是
+你这个普通的 dsh 成员文件，而不是内置 agy。
 
 **怎么开关。** 推荐在会话里输入 `/registry-config`：向导会多问一条 **agy 开关**问题，
 在里面选「开启 agy（实验性）」写入 `agyEnabled: true`，选「关闭 agy」写回 `false`，
-跳过该题则不改动（翻转在插件下次挂载 / 重启 dsh 时生效）。opt-in 安装问题里没有
-agy 行，回答它不会碰 agy 或 codemode。打开后可在同一条开关里再选「关闭 agy」
+跳过该题则不改动。0.26.0 起 `agyEnabled` 是 volatile 键：翻转**即改即生效**（无需
+重挂或重启 dsh；注意这个写入口影响全体 profile 的同一配置键）。opt-in 安装问题里
+没有 agy 行，回答它不会碰 agy 或 codemode。打开后可在同一条开关里再选「关闭 agy」
 关掉；也可在「停用开关」里勾选 agy 只把它从名册隐藏（`disabledAgents`，热生效、
 不动任何文件；该名单只能手改，空选择不会清空）。向导打不开（无 ask
-面板）时，手改 `~/.dsh/profiles/<profile>/cordis.patch.yml` 里 registry 行的
-`config:`，加 `agyEnabled: true`，再重启 dsh。
+面板）时，`agyEnabled` 也可以在宿主 /settings 页的插件配置表单里改（volatile 键，
+保存即生效，无需重启），或手改 `~/.dsh/profiles/<profile>/cordis.patch.yml` 里
+registry 行的 `config:`，加 `agyEnabled: true`。
 
 注意：用向导改配置会重写 registry 行的 `config:` 块，块内注释会丢；手写注释请写在
 `config:` 行上方。
@@ -221,12 +301,16 @@ agy 行，回答它不会碰 agy 或 codemode。打开后可在同一条开关�
 
 | 键 | 默认 | 说明 |
 | --- | --- | --- |
-| `agyEnabled` | `false` | 实验性总开关（非 volatile）：`true` = 注册 ACP provider 并让「agy」进入 `use_agent` 名册；翻转要重启 dsh。 |
-| `agyModel` | `''` | agy 默认模型族（volatile，逐次调用读取）：空 = 用 agy 当前默认模型；例如 `claude-sonnet-5-5`。只接受 ACP `configOptions.model.options` 里的族名（不带 `-high`/`-low` 后缀），档位仍由 agy 决定。可被 `use_agent` 的按次 `agyModel` 参数覆盖。 |
+| `agyEnabled` | `false` | 实验性总开关（volatile）：`true` = 注册 ACP provider 并让「agy」进入 `use_agent` 名册。0.26.0 起翻转即改即生效，无需重挂/重启。 |
+| `agyBackground` | `true` | `use_agent` 调 agy 省略 `background` 参数时的默认派发方式：`true` = 后台（握手后立即返回任务 id，结果走结算通知）；`false` = 前台（等结果，0.25.x 旧行为）。volatile。 |
+| `agyThinking` | `''` | 默认思考档位：空串 = 不设置（用 agy 自己的档位）；可选 `low` / `medium` / `high` / `xhigh`。可被 `use_agent` 的按次 `agyThinking` 参数覆盖；校验语义与 `agyModel` 相同——失败必报错，不静默回落。volatile。 |
+| `agyBackgroundTimeoutMs` | `3600000` | 后台任务总时限（毫秒，60 分钟），超时按失败结算并返回部分输出。只管后台；前台用 `agyTimeoutMs`。volatile。 |
+| `agyModel` | `''` | agy 默认模型族（volatile，逐次调用读取）：空 = 用 agy 当前默认模型；例如 `claude-sonnet-5-5`。只接受 ACP `configOptions.model.options` 里的族名（不带 `-high`/`-low` 后缀），档位由 `agyThinking` 决定。可被 `use_agent` 的按次 `agyModel` 参数覆盖。 |
 | `agyPermission` | `reject` | agy 发 ACP 权限请求时 registry 如何应答：`reject` = 不代替用户回答（实际权限由本机 agy 自身设置决定）；`allow` = 代为放行。volatile，逐次调用读取。 |
-| `agyTimeoutMs` | `600000` | 握手之后单次任务总时限（毫秒，10 分钟），超时返回部分输出。volatile。 |
+| `agyTimeoutMs` | `600000` | 前台任务总时限（毫秒，10 分钟），握手之后计时，超时返回部分输出。volatile。 |
 | `agyHandshakeTimeoutMs` | `20000` | `initialize` + `session/new` 握手时限（毫秒）。volatile。 |
 | `agyMaxConcurrent` | `1` | 单个 dsh 进程内并发 agy 运行上限；第二条立即 `ACP_BUSY`、不排队。volatile。 |
+| `hideAgyEntry` | `false` | 只管本插件自己的面板面：`true` = web「子智能体」页隐藏「外部任务」tab（改配置即时生效、免刷新；与 `hidePresetsEntry` 都为 `true` 时整个侧栏入口不注册）。volatile。 |
 
 **按次选模型。** 0.25.0 起 `use_agent` 支持可选 `agyModel` 参数，只对内置 agy 成员生效，按次覆盖配置键：
 
@@ -236,24 +320,71 @@ use_agent({ agent: "agy", prompt: "审查这段 diff", agyModel: "claude-sonnet-
 
 不给这个参数就用配置键 `agyModel`（空则用 agy 默认）。取值是**模型族**（如
 `gemini-4-neon` / `claude-sonnet-5-5` / `gemini-pro-orchestrator-neon`），不带
-`-high`/`-low` 档位后缀；思考档位本版不暴露，仍由 agy 决定。registry 在
+`-high`/`-low` 档位后缀；思考档位由 `agyThinking` 决定（见下）。registry 在
 `session/new` 后先拿 `configOptions.model.options` 校验族名，再发 ACP
 `session/set_config_option {configId:'model'}`；族名不在列表、RPC 报错或返回的
 `currentValue` 不一致都会直接拒绝并列出可用族（不会静默回落到默认模型）。
-结算头 `[agy · <模型族> · <秒数>s]` 显示实际生效值。给其它 agent 传 `agyModel`
-会报 `agyModel only applies to the built-in agy member`。配置键是 volatile 的，
-改配置无需重启；按次参数随每次调用读取。
+给其它 agent 传 `agyModel` 会报 `agyModel only applies to the built-in agy
+member`。配置键是 volatile 的，改配置无需重启；按次参数随每次调用读取。
+
+**按次选档位。** 0.26.0 起 `use_agent` 同样支持可选 `agyThinking` 参数，只对内置
+agy 成员生效（传给其它 agent 报 `agyThinking only applies to the built-in agy
+member`），按次覆盖配置键：
+
+```
+use_agent({ agent: "agy", prompt: "深入审查这段 diff", agyThinking: "high" })
+```
+
+取值 `low` / `medium` / `high` / `xhigh`，经 ACP `session/set_config_option
+{configId:'thought_level'}` 下发；校验语义与 `agyModel` 相同（列表不含该值时本地
+拒绝；列表为空则照发 RPC 由远端裁决；RPC 失败或 `currentValue` 不一致都报错，
+不静默回落）。不传就用配置键 `agyThinking`（空串则完全不设置，用 agy 默认）。
+
+**结果头（六段，对外契约）。** 每次 agy 结算——成功、失败、超时、中止——输出
+首个文本块的首行是结果头：
+
+```
+[agy · <模型族> · <耗时>s · <档位|default> · <tokens> tokens · <工具调用数> tool calls]
+```
+
+档位段写 agy 确认的生效值（未设置写 `default`）；tokens / 工具调用数取不到时该段
+显示「—」（工具调用数只数 `tool_call` 事件，不受 50 条留痕上限影响）。0.25.x 的
+旧三段头（`[agy · <模型族> · <秒数>s]`）仍可解析，缺省段显示「—」。纯结果头不算
+部分输出。结果头语法发出即冻结，只追加不改动。
+
+**默认后台派发（0.26.0 破坏性变更，升级必读）。** `use_agent` 调 agy 时省略
+`background` 参数不再等待结果：握手完成后（至多 `agyHandshakeTimeoutMs`，默认
+20 秒）立即返回 `{kind:'agent-start', subagentId, …}` 任务 id，任务在后台继续跑。
+要保留旧行为（前台等结果），按次传 `background:false`，或配置
+`agyBackground:false`。`resume` / `fresh` 不论取值仍报 `ACP_FOREGROUND_ONLY`。
+
+**结果与停止。** 后台任务期间：
+
+- **不能追问**：`ask_agent` / `send_message` 对外部任务 id 不适用——命中外部
+  运行会明确报错并提示等结算通知。结果只由结算通知送回。
+- **停止**：web 在「子智能体」页的「外部任务」tab 点停止按钮；其他 face（ACP、
+  SDK、headless、goal）没有面板，只能等结算或超时。
+- **Esc / 主回合取消不会中止后台 agy**：取消只作用于主 agent 的回合，agy 继续
+  跑并消耗额度；结算到达时若父会话空闲，会被自动唤醒开新回合。
+- **同目录并发编辑**：主 agent 正在该目录干活时，不要再派 agy 改同一目录
+  （两个写入者互踩，且 `agyPermission: allow` 下是长时间无人监督执行）。
+- **并发槽位**：后台 agy 从握手前就占一个宿主并发槽位，直到结算才释放
+  （宿主默认上限 8）。
 
 **限制（如实写，不是 TODO / 缺陷）。**
 
-- **仅前台、不可续跑**：`background: true` / `resume` / `fresh` 都会报
-  `ACP_FOREGROUND_ONLY`；失败后重新派活，不续跑。
+- **不支持续跑**：`resume` / `fresh` 报 `ACP_FOREGROUND_ONLY`；失败后重新派活，
+  不续跑。
 - **并发 1**：同一 dsh 进程里同时只跑一条 agy；第二条立刻 `ACP_BUSY`、不排队，
   请逐条派。
-- **每次调用等 agy 进程退出才出结果**：任务耗时 + 退出宽限最多约 9 秒；首次调用
-  约 20–30 秒（冷启动约 20 秒）。
-- **不在子 agent 面板里、也不能从面板单独中断**：agy 是外部进程，没有本地 dsh
-  Session；要取消请按 Esc（取消当前工具调用）。
+- **前台调用等 agy 进程退出才出结果**：任务耗时 + 退出宽限最多约 9 秒；首次调用
+  约 20–30 秒（冷启动约 20 秒）。后台调用握手后立即返回 id。
+- **非 web face 会被在途任务拖住**：ACP / SDK / headless / goal 驱动要等所有
+  外部运行结束才收尾，最坏被一个后台任务阻塞 60 分钟
+  （`agyBackgroundTimeoutMs`，外层超时可能先到）。这些 face 建议显式
+  `background:false` 或调小 `agyBackgroundTimeoutMs`。
+- **面板行有「状态未知」**：两种情形——父会话已关闭（结算无法送达），或结算
+  记录滑出最近 200 条消息的窗口。这两种状态的行没有停止按钮。
 - **依赖本机已安装并登录的 `agy`**：未装 / 未登录则名册不出现「agy」，或调用报
   `ACP_AUTH_REQUIRED` 诊断。
 - **平台**：macOS / Linux；Windows 未验证。

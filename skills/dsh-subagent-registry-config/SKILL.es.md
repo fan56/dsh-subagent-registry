@@ -29,7 +29,7 @@ Un archivo markdown es un agente: el frontmatter `---` contiene los metadatos y 
 | `model` | no | ausente = heredar | Ruta `provider/model`; un valor sin barra se trata como nombre de proveedor + el modelo predeterminado de ese despliegue. |
 | `thinking` | no | ausente = heredar | `off`/`low`/`medium`/`high`/`max`, **distingue mayúsculas y minúsculas**; cualquier otro valor → se descarta el archivo entero. |
 | `background` | no | ausente = primer plano | Estrictamente `true`/`false` (distingue mayúsculas y minúsculas, sin abreviaturas); cualquier otro valor → se descarta el archivo entero. `true` = se lanza en segundo plano por defecto y admite preguntas de seguimiento con ask_agent. |
-| `maxRounds` | no | ausente = global | Entero positivo, límite de rondas por agente (prevalece sobre el valor global `dsh-tui.maxRounds`); si no es un entero positivo → se descarta el archivo entero. Lo consume la escalera de parada forzosa de la TUI del host. |
+| `maxRounds` | no | ausente = global | Entero positivo, límite de rondas por agente (prevalece sobre el valor global `dsh-tui.maxRounds`); si no es un entero positivo → se descarta el archivo entero. Lo consumen dos ejecutores según la titularidad del subagente: perfil web — la escalera de límite de rondas de este plugin (ajustable con interruptores en línea); TUI — la escalera de parada forzosa de tui-pi. |
 
 Plantilla mínima:
 
@@ -65,7 +65,9 @@ Cuando tengas las respuestas, genera `<agentsDir>/<name>.md` y escríbelo en el 
 
 ## Configuración propia del plugin (entry config)
 
-El plugin no tiene espacio de nombres de ajustes; su configuración cuelga del **bloque de montaje del parche que lo carga** (la sección `config:` de la entrada `insert` del cordis.patch.yml del bundle, es decir, la configuración de entrada o entry config). Nueve claves de registro más seis claves jev (la capacidad ptc, que se explica más abajo) más cinco claves agy (experimentales, desactivadas por defecto; véase más abajo):
+El plugin no tiene espacio de nombres de ajustes; su configuración cuelga del **bloque de montaje del parche que lo carga** (la sección `config:` de la entrada `insert` del cordis.patch.yml del bundle, es decir, la configuración de entrada o entry config). Nueve claves de registro más seis claves jev (capacidad ptc, véase más abajo) más
+diez claves agy (experimentales, desactivadas por defecto) más tres claves de
+interruptores en línea: 28 claves en total, según el esquema de `src/index.ts`.
 
 ```yaml
 - insert:
@@ -88,15 +90,23 @@ El plugin no tiene espacio de nombres de ajustes; su configuración cuelga del *
         # jevSecretFile: ''        # lista de literales del filtro de secretos salientes (uno por línea)
         # storageDir: ''           # directorio del registro de uso (usage sink); vacío = <dsh home>/storages/ptc-subagent
         # --- miembro agy experimental (desactivado por defecto; véase "Experimental: agy" más abajo) ---
-        # agyEnabled: false        # interruptor general (no volátil): true = registrar el proveedor ACP; 'agy' en use_agent, no en ask_agent
+        # agyEnabled: false        # interruptor general (volátil, se aplica al instante): true = registrar el proveedor ACP; 'agy' en use_agent, no en ask_agent
         # agyPermission: reject    # 'allow' | 'reject': cómo responder a las solicitudes de permiso ACP de agy; 'reject' = no responder por el usuario
-        # agyTimeoutMs: 600000     # plazo máximo por tarea tras el handshake (ms)
+        # agyTimeoutMs: 600000     # plazo máximo por tarea en primer plano (ms); las tareas en segundo plano usan agyBackgroundTimeoutMs
         # agyHandshakeTimeoutMs: 20000 # plazo de initialize + session/new (ms)
         # agyMaxConcurrent: 1      # ejecuciones agy simultáneas por proceso dsh; la 2.ª falla de inmediato con ACP_BUSY (sin cola)
+        # agyModel: ''             # default agy model family; empty uses agy's own default
+        # agyBackground: true      # default dispatch mode when an agy call omits background
+        # agyThinking: ''          # thinking tier low/medium/high/xhigh; empty leaves agy's default
+        # agyBackgroundTimeoutMs: 3600000 # task deadline (ms) for background agy runs
+        # hideAgyEntry: false      # hide the External tasks tab on the web Subagents page
+        # agentSwitches: {}        # per-agent switch overrides (volatile), keyed by agent name; omitted fields inherit, unknown names ignored
+        # roundCapGrace: 7         # wrap-up grace rounds after the maxRounds cap (volatile); 0 = remind only, never force-stop
+        # hidePresetsEntry: false  # hide the "Subagents" tab on the web Subagents page (applies live, no refresh)
 ```
 
 | Clave | Predeterminado | Descripción |
-| --------------- | -------------- | -------------------------------------------------------------------------------------------------- |
+| --- | --- | --- |
 | `agentsDir` | `~/.dsh/agents` | Solo el literal predeterminado se resuelve respecto a `$DSH_HOME` (es decir, `$DSH_HOME/agents`); un valor personalizado se usa **tal cual** tras expandir `~`, sin volver a anclarlo al directorio home de dsh. |
 | `provider` | `spawn` | Proveedor de subagentes. |
 | `toolName` | `use_agent` | Nombre de la herramienta de lanzamiento; si usas un nombre personalizado, la lista de denegación de las hojas lo sigue automáticamente. |
@@ -106,6 +116,25 @@ El plugin no tiene espacio de nombres de ajustes; su configuración cuelga del *
 | `language` | `zh` | Idioma de la interfaz, de la guía y de las plantillas de agentes incluidas: `zh` / `en` / `ru` / `es`; reinicia dsh tras cambiarlo; consulta la sección siguiente. |
 | `disabledAgents` | `[]` (volátil) | El interruptor de la lista de agentes: los nombres incluidos desaparecen de las listas de `use_agent`/`ask_agent`; la ruta de ejecución vuelve a comprobar el valor vigente y rechaza las llamadas que los nombran explícitamente. **La semántica de desactivación está en esta clave de configuración, no en el frontmatter** — los archivos de agentes nunca se modifican. Una escritura volátil se aplica en caliente (junto con la actualización de la lista); el comando `/registry-config` la escribe por ti. |
 | `ptcEnabled` | `false` | El interruptor de la cadena de herramientas codemode: false no registra nada adicional; true registra la herramienta `codemode` en ámbito permanente (standing scope) en el siguiente montaje del plugin (reinicio de dsh). Las seis claves jev son volátiles y se leen en cada llamada. |
+| `jevEnabled` | `false` (volatile) | jev master switch; false = zero jev calls. |
+| `jevBackend` | `zen` (volatile) | `zen` / `native` / `openrouter`. |
+| `jevModel` | `''` (volatile) | Pinned model id; empty = backend default at call time. |
+| `jevTimeoutMs` | `3000` (volatile) | Per-classify deadline (ms). |
+| `jevSecretFile` | `''` (volatile) | Outbound secret-gate literal list (one per line). |
+| `storageDir` | `''` (volatile) | Usage sink directory; empty = `<dsh home>/storages/ptc-subagent`. |
+| `agyEnabled` | `false` (volatile) | Experimental agy master switch; flips apply immediately. |
+| `agyBackground` | `true` (volatile) | Default dispatch mode when an agy call omits `background`. |
+| `agyThinking` | `''` (volatile) | Default thinking tier; empty = agy's own, overridable per call. |
+| `agyBackgroundTimeoutMs` | `3600000` (volatile) | Background agy task deadline (ms, 60 min). |
+| `agyModel` | `''` (volatile) | Default agy model family; empty = agy's own, overridable per call. |
+| `agyPermission` | `reject` (volatile) | How to answer ACP permission requests; `reject` = never answer for the user. |
+| `agyTimeoutMs` | `600000` (volatile) | Foreground agy task deadline (ms, 10 min). |
+| `agyHandshakeTimeoutMs` | `20000` (volatile) | `initialize` + `session/new` handshake deadline (ms). |
+| `agyMaxConcurrent` | `1` (volatile) | Concurrent agy runs per process; the second fails with `ACP_BUSY`. |
+| `hideAgyEntry` | `false` (volatile) | Hide the External tasks tab on the web Subagents page. |
+| `agentSwitches` | `{}` (volatile) | Per-name inline switch overrides. |
+| `roundCapGrace` | `7` (volatile) | Grace rounds after the round cap; `0` = remind only, never force-stop. |
+| `hidePresetsEntry` | `false` (volatile) | Hide the Subagents tab; with `hideAgyEntry` also true the sidebar entry is not registered. |
 
 ## El comando /registry-config (interruptor de la lista de agentes + instalaciones opcionales)
 
@@ -122,7 +151,7 @@ Desde la 0.18.0, este paquete incluye todo el antiguo `@aiwayds/dsh-ptc-subagent
 
 ### Límites de concurrencia y profundidad (dsh 0.1.7+, gestionados oficialmente)
 
-El número de subagentes activos a la vez y la profundidad de anidamiento los gestiona el **servicio oficial dsh-subagent** (el plugin no mantiene ningún contador ni cola de concurrencia propios): `maxActiveSubagents` (por defecto `8`) y `maxDepth` (por defecto `1`), ambos campos volátiles que se pueden ajustar en caliente sin reiniciar. Cuando el usuario quiera «varios subagentes en paralelo / más niveles de anidamiento», escribe `subagent: { maxActiveSubagents: N, maxDepth: M }` en un parche de perfil o llama a `settings.update('subagent', …)` en tiempo de ejecución; el `deep` de un archivo de agente solo restringe dentro de este presupuesto oficial (a las hojas `deep: 0` se les quitan directamente las herramientas de lanzamiento). `maxRounds` (límite de rondas por agente) sigue siendo una clave frontmatter de este plugin — la interfaz oficial no ofrece presupuesto de rondas, así que lo sigue consumiendo la escalera de parada forzosa de la TUI del host.
+El número de subagentes activos a la vez y la profundidad de anidamiento los gestiona el **servicio oficial dsh-subagent** (el plugin no mantiene ningún contador ni cola de concurrencia propios): `maxActiveSubagents` (por defecto `8`) y `maxDepth` (por defecto `1`), ambos campos volátiles que se pueden ajustar en caliente sin reiniciar. Cuando el usuario quiera «varios subagentes en paralelo / más niveles de anidamiento», escribe `subagent: { maxActiveSubagents: N, maxDepth: M }` en un parche de perfil o llama a `settings.update('subagent', …)` en tiempo de ejecución; el `deep` de un archivo de agente solo restringe dentro de este presupuesto oficial (a las hojas `deep: 0` se les quitan directamente las herramientas de lanzamiento). `maxRounds` (límite de rondas por agente) sigue siendo una clave frontmatter de este plugin — la interfaz oficial no ofrece presupuesto de rondas; lo consumen dos ejecutores según la titularidad del subagente — el perfil web (la escalera de límite de rondas de este plugin, ajustable con interruptores en línea) y la TUI (la escalera de parada forzosa de tui-pi).
 
 ## Experimental: `agy` con la cuota del plan Gemini (desactivado por defecto)
 
@@ -142,30 +171,38 @@ integrado.
 Cómo activarlo/desactivarlo: en la sesión, escribe `/registry-config`; el asistente
 hará una pregunta adicional de **interruptor agy**: marcar «agy (Gemini ·
 experimental)» escribe `agyEnabled: true`, desmarcar escribe `false`, y omitir la
-pregunta no cambia nada; el cambio se aplica en el siguiente montaje del plugin
-(reinicio de dsh). La pregunta de instalación opcional no incluye agy: responderla
+pregunta no cambia nada; `agyEnabled` es una clave volátil, el cambio **se aplica al
+instante** (sin remontar ni reiniciar). La pregunta de instalación opcional no incluye agy: responderla
 no afecta a agy ni a codemode. Una vez activado, también puedes marcar agy en
 la pregunta de desactivación para retirarlo de la lista (`disabledAgents`, se aplica
 en caliente y no toca archivos). Si el asistente no se puede abrir (sin interfaz de
 preguntas), edita a mano la sección `config:` de la fila del plugin en
-`~/.dsh/profiles/<profile>/cordis.patch.yml`: añade `agyEnabled: true` y reinicia
-dsh. Claves (en esa misma sección `config:`): `agyEnabled` (por defecto `false`, no
-volátil), `agyPermission` (por defecto `reject`), `agyTimeoutMs` (`600000`),
-`agyHandshakeTimeoutMs` (`20000`), `agyMaxConcurrent` (`1`); las cuatro últimas son
-volátiles y se leen en cada llamada, solo `agyEnabled` requiere reinicio al cambiar.
+`~/.dsh/profiles/<profile>/cordis.patch.yml`: añade `agyEnabled: true`, se aplica al
+guardar. Keys (same `config:` section; English placeholder): `agyEnabled` (`false`),
+`agyBackground` (`true`), `agyThinking` (`''`), `agyBackgroundTimeoutMs`
+(`3600000`), `agyModel` (`''`), `agyPermission` (`reject`), `agyTimeoutMs`
+(`600000`), `agyHandshakeTimeoutMs` (`20000`), `agyMaxConcurrent` (`1`),
+`hideAgyEntry` (`false`); all ten are volatile.
 
 Limitaciones (tal cual, no son TODO ni defectos):
 
-- **Solo primer plano, sin reanudación**: `background` / `resume` / `fresh` fallan
-  con `ACP_FOREGROUND_ONLY`; vuelve a enviar la tarea, no la reanudes.
+- **Segundo plano por defecto, sin reanudación**: si se omite `background`, agy se
+  despacha en segundo plano — la llamada devuelve un id de tarea justo después del
+  handshake y el resultado llega con la notificación de liquidación (sin
+  `ask_agent`; Esc no aborta una tarea en curso); pasa `background: false` en la
+  llamada o configura `agyBackground: false` para el comportamiento antiguo en
+  primer plano. `resume` / `fresh` fallan con `ACP_FOREGROUND_ONLY`; vuelve a
+  enviar la tarea, no la reanudes.
 - **Concurrencia 1**: la segunda llamada falla de inmediato con `ACP_BUSY` (sin
   cola); envía las tareas de una en una.
-- **El resultado solo se devuelve cuando termina el proceso agy**: tiempo de la
-  tarea más la espera de salida, hasta ~9 s; la primera llamada tarda ~20–30 s
-  (arranque en frío ~20 s).
-- **No está en el panel de subagentes y no se puede interrumpir desde él**: la
-  ejecución externa no tiene una sesión dsh local; pulsa Esc para cancelar la
-  llamada de herramienta actual.
+- **Las llamadas en primer plano solo devuelven el resultado cuando termina el
+  proceso agy**: tiempo de la tarea más la espera de salida, hasta ~9 s; la primera
+  llamada tarda ~20–30 s (arranque en frío ~20 s).
+- **La pestaña «Tareas externas» de la página web de subagentes muestra y detiene
+  las tareas en segundo plano**: la ejecución externa no tiene una sesión dsh local;
+  los demás modos esperan la liquidación o el timeout, y una fila puede quedar en
+  «estado desconocido» (sesión padre cerrada, o la liquidación salió de la ventana
+  de los últimos 200 mensajes).
 - **Requiere `agy` instalado y con sesión iniciada en la máquina**: si no está o
   no ha iniciado sesión → no aparece en la lista o el diagnóstico `ACP_AUTH_REQUIRED`.
 - Plataforma: macOS / Linux (Windows sin verificar).

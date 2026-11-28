@@ -9,6 +9,7 @@ import type { SessionEvent, SessionId } from '@deepseek-ai/dsh-session'
 import type { ToolRestriction } from '@deepseek-ai/dsh-tools'
 import { listDirectChildren, type DirectChildEntry } from './host-compat.ts'
 import { assertTopLevelCaller } from './caller-guard.ts'
+import { wasRoundCapped, type RoundCapController } from './round-cap.ts'
 import {
   applyChildComposition,
   finalAssistantOutput,
@@ -312,12 +313,20 @@ export interface ResumableRun {
   readonly classification: PriorRunClassification
 }
 
+export interface FindResumableRunOptions {
+  /** Explicit resume may continue a run stopped by the round-cap policy. */
+  readonly includeCapped?: boolean
+  /** Live ledger evidence; persisted turn/end evidence remains the fallback. */
+  readonly roundCapController?: Pick<RoundCapController, 'ledger'>
+}
+
 /** Select the latest foreground run; unreadable or busy candidates must not create duplicate work. */
 export async function findResumableRun(
   ctx: Context,
   parent: Pick<Agent, 'id'>,
   label: string,
   signal?: AbortSignal,
+  options: FindResumableRunOptions = {},
 ): Promise<ResumableRun | undefined> {
   signal?.throwIfAborted()
   const entries = await listDirectChildren(ctx, parent.id, signal)
@@ -333,6 +342,10 @@ export async function findResumableRun(
   if (events === undefined) throw new Error('cannot inspect the prior subagent run; pass fresh=true to start a new run')
   const classification = classifyPriorRun(events)
   if (classification.status !== 'resumable') return undefined
+  if (options.includeCapped !== true) {
+    const entry = options.roundCapController?.ledger.get(String(candidate.id))
+    if (wasRoundCapped(entry, events)) return undefined
+  }
   return { childId: candidate.id as SessionId, mode: candidate.mode as 'one-shot' | 'continuable', classification }
 }
 
@@ -360,6 +373,12 @@ export interface ResumeDriveInput {
   readonly noticeSummary: string
   /** Caller cancellation, observed for the whole drive. */
   readonly signal: AbortSignal
+  /**
+   * Called after `agents.resume` publishes the child and before the continuation
+   * follow-up. The boundary is the resumed session's current `seq`, so a fresh
+   * per-activation round budget never counts replayed work.
+   */
+  readonly onResumed?: (child: Agent, boundarySeq: number) => void
 }
 
 /** Terminal outcome of one resumed continuation turn. */
@@ -446,6 +465,7 @@ async function driveLegacyResume(input: ResumeDriveInput): Promise<ResumedRunRes
     // the live child before disposal and fail identically in bare contexts
     // without persistence.
     const boundary = child.session.seq
+    input.onResumed?.(child, boundary)
     if (!flags.cancelled) {
       child.followup(createUserMessage({
         content: [{ type: 'text', text: input.continuationPrompt }],

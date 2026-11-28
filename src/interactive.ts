@@ -34,7 +34,7 @@ import type { SessionEvent, SessionId } from '@deepseek-ai/dsh-session'
 import { SubagentError, finalAssistantOutput } from '@deepseek-ai/dsh-subagent'
 import { defineTool } from '@deepseek-ai/dsh-tools'
 import type { JsonValue } from '@deepseek-ai/dsh-util-values'
-import { listAgentFiles } from './agents-dir.ts'
+import { listAgentFiles, type AgentFile } from './agents-dir.ts'
 import { listDirectChildren } from './host-compat.ts'
 import {
   accountingTurnEnd,
@@ -49,8 +49,15 @@ import {
   stopReasonError,
   textOf,
   builtinAgyIgnoringToggle,
+  isTuiSurfaceAgent,
+  roundCapSettingsForAgent,
+  type AgentRoundCapSettings,
+  type AgentSwitchesInput,
   type DisabledAgentsInput,
+  type RoundCapGraceInput,
 } from './tool-run-agent.ts'
+import { isRegistryChild } from './caller-guard.ts'
+import { shouldArm, type RoundCapController, type RoundCapEntry } from './round-cap.ts'
 import { BUILTIN_AGY_ID } from './builtin-agy.ts'
 import { ACP_CODES, acpErrorText, classifyAcpError } from './acp/errors.ts'
 import type { Language } from './preset-contract.ts'
@@ -61,8 +68,9 @@ import type { Language } from './preset-contract.ts'
 
 /**
  * Resolve the dispatch mode for one `use_agent` call: an explicit tool
- * parameter wins, the agent file's `background` frontmatter is the default,
- * and absence of both means the foreground one-shot behavior.
+ * parameter wins, then the caller's resolved inline-switch/frontmatter value,
+ * and absence of both means the foreground one-shot behavior. The signature is
+ * intentionally unchanged; switch composition happens in `tool-run-agent.ts`.
  */
 export function decideBackgroundMode(
   explicit: boolean | undefined,
@@ -306,6 +314,11 @@ export interface AskAgentConfig {
     resolveExecutable: (name: string) => string | undefined
   }
   language?: Language
+  /** Live switch/cap inputs used to give each accepted follow-up a fresh budget. */
+  agentSwitches?: AgentSwitchesInput
+  roundCapGrace?: RoundCapGraceInput
+  roundCapController?: RoundCapController
+  isWebMounted?: () => boolean
 }
 
 /**
@@ -328,6 +341,23 @@ export function askAgentTool(ctx: Context, cfg: AskAgentConfig) {
     disabledAgents: cfg.disabledAgents,
     language: cfg.language,
   })
+
+  const findAgentForChild = async (
+    childId: SessionId,
+    parentId: SessionId,
+    signal: AbortSignal,
+  ): Promise<AgentFile | undefined> => {
+    let entries: readonly ChildListEntry[]
+    try {
+      entries = await listDirectChildren(ctx, parentId, signal)
+    } catch {
+      return undefined
+    }
+    const row = entries.find(entry => String(entry.id) === String(childId) && entry.mode === 'continuable')
+    if (row?.label === undefined) return undefined
+    const matches = agents.filter(agent => agent.meta.displayName === row.label || agent.meta.name === row.label)
+    return matches.length === 1 ? matches[0] : undefined
+  }
 
   const description =
     `Send a follow-up message to a background custom agent and WAIT for its reply. ` +
@@ -393,8 +423,22 @@ export function askAgentTool(ctx: Context, cfg: AskAgentConfig) {
       }
 
       let childId: SessionId
+      let targetAgent: AgentFile | undefined
       if (hasId) {
         childId = (args.agent_id as string) as unknown as SessionId
+        let entries: readonly ChildListEntry[] | undefined
+        try {
+          entries = await listDirectChildren(ctx, parent.id, exec.signal)
+        } catch {
+          // Catalog observation is best-effort here. If it is unavailable, keep
+          // the original delivery path and let the host report target errors.
+        }
+        if (entries?.some((entry) => String(entry.id) === String(childId) && entry.mode === 'external')) {
+          throw new Error(
+            `${cfg.toolName}: subagent "${String(childId)}" is an external task; it cannot receive follow-ups. ` +
+            `Wait for its settlement notice.`,
+          )
+        }
       } else {
         const available = visible.map((agent) => agent.meta.name)
         const agent = loadAgent(cfg.agentsDir, args.agent as string, available)
@@ -406,6 +450,7 @@ export function askAgentTool(ctx: Context, cfg: AskAgentConfig) {
             `(roster toggle) — enable it via the /registry-config command or the plugin entry config`,
           )
         }
+        targetAgent = agent
         const labels = [...new Set([agent.meta.displayName ?? agent.meta.name, agent.meta.name])]
         let entries: readonly ChildListEntry[]
         try {
@@ -430,6 +475,34 @@ export function askAgentTool(ctx: Context, cfg: AskAgentConfig) {
       // Capture the reply boundary BEFORE delivery: the offset the reply turn
       // must exceed. Unknowable (bare deployment) → deliver without waiting.
       const boundary = await childEventBoundary(ctx, childId, exec.signal)
+      const controller = cfg.roundCapController
+      const previous = controller?.ledger.get(childId)
+      if (targetAgent === undefined && controller !== undefined) {
+        targetAgent = await findAgentForChild(childId, parent.id, exec.signal)
+      }
+      const capSettings: AgentRoundCapSettings | undefined = targetAgent === undefined
+        ? (previous === undefined ? undefined : { cap: previous.cap, grace: previous.grace })
+        : roundCapSettingsForAgent(targetAgent.meta.name, targetAgent.meta, cfg)
+      const arm = controller !== undefined
+        && capSettings !== undefined
+        && capSettings.cap !== null
+        && boundary !== undefined
+        && shouldArm({
+          registryDispatched: isRegistryChild(childId),
+          webMounted: cfg.isWebMounted?.() === true,
+          callerIsTui: isTuiSurfaceAgent(parent),
+        })
+      let activationEntry: RoundCapEntry | undefined
+      if (arm && controller !== undefined && capSettings !== undefined && capSettings.cap !== null) {
+        activationEntry = controller.register({
+          childId,
+          parentId: parent.id,
+          agent: ctx.agents?.get?.(childId) ?? previous?.agent ?? null,
+          cap: capSettings.cap,
+          grace: capSettings.grace,
+          boundarySeq: boundary,
+        })
+      }
       let messageId: unknown
       try {
         messageId = await ctx.subagents.sendMessage(
@@ -438,7 +511,14 @@ export function askAgentTool(ctx: Context, cfg: AskAgentConfig) {
           [{ type: 'text', text: args.message }],
           { signal: exec.signal },
         )
+        if (activationEntry !== undefined && controller !== undefined) {
+          const child = ctx.agents?.get?.(childId)
+          if (child !== undefined) controller.bindAgent(childId, child)
+        }
       } catch (error) {
+        if (activationEntry !== undefined && previous === undefined && controller !== undefined) {
+          controller.remove(childId)
+        }
         if (error instanceof SubagentError && error.code === 'NOT_RESUMABLE') {
           throw new Error(
             `${cfg.toolName}: subagent ${String(childId)} is not continuable — only background dispatches ` +

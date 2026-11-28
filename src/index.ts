@@ -17,9 +17,13 @@
  */
 
 import { readFile } from 'node:fs/promises'
+import { statSync } from 'node:fs'
+import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import z from '@deepseek-ai/schemastery'
 import type { Context } from '@deepseek-ai/cordis'
+import type { SubagentRunEndInfo } from '@deepseek-ai/dsh-subagent'
+import type { SessionId } from '@deepseek-ai/dsh-session'
 // Types only (erased at emit). The runtime import is deliberately avoided:
 // the registry-published dsh-skill lib imports host-closure siblings
 // (@deepseek-ai/dsh-scope, dsh-llm — peers of it, but absent from a plugin
@@ -29,27 +33,37 @@ import type { Context } from '@deepseek-ai/cordis'
 import type { SkillCandidate, SkillDefinition, SkillProvider } from '@deepseek-ai/dsh-skill'
 import type { SubprocessHandle, SubprocessSpawnSpec } from '@deepseek-ai/dsh-subprocess'
 import type { Language } from './preset-contract.ts'
-import { asVolatileRef } from './ptc/config.ts'
+import { createUserMessage } from '@deepseek-ai/dsh-llm'
+import { asVolatileRef, type VolatileRef } from './ptc/config.ts'
 import { ACP_CODES, classifyAcpError } from './acp/errors.ts'
-import { AgyAcpProvider } from './acp/provider.ts'
+import { AgyAcpProvider, abandonedAgyRunCount } from './acp/provider.ts'
+import { lastSeenModelOptions } from './acp/run.ts'
 import { createCodemodeTool, type CodemodeDeps } from './ptc/runner.ts'
 import { createUsageLog } from './ptc/usage.ts'
 import { ptcConfigOf } from './ptc/config.ts'
 import { resolveUsageDir } from './ptc/paths.ts'
-import { makePtcEnabledReader, registerSubagentsCommand } from './subagents-command.ts'
+import { makePtcEnabledReader, registerSubagentsCommand, writeRegistryConfig, SUBAGENTS_SETTINGS_NAMESPACE } from './subagents-command.ts'
+import { createAgyMemberReader, createAgySwitchWriter, type AgySwitchDeps } from './agy-switches.ts'
 
 /** Mirrors dsh-skill's bundled-skill rank (a non-load-bearing ordering hint;
  *  the constant is hardcoded there too). Local copy — see the type-import
  *  note above for why dsh-skill is not loaded at runtime here. */
 const BUNDLED_SKILL_RANK = 600
-import { agentsDir, expandHome } from './agents-dir.ts'
+import { agentsDir, expandHome, THINKING_LEVELS } from './agents-dir.ts'
 import { seedBundledAgents } from './seed-defaults.ts'
-import { builtinAgyIgnoringToggle, runAgentTool, visibleBuiltinAgy, type RunAgentConfig } from './tool-run-agent.ts'
+import {
+  builtinAgyIgnoringToggle,
+  isForegroundRoundCapChild,
+  runAgentTool,
+  visibleBuiltinAgy,
+  type RunAgentConfig,
+} from './tool-run-agent.ts'
 import { askAgentTool } from './interactive.ts'
 import { registerDelegationGuidance } from './delegation-guidance.ts'
 import { registerPresetsRpc } from './presets-rpc.ts'
 import { mountPresetSupportRows } from './preset-mount.ts'
-import { installChildCompositionListener } from './host-compat.ts'
+import { createRoundCapRuntime, installChildCompositionListener } from './host-compat.ts'
+import { buildCappedNotice, type RoundCapHookCause } from './round-cap.ts'
 
 // Profile-aware runtime synthesis (the read side of the model-profile
 // feature): dsh-tui-pi imports these from this package.
@@ -65,6 +79,8 @@ export {
   REGISTRY_DELEGATION_ENTRY_POINTS,
 } from './caller-guard.ts'
 export { foregroundLabel, stripForegroundLabel } from './resume.ts'
+// R3 entry point: ledger hardStopped first, persisted turn/end hook reason second.
+export { wasRoundCapped } from './round-cap.ts'
 export { composeAgentRuntime, readModelProfilesDoc, workspaceProfileName } from './profile-resolution.ts'
 // Issue #9 seam: the runtime-mounted agent-preset support rows and the
 // mount/unmount function, exported for the preset-mount regression test.
@@ -218,14 +234,28 @@ export const inject = ['tools', 'subagents', 'agents', 'skills', 'systemPrompt']
  * are the standalone plugin's (jev OFF, zen backend, 3000 ms, usage sink
  * `<dsh home>/storages/ptc-subagent`).
  *
- * The experimental external ACP member (`agy`): `agyEnabled` (default false)
- * is NOT volatile — flipping it remounts the plugin, which is exactly the
- * `registry-acp` provider register/unregister act. The five tuning keys
- * (`agyModel`, `agyPermission`, `agyTimeoutMs`, `agyHandshakeTimeoutMs`,
- * `agyMaxConcurrent`) are volatile and read per dispatch through the loader's
- * live refs, so a settings edit never disturbs a running task. Twenty-one keys
- * in total.
+ * The experimental external ACP member (`agy`) and its panel use ten volatile
+ * keys: `agyEnabled`, `agyBackground`, `agyThinking`, `agyBackgroundTimeoutMs`,
+ * `agyModel`, `agyPermission`, `agyTimeoutMs`, `agyHandshakeTimeoutMs`,
+ * `agyMaxConcurrent`, and `hideAgyEntry`. Tuning values are read per dispatch
+ * through the loader's live refs, so a settings edit never disturbs a running
+ * task; the `agyEnabled` switch drives provider registration/unregistration
+ * through the event-driven syncAgyProvider state machine.
+ *
+ * Per-agent overrides (`agentSwitches`, default `{}`), round-cap grace
+ * (`roundCapGrace`, default `7`), and the Subagents-tab visibility switch
+ * (`hidePresetsEntry`, default `false`) are volatile. Agent-switch values stay
+ * schema-wide; strict value validation belongs to the switch-set RPC and the
+ * read-side normalizer. Twenty-eight keys in total.
  */
+const AgentSwitch = z.object({
+  model: z.string().description('Non-empty provider/model route; strict validation occurs in switch-set RPC.'),
+  thinking: z.string().description(`Thinking level: ${THINKING_LEVELS.join('/')}; strict validation occurs in switch-set RPC.`),
+  dispatch: z.string().description('Dispatch mode: foreground or background; strict validation occurs in switch-set RPC.'),
+  resume: z.string().description('Resume mode: on or off; strict validation occurs in switch-set RPC.'),
+  maxRounds: z.number().description('Positive integer round cap; strict validation occurs in switch-set RPC.'),
+})
+
 export const Config = z.object({
   agentsDir: z.string().default('~/.dsh/agents'),
   provider: z.string().default('spawn'),
@@ -235,6 +265,9 @@ export const Config = z.object({
   resume: z.union(['auto', 'opt-in', 'off']).default('auto'),
   language: z.union(['zh', 'en', 'ru', 'es']).default('zh'),
   disabledAgents: z.array(z.string()).default([]).volatile(),
+  agentSwitches: z.dict(AgentSwitch).default({}).description('Per-agent switch overrides; omitted fields inherit.').volatile(),
+  roundCapGrace: z.natural().min(0).default(7).description('Round-cap grace period; 0 reports without forcing a stop.').volatile(),
+  hidePresetsEntry: z.boolean().default(false).description('Hide the Subagents tab; host-owned entries are unaffected.').volatile(),
   ptcEnabled: z.boolean().default(false),
   jevEnabled: z.boolean().default(false).volatile(),
   jevBackend: z.union([z.const('zen'), z.const('native'), z.const('openrouter')]).default('zen').volatile(),
@@ -242,12 +275,16 @@ export const Config = z.object({
   jevTimeoutMs: z.natural().min(1).default(3000).volatile(),
   jevSecretFile: z.string().default('').volatile(),
   storageDir: z.string().default('').volatile(),
-  agyEnabled: z.boolean().default(false),
-  agyModel: z.string().default('').volatile(),
-  agyPermission: z.union(['allow', 'reject']).default('reject').volatile(),
-  agyTimeoutMs: z.natural().min(1).default(600000).volatile(),
-  agyHandshakeTimeoutMs: z.natural().min(1).default(20000).volatile(),
-  agyMaxConcurrent: z.natural().min(1).default(1).volatile(),
+  agyEnabled: z.boolean().default(false).description('Enable the built-in agy member.').volatile(),
+  agyBackground: z.boolean().default(true).description('Default dispatch mode when an agy call omits background.').volatile(),
+  agyThinking: z.union(['', 'low', 'medium', 'high', 'xhigh']).default('').description('Thinking tier for agy; empty leaves agy\'s default unchanged.').volatile(),
+  agyBackgroundTimeoutMs: z.natural().min(1).default(3600000).description('Task timeout in milliseconds for background agy runs.').volatile(),
+  agyModel: z.string().default('').description('Default agy model family; empty uses agy\'s default.').volatile(),
+  agyPermission: z.union(['allow', 'reject']).default('reject').description('Automatically allow or reject agy permission requests.').volatile(),
+  agyTimeoutMs: z.natural().min(1).default(600000).description('Task timeout in milliseconds for foreground agy runs only.').volatile(),
+  agyHandshakeTimeoutMs: z.natural().min(1).default(20000).description('Timeout in milliseconds for the agy ACP handshake.').volatile(),
+  agyMaxConcurrent: z.natural().min(1).default(1).description('Maximum number of concurrent agy runs.').volatile(),
+  hideAgyEntry: z.boolean().default(false).description('Hide the External tasks tab; host-owned entries are unaffected.').volatile(),
 })
 
 /** The host subprocess seam shape this plugin touches (structural, no hard import). */
@@ -264,15 +301,15 @@ function warnAgy(ctx: Context, message: string): void {
 }
 
 /**
- * A plugin unload waits for in-flight agy activations before unregistering the
- * provider — the cap matches the child's worst-case exit grace (EOF 6s +
- * SIGTERM 3s). The probe is bounded so a wedged child can never hang unload.
+ * Whether a `loader/volatile-update` payload names the agyEnabled key. The
+ * loader dispatches the changed config paths; the shape has varied across
+ * host builds (flat dot-path strings, arrays of key segments), so match
+ * tolerantly: any string element or nested path segment naming the key.
  */
-async function waitForAgyIdle(provider: { active: number }, capMs = 9000): Promise<void> {
-  const deadline = Date.now() + capMs
-  while (provider.active > 0 && Date.now() < deadline) {
-    await new Promise((resolve) => setTimeout(resolve, 25))
-  }
+function volatilePayloadTouchesAgyEnabled(payload: unknown): boolean {
+  if (typeof payload === 'string') return payload === 'agyEnabled' || payload.includes('agyEnabled')
+  if (Array.isArray(payload)) return payload.some((item) => volatilePayloadTouchesAgyEnabled(item))
+  return false
 }
 
 export function apply(ctx: Context, config: RunAgentConfig): void {
@@ -302,11 +339,11 @@ export function apply(ctx: Context, config: RunAgentConfig): void {
   // under one root. A configured custom path is taken verbatim (after `~`
   // expansion).
   const dir = config.agentsDir === '~/.dsh/agents' ? agentsDir() : expandHome(config.agentsDir)
-  // Experimental agy member: the switch is non-volatile (a flip remounts the
-  // plugin), while the five tuning keys are read per dispatch through their
-  // live refs. The resolver seam is synchronous so the roster build stays
-  // synchronous; the async host lookup fills the cache at inject time.
-  const agyEnabled = (config as { agyEnabled?: boolean }).agyEnabled === true
+  // Experimental agy member: the switch is volatile. T3 normalizes the live
+  // ref at apply time; T7b drives provider registration/unregistration through
+  // syncAgyProvider below. The resolver seam is synchronous so the roster
+  // build stays synchronous; the async host lookup fills the cache at inject
+  // time.
   const agyRaw = config as unknown as Record<string, unknown>
   let subprocessService: AgySubprocessLike | undefined
   let agyExecutable: string | undefined
@@ -321,13 +358,227 @@ export function apply(ctx: Context, config: RunAgentConfig): void {
     }
     return service.spawn(spec)
   }
+  const backgroundHardStops = new Map<string, { parentId?: string; cause: RoundCapHookCause }>()
+  const roundCapRuntime = createRoundCapRuntime(ctx, {
+    onHardStop: (entry, cause) => {
+      // Foreground callers keep their entry until settle and return the marker
+      // inline. Background continuable children are notified at subagent/end,
+      // after the host has selected lastAssistantMessage.
+      if (isForegroundRoundCapChild(entry.childId)) return
+      backgroundHardStops.set(entry.childId, { parentId: entry.parentId, cause })
+    },
+  })
   const runConfig: RunAgentConfig & { language: Language } = {
     ...config,
     agentsDir: dir,
     language,
-    agy: { enabled: agyEnabled, resolveExecutable: agyResolver },
+    // Live volatile read (T7b hot effect): a hot agyEnabled flip must reach
+    // the dispatch routing, the roster build and the execute-time recheck
+    // without a remount — a plain apply-time snapshot would pin the value
+    // forever (oldfox P0-3: the roster stopped following the toggle).
+    agy: {
+      get enabled() { return asVolatileRef(agyRaw.agyEnabled as boolean | VolatileRef<boolean>).get() === true },
+      resolveExecutable: agyResolver,
+    },
+    roundCapController: roundCapRuntime.controller,
+    isWebMounted: roundCapRuntime.isWebMounted,
     // Per-dispatch default model family; a `use_agent` agyModel argument wins.
     get agyModel() { return asVolatileRef(agyRaw.agyModel as string | undefined).get() },
+    // Defense in depth for the remaining volatile agy keys: expose the plain
+    // value, never the VolatileRef object (a ref is truthy even when the
+    // setting is false, so a consumer reading it as a boolean would misfire).
+    // asVolatileRef passes an already-plain value through unchanged, so this
+    // composes with consumer-side unwrapping.
+    get agyBackground() { return asVolatileRef(agyRaw.agyBackground as boolean | VolatileRef<boolean>).get() },
+    get agyThinking() { return asVolatileRef(agyRaw.agyThinking as string | VolatileRef<string>).get() },
+  }
+  // Live volatile values for the agy member row and its switch writer (T7a):
+  // read fresh on every call so a settings-page edit shows without a remount.
+  const readAgyLive = () => ({
+    enabled: asVolatileRef(agyRaw.agyEnabled as boolean | VolatileRef<boolean>).get() === true,
+    background: asVolatileRef(agyRaw.agyBackground as boolean | VolatileRef<boolean>).get() !== false,
+    model: asVolatileRef(agyRaw.agyModel as string | undefined).get() ?? '',
+    thinking: asVolatileRef(agyRaw.agyThinking as string | undefined).get() ?? '',
+    disabledAgents: asVolatileRef(agyRaw.disabledAgents as readonly string[] | undefined).get() ?? [],
+    backgroundTimeoutMs: asVolatileRef(agyRaw.agyBackgroundTimeoutMs as number | undefined).get() ?? 3_600_000,
+    resume: ((config as { resume?: 'auto' | 'opt-in' | 'off' }).resume ?? 'auto'),
+  })
+  // A user-owned `agy.md` shadows the built-in member whether it parses or is
+  // broken (builtin-agy.ts); existence is the whole test.
+  const hasUserAgyFile = (): boolean => {
+    try { return statSync(join(dir, 'agy.md')).isFile() } catch { return false }
+  }
+  // --- Experimental agy: ONE provider instance, hot enable/disable (§3.4) -----
+  // The provider is constructed once at apply time; registration and
+  // unregistration are driven exclusively by syncAgyProvider(). The single
+  // event source is the loader's `loader/volatile-update` on THIS plugin's own
+  // apply ctx (T0a: entry.ts:191-194 dispatches to the owning fiber only — a
+  // listener on entry.ctx or the root scope never fires). The wizard, the
+  // subagents RPC and the host settings page all write `agyEnabled` as a
+  // volatile key, so all three write paths converge on one sync.
+  let agyDispose: (() => unknown) | undefined
+  let agyRegistered = false
+  let agyUnloadRequested = false
+  let agyPendingUnregister = false
+  let agySyncRunning = false
+  let agySyncRerun = false
+  let agySyncTail: Promise<void> = Promise.resolve()
+  // Generation token: bumped per executed pass. Concurrent sync calls coalesce
+  // into one rerun (agySyncRerun), and a delayed unregister is re-validated
+  // against the LIVE value when it resumes — never by comparing tokens — so
+  // the off→on→off sequence (agy review 9.2) ends unregistered while an
+  // off→on keeps the provider alive.
+  let agySyncGeneration = 0
+  const registerAgyProvider = (): void => {
+    if (agyRegistered || agyUnloadRequested) return
+    // Duplicate-name check (formerly index.ts:537-541), single-instance form:
+    // syncAgyProvider is the only registration path, so a provider already
+    // sitting under 'registry-acp' can only be a foreign twin. Warn and keep
+    // mounting; a self-collision is impossible with one instance.
+    const existing = ctx.subagents.getProvider?.('registry-acp')
+    if (existing !== undefined && existing !== provider) {
+      warnAgy(ctx,
+        '[dsh-subagent-registry] registry-acp provider name is already taken (agyEnabled stays on) — ' +
+        'not registering a second provider; check for a host or plugin provider using that name')
+      return
+    }
+    try {
+      agyDispose = ctx.subagents.registerProvider(provider) as (() => unknown) | undefined
+      agyRegistered = true
+    } catch (error) {
+      warnAgy(ctx,
+        `[dsh-subagent-registry] registry-acp provider registration failed: ` +
+        `${error instanceof Error ? error.message : String(error)} — the registry keeps mounting`)
+    }
+  }
+  const unregisterAgyProvider = async (): Promise<void> => {
+    if (!agyRegistered) return
+    agyRegistered = false
+    agyPendingUnregister = false
+    const dispose = agyDispose
+    agyDispose = undefined
+    if (typeof dispose === 'function') await dispose()
+  }
+  const applyAgySync = async (): Promise<void> => {
+    if (agyUnloadRequested) return
+    agySyncGeneration++
+    if (readAgyLive().enabled === true) {
+      // On: (re)arm registration and drop any armed delayed unregister — a
+      // re-enable while a run is in flight must keep the provider.
+      agyPendingUnregister = false
+      registerAgyProvider()
+      await refreshRoster()
+    } else {
+      // Off: hide the roster FIRST (the dispatch-time live-value recheck
+      // refuses any call that raced in), then unregister only when idle.
+      await refreshRoster()
+      if (agyRegistered) {
+        if (provider.active === 0) await unregisterAgyProvider()
+        else agyPendingUnregister = true // the provider's idle callback resumes the sync
+      }
+    }
+  }
+  // Mutex with coalescing (the serialization the design asks for): a call
+  // landing while a pass executes is merged into that pass's rerun, so N
+  // concurrent volatile-update events converge on the final live value
+  // instead of queueing N passes. Every caller's promise resolves only after
+  // its requested state change has been applied.
+  const syncAgyProvider = (): Promise<void> => {
+    if (agySyncRunning) {
+      agySyncRerun = true
+      return agySyncTail
+    }
+    agySyncRunning = true
+    agySyncTail = (async () => {
+      try {
+        do {
+          agySyncRerun = false
+          await applyAgySync()
+        } while (agySyncRerun)
+      } finally {
+        agySyncRunning = false
+      }
+    })()
+    return agySyncTail
+  }
+  const onAgyIdle = (): void => {
+    // Delayed-unregister consumption: the armed flag plus the LIVE value
+    // (re-read inside the sync) decide, so a lost or duplicated event can
+    // neither strand the provider registered nor unregister a re-enabled one.
+    if (agyPendingUnregister && !agyUnloadRequested) void syncAgyProvider()
+  }
+  const provider = new AgyAcpProvider({
+    command: 'agy',
+    args: ['acp'],
+    spawn: agySpawn,
+    get model() { return asVolatileRef(agyRaw.agyModel as string | undefined).get() },
+    get thinking() { return asVolatileRef(agyRaw.agyThinking as string | undefined).get() },
+    get permission() { return asVolatileRef(agyRaw.agyPermission as 'allow' | 'reject' | undefined).get() },
+    get handshakeTimeoutMs() { return asVolatileRef(agyRaw.agyHandshakeTimeoutMs as number | undefined).get() },
+    get agyTimeoutMs() { return asVolatileRef(agyRaw.agyTimeoutMs as number | undefined).get() },
+    get agyBackgroundTimeoutMs() { return asVolatileRef(agyRaw.agyBackgroundTimeoutMs as number | undefined).get() },
+    get maxConcurrent() { return asVolatileRef(agyRaw.agyMaxConcurrent as number | undefined).get() },
+    onIdle: () => onAgyIdle(),
+    log: {
+      log: (line) => {
+        const logger = (ctx as unknown as { logger?: { info?: (line: string) => void } }).logger
+        logger?.info?.(line)
+      },
+      warn: (line) => warnAgy(ctx, line),
+    },
+  })
+  // Plugin unload (design §3.4 unload semantics): cancel every in-flight run
+  // (each settles aborted with a result header), warn the counts, park the
+  // stragglers in the process-level abandoned counter, then unregister. The
+  // effect is unconditional — it is the unload duty of the single instance;
+  // its disposer is a no-op while the provider was never registered.
+  ctx.effect(() => async () => {
+    agyUnloadRequested = true
+    agyPendingUnregister = false
+    const { cancelled, abandoned } = await provider.cancelInFlight()
+    if (cancelled > 0) {
+      warnAgy(ctx, `[dsh-subagent-registry] unload cancelled ${cancelled} in-flight agy run(s); they settle as aborted with result headers`)
+    }
+    if (abandoned > 0) {
+      warnAgy(ctx, `[dsh-subagent-registry] unload: ${abandoned} agy run(s) did not settle within the 9s grace; counted as abandoned until their results settle`)
+    }
+    await unregisterAgyProvider()
+  }, 'dsh-subagent-registry:acp-provider')
+  // Host seams for the agy data layer. `onSwitchWritten` is the T7a hook now
+  // wired to the T7b hot sync: the RPC writer's own write syncs the provider
+  // (the writer refreshes the roster itself right after — one sync, one
+  // refresh; the volatile-update event that follows is idempotent).
+  const agySwitchDeps: AgySwitchDeps = {
+    language,
+    readLive: readAgyLive,
+    resolveAgyCommand: () => agyExecutable,
+    resolveAgyCommandFailureReason: () => agyExecutable === undefined ? agyResolutionReason : undefined,
+    hasSubprocessService: () => readSubprocess() !== undefined,
+    hasUserAgyFile,
+    observedModelOptions: lastSeenModelOptions,
+    // In-flight agy runs (provider active count) plus the process-level
+    // abandoned counter (§3.4 mount reconciliation): the RPC-side `agy_busy`
+    // refusal must not miss a run that outlived a previous unload.
+    providerActive: () => provider.active + abandonedAgyRunCount(),
+    // Plan form: a conflict retry re-reads the newest disabledAgents snapshot
+    // instead of replaying a stale toggle over a concurrent write (P1-2.4).
+    persistOps: (plan) => writeRegistryConfig(ctx, plan),
+    refreshRoster: () => refreshRoster(),
+    // Awaited by the writer: the reply returns only after the provider has
+    // converged and the roster was refreshed once. Errors are NOT swallowed —
+    // the agy branch can report `roster_refresh_failed`. Only an enable flip
+    // re-registers the provider; model/thinking changes are read live by the
+    // dispatch tools and only need the roster tool descriptions refreshed.
+    onSwitchWritten: async ({ enable }) => {
+      try {
+        await (enable ? syncAgyProvider() : refreshRoster())
+      } catch (error) {
+        throw Object.assign(
+          new Error(`名册刷新失败，请刷新重试：${error instanceof Error ? error.message : String(error)}`),
+          { code: 'roster_refresh_failed' },
+        )
+      }
+    },
   }
   // One-time seeding of the bundled default roster (workhorse / oldfox /
   // rubber-duck) into the configured agents dir: a fresh install starts
@@ -374,8 +625,48 @@ export function apply(ctx: Context, config: RunAgentConfig): void {
   // before registering. The tool's execute always re-resolves the provider at
   // call time through ctx.subagents.startActivation, so no further check is needed.
   let refreshRoster = async (): Promise<void> => {}
+  // switch-set's file-agent writer runs on the web sub-ctx, so the config seams
+  // are bound here to the root ctx (settings.mutate/describe live there).
+  const readSwitchConfig = (): { current: Record<string, unknown>; revision?: number } => {
+    const settings = (ctx as unknown as { get?(name: string): unknown }).get?.('settings') as
+      | { describe(): Array<{ ns: string; revision?: number; value?: unknown }> } | undefined
+    try {
+      const descriptor = settings?.describe().find((row) => row.ns === SUBAGENTS_SETTINGS_NAMESPACE)
+      return { current: (descriptor?.value ?? {}) as Record<string, unknown>, revision: descriptor?.revision }
+    } catch {
+      return { current: {} }
+    }
+  }
+  // The agy closures are built from the ROOT ctx (readBuiltinMembers reads the
+  // resolver closures above; setAgySwitch persists through writeRegistryConfig):
+  // rpc.handle runs on the provider's shadow context, so only this inject call
+  // site — which closes over the root scope — can hand them to presets-rpc.
+  const switchSetAgyDeps = {
+    readBuiltinMembers: createAgyMemberReader(agySwitchDeps),
+    setAgySwitch: createAgySwitchWriter(agySwitchDeps),
+    getAgyBackgroundTimeoutMs: () => readAgyLive().backgroundTimeoutMs,
+    // Both tabs read their hide switches live (oldfox P0-1: hidePresetsEntry
+    // was a server-side dead key — the presets tab stayed advertised even when
+    // the switch hid it).
+    isPresetsTabVisible: () => !(asVolatileRef(agyRaw.hidePresetsEntry as boolean | VolatileRef<boolean>).get() === true),
+    isAgyTabVisible: () => !(asVolatileRef(agyRaw.hideAgyEntry as boolean | VolatileRef<boolean>).get() === true),
+  }
   // Web is optional: CLI/TUI mounts must keep their dispatch tools without Connection.
-  ctx.inject?.(['connection', 'webServer'], web => registerPresetsRpc(web, dir, () => refreshRoster(), () => runConfig.language))
+  ctx.inject?.(['connection', 'webServer'], web => {
+    // The flag follows the inject effect, not an apply-time service snapshot.
+    web.effect(() => roundCapRuntime.mountWeb(), 'dsh-subagent-registry:web-mounted')
+    return registerPresetsRpc(
+      web,
+      dir,
+      () => refreshRoster(),
+      () => runConfig.language,
+      switchSetAgyDeps,
+      {
+        writeConfig: (plan) => writeRegistryConfig(ctx, plan),
+        readConfig: readSwitchConfig,
+      },
+    )
+  })
   // The /registry-config management command (roster toggle + opt-in installs + the
   // codemode switch). Guarded on the host's commands service: a host without
   // it keeps the manual config recipe as the only surface. The command shares
@@ -389,6 +680,14 @@ export function apply(ctx: Context, config: RunAgentConfig): void {
     disabledAgents: runConfig.disabledAgents,
     refreshRoster: () => refreshRoster(),
     isPtcEnabled: makePtcEnabledReader(ctx, (runConfig as { ptcEnabled?: boolean }).ptcEnabled === true),
+    // The wizard writes agyEnabled as a volatile key (settings.mutate); this
+    // hook is its belt-and-braces hot sync (design §3.4: the plugin's own
+    // write calls the sync directly, the loader event is idempotent).
+    onAgySwitchWritten: () => { void syncAgyProvider().catch(() => {}) },
+    // In-flight agy runs plus the process-level abandoned counter: the same
+    // basis the RPC-side agy_busy refusal uses, so the wizard's Q3 disable is
+    // refused with the same copy while a run is out there (agy review 补C).
+    isAgyBusy: () => provider.active + abandonedAgyRunCount() > 0,
     agy: () => {
       const routing = {
         enabled: runConfig.agy?.enabled === true,
@@ -401,7 +700,9 @@ export function apply(ctx: Context, config: RunAgentConfig): void {
       // agy must stay listed (and marked disabled) so it can be re-enabled.
       const ignoringToggle = builtinAgyIgnoringToggle(dir, routing)
       return {
-        enabled: agyEnabled,
+        // Live volatile read: the wizard status line follows a hot flip
+        // without a remount (T7a; oldfox P0-3 ②).
+        enabled: readAgyLive().enabled,
         resolved: agyExecutable !== undefined,
         reason: agyExecutable === undefined ? agyResolutionReason : undefined,
         definition: definition === undefined ? undefined : { name: definition.name, displayName: definition.displayName },
@@ -417,7 +718,55 @@ export function apply(ctx: Context, config: RunAgentConfig): void {
   // and this listener installs them on the child scope at the `subagent/start`
   // edge — before the first prompt is queued. No-op on the 0.2.0 line (the
   // request fields exist there; nothing is ever parked).
-  ctx.effect(() => installChildCompositionListener(ctx), 'dsh-subagent-registry:child-composition')
+  ctx.effect(() => {
+    const releaseComposition = installChildCompositionListener(ctx)
+    const releaseRoundCap = roundCapRuntime.install()
+    const releaseRoundCapEnd = ctx.on('subagent/end', (info: SubagentRunEndInfo) => {
+      const entry = roundCapRuntime.controller.ledger.get(info.id)
+      if (entry === undefined) return
+      const hardStop = backgroundHardStops.get(info.id)
+      try {
+        // A foreground holder consumes result.output in tool-run-agent.ts and
+        // removes the entry in its finally block. Only background children send
+        // a parent notice here.
+        if (!isForegroundRoundCapChild(info.id)) {
+          const notice = buildCappedNotice(entry, info.lastAssistantMessage, hardStop?.cause)
+          if (notice !== undefined && entry.parentId !== undefined) {
+            try {
+              const parent = ctx.agents.get(entry.parentId as SessionId)
+              if (parent !== undefined) {
+                parent.send(createUserMessage({
+                  content: [{ type: 'text', text: notice.text }],
+                  source: {
+                    kind: 'dsh-subagent-registry',
+                    form: 'notice',
+                    summary: 'Round cap reached; partial output follows.',
+                  },
+                }), notice.target, notice.wakeup)
+              }
+            } catch {
+              // Teardown/root mismatch makes the parent undeliverable; cleanup still proceeds.
+            }
+          }
+        }
+      } finally {
+        backgroundHardStops.delete(info.id)
+        if (!isForegroundRoundCapChild(info.id)) roundCapRuntime.controller.remove(info.id)
+      }
+    })
+    const releaseHardStopParents = ctx.on('agent/disposed', ({ agent }: { agent: { id: string } }) => {
+      for (const [childId, hardStop] of backgroundHardStops) {
+        if (hardStop.parentId === agent.id) backgroundHardStops.delete(childId)
+      }
+    })
+    return () => {
+      releaseHardStopParents()
+      releaseRoundCapEnd()
+      releaseRoundCap()
+      releaseComposition()
+      backgroundHardStops.clear()
+    }
+  }, 'dsh-subagent-registry:child-composition')
   // Registering the experimental provider below emits `subagent/provider-added`;
   // when the spawn provider is already live that event can run the deferred
   // listener before the synchronous tail check. Keep registration idempotent.
@@ -441,6 +790,10 @@ export function apply(ctx: Context, config: RunAgentConfig): void {
           disabledAgents: runConfig.disabledAgents,
           agy: runConfig.agy,
           language,
+          agentSwitches: runConfig.agentSwitches,
+          roundCapGrace: runConfig.roundCapGrace,
+          roundCapController: roundCapRuntime.controller,
+          isWebMounted: roundCapRuntime.isWebMounted,
         })
       }
       const replace = async (): Promise<void> => {
@@ -509,52 +862,6 @@ export function apply(ctx: Context, config: RunAgentConfig): void {
   // `settings.update('subagent', …)` — see README. The per-agent `maxRounds`
   // frontmatter key stays: the official seam has no round budget.
   //
-  // Experimental agy: register the one-shot provider only when enabled. The
-  // disposer is owned by THIS plugin's effect (the subagent service puts its
-  // own disposer on its own fiber, so an unwrapped registration survives a
-  // registry remount and the next one throws DUPLICATE_PROVIDER). A name
-  // collision with a host/plugin twin degrades to a warning. On unload we wait
-  // (bounded) for in-flight agy runs before unregistering.
-  if (agyEnabled) {
-    const provider = new AgyAcpProvider({
-      command: 'agy',
-      args: ['acp'],
-      spawn: agySpawn,
-      get model() { return asVolatileRef(agyRaw.agyModel as string | undefined).get() },
-      get permission() { return asVolatileRef(agyRaw.agyPermission as 'allow' | 'reject' | undefined).get() },
-      get handshakeTimeoutMs() { return asVolatileRef(agyRaw.agyHandshakeTimeoutMs as number | undefined).get() },
-      get timeoutMs() { return asVolatileRef(agyRaw.agyTimeoutMs as number | undefined).get() },
-      get maxConcurrent() { return asVolatileRef(agyRaw.agyMaxConcurrent as number | undefined).get() },
-      log: {
-        log: (line) => {
-          const logger = (ctx as unknown as { logger?: { info?: (line: string) => void } }).logger
-          logger?.info?.(line)
-        },
-        warn: (line) => warnAgy(ctx, line),
-      },
-    })
-    ctx.effect(() => {
-      if (ctx.subagents.getProvider?.('registry-acp') !== undefined) {
-        warnAgy(ctx,
-          '[dsh-subagent-registry] registry-acp provider name is already taken (agyEnabled stays on) — ' +
-          'not registering a second provider; check for a host or plugin provider using that name')
-        return () => {}
-      }
-      let disposeProvider: unknown
-      try {
-        disposeProvider = ctx.subagents.registerProvider(provider)
-      } catch (error) {
-        warnAgy(ctx,
-          `[dsh-subagent-registry] registry-acp provider registration failed: ` +
-          `${error instanceof Error ? error.message : String(error)} — the registry keeps mounting`)
-        return () => {}
-      }
-      return async () => {
-        await waitForAgyIdle(provider)
-        if (typeof disposeProvider === 'function') (disposeProvider as () => unknown)()
-      }
-    }, 'dsh-subagent-registry:acp-provider')
-  }
   // The async executable lookup uses the SAME resolver the subprocess seam
   // spawns with. Until it settles the built-in member stays out of the roster;
   // a successful resolution triggers the existing refreshRoster swap.
@@ -573,6 +880,37 @@ export function apply(ctx: Context, config: RunAgentConfig): void {
       },
     ).catch(() => {})
   })
+  // The SINGLE event source (design §3.4): the loader emits
+  // `loader/volatile-update` on the plugin's own fiber ctx only — T0a
+  // confirmed listeners on entry.ctx or the root scope never fire
+  // (cordis-plugin-loader/src/entry.ts:191-194 filters owner.fiber === fiber).
+  // Only an update that touches agyEnabled triggers a provider sync; the
+  // other volatile keys are read per dispatch and need no action here.
+  // T0-findings §A — six situations where the event does NOT fire; the sync
+  // must not depend on it, and each is covered as noted:
+  //   ① a batch mixing a non-volatile field remounts the entry — the remount
+  //     re-runs apply, whose initial sync re-reads the live value;
+  //   ② the entry fiber is not ACTIVE (context prototype swapped) — the
+  //     plugin is being replaced; the new instance syncs at its own apply;
+  //   ③ resolveConfig threw (warn, update aborted) — the write failed, the
+  //     live value did not change, nothing to converge on;
+  //   ④ the value did not actually change / no volatile ref — no state
+  //     change, the sync is idempotent;
+  //   ⑤ entry disabled or no fiber → dispose/init — same as ②, apply re-syncs;
+  //   ⑥ cold start with no running fiber → init, no event — apply's initial
+  //     sync covers startup.
+  // Belt-and-braces beyond the event: the plugin's OWN write paths call the
+  // sync directly (setAgySwitch → onSwitchWritten, wizard → onAgySwitchWritten),
+  // and the delayed unregister re-reads the live value when the idle callback
+  // resumes the sync, so a lost event cannot strand the provider registered.
+  ctx.on('loader/volatile-update' as Parameters<Context['on']>[0], (payload: unknown) => {
+    if (!volatilePayloadTouchesAgyEnabled(payload)) return
+    return syncAgyProvider().catch(() => {})
+  })
+  // Initial convergence: apply constructs the provider once; registration
+  // happens ONLY through syncAgyProvider — enabled registers here, disabled
+  // leaves it unregistered (nothing registers at apply time).
+  void syncAgyProvider().catch(() => {})
   if (ctx.subagents.getProvider(config.provider) !== undefined) {
     registerTool()
     return

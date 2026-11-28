@@ -1,12 +1,16 @@
 import { useEffect, useId, useRef, useState, useSyncExternalStore, type ReactNode } from 'react'
 import { Button, Input, Modal } from '@deepseek-ai/dsh-client-ui-primitives'
 import type { ModelCatalogModel, ModelProviderGroup } from '@deepseek-ai/dsh-api-session-controller/types'
-import type { PresetKey } from '../preset-contract.ts'
+import type { BuiltinMemberRow, PresetKey, PresetList } from '../preset-contract.ts'
 import { isDirty, type PresetsController } from './presets-state.ts'
+import { AgentSwitchStrip, EMPTY_AGENT_SWITCH_VIEW } from './AgentSwitchStrip.tsx'
 import { stringsFor } from './strings.ts'
 import styles from './PresetsPage.module.css'
 
 export interface PresetsPageProps { controller: PresetsController }
+
+/** Built-in members ride the `list` reply (PresetListReply); read defensively. */
+type ListWithBuiltins = PresetList & { builtinMembers?: readonly BuiltinMemberRow[] }
 
 function WarningIcon({ className }: { className?: string }) {
   return (
@@ -149,6 +153,7 @@ export function PresetsPage({ controller }: PresetsPageProps) {
   const summaryField = failure?.field && failure.field in t.labels ? (raw && failure.field !== 'source' ? 'source' : failure.field) : undefined
 
   const catalogGroups: readonly ModelProviderGroup[] = state.catalog?.groups ?? []
+  const builtinRows: readonly BuiltinMemberRow[] = (state.list as ListWithBuiltins | undefined)?.builtinMembers ?? []
   const defaultModelSelection = state.catalog?.default
   const defaultModelLabel = defaultModelSelection ? t.inheritDefaultRoute(`${defaultModelSelection.provider}/${defaultModelSelection.model}`) : t.inheritDefault
   const currentModel = draft?.fields[key_of('model')] ?? ''
@@ -417,6 +422,44 @@ export function PresetsPage({ controller }: PresetsPageProps) {
                     )}
                   </div>
                 )}
+
+                <AgentSwitchStrip
+                  row={{ id: entry.id, broken: Boolean(entry.error), displayName }}
+                  view={state.switches[entry.id] ?? EMPTY_AGENT_SWITCH_VIEW}
+                  catalog={state.catalog}
+                  catalogStatus={state.catalogStatus}
+                  onChange={patch => { void controller.switchSet(entry.id, patch) }}
+                  pending={state.switches[entry.id]?.pending.length}
+                  language={state.language}
+                />
+              </article>
+            )
+          })}
+          {builtinRows.map(member => {
+            const displayName = member.displayName ?? member.id
+            return (
+              <article key={`builtin:${member.id}`} className={`${styles.card} ${styles.row}`} data-state="ready">
+                <div className={styles.cardHeader}>
+                  <div className={styles.cardIdentity}>
+                    <AgentAvatar name={displayName} />
+                    <div className={styles.titleArea}>
+                      <div className={`${styles.rowHeading} ${styles.titleRow}`}>
+                        <h2 className={`${styles.rowTitle} ${styles.cardTitle}`}>{displayName}</h2>
+                        <span className={`${styles.identifier} ${styles.filePill}`}>agy</span>
+                      </div>
+                    </div>
+                  </div>
+                </div>
+                <AgentSwitchStrip
+                  row={{ id: member.id, displayName }}
+                  view={state.switches[member.id] ?? EMPTY_AGENT_SWITCH_VIEW}
+                  catalog={state.catalog}
+                  catalogStatus={state.catalogStatus}
+                  builtin={member}
+                  onChange={patch => { void controller.switchSet(member.id, patch) }}
+                  pending={state.switches[member.id]?.pending.length}
+                  language={state.language}
+                />
               </article>
             )
           })}

@@ -82,12 +82,16 @@ function input(overrides = {}) {
   const zh = resolveBuiltinAgy(input({ language: 'zh' }))
   assert.equal(zh.displayName, 'Gemini 套餐 · 实验性')
   assert.ok(zh.description.includes('实验性'), 'zh description marks it experimental')
+  assert.match(zh.description, /agyModel、agyThinking/, 'zh description names model and thinking config')
+  assert.doesNotMatch(zh.description, /只支持前台/, 'zh description no longer claims foreground-only')
   assert.match(zh.body, /外部专员/, 'zh persona')
 
   for (const language of ['en', 'ru', 'es']) {
     const edition = resolveBuiltinAgy(input({ language }))
     assert.equal(edition.displayName, 'Gemini plan · Experimental', `${language} falls back to en`)
     assert.ok(edition.description.includes('Experimental'), `${language} description marks it experimental`)
+    assert.match(edition.description, /agyModel and agyThinking/, `${language} description names model and thinking config`)
+    assert.doesNotMatch(edition.description, /foreground one-shot dispatch only/, `${language} description no longer claims foreground-only`)
     assert.equal(edition, builtinAgyEdition(language))
   }
   assert.equal(builtinAgyEdition('zh'), zh)

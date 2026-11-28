@@ -21,7 +21,7 @@
  * @module dsh-subagent-registry/tool-run-agent
  */
 
-import { readFileSync } from 'node:fs'
+import { existsSync, readFileSync } from 'node:fs'
 import { randomUUID } from 'node:crypto'
 import { basename, join } from 'node:path'
 import { defineTool } from '@deepseek-ai/dsh-tools'
@@ -39,7 +39,15 @@ import {
   resolveBuiltinAgy,
   type BuiltinAgyDefinition,
 } from './builtin-agy.ts'
-import { ACP_CODES, AcpError, acpErrorText, classifyAcpError } from './acp/errors.ts'
+import {
+  ACP_CODES,
+  AGY_THINKING_INVALID_MESSAGE,
+  AGY_THINKING_NOT_AGY_MESSAGE,
+  AcpError,
+  acpErrorText,
+  classifyAcpError,
+} from './acp/errors.ts'
+import { isPureResultHeader, stripResultHeader } from './acp/result-header.ts'
 import type { SessionId } from '@deepseek-ai/dsh-session'
 import { scopeOf, type ScopeKey } from '@deepseek-ai/dsh-scope'
 import { assertTopLevelCaller, recordRegistryChild, releaseRegistryChild } from './caller-guard.ts'
@@ -53,8 +61,12 @@ import {
 } from './host-compat.ts'
 import { expandHome, listAgentFiles, parseAgentMarkdown, type AgentFile, type ThinkingLevel } from './agents-dir.ts'
 import { composeAgentRuntime } from './profile-resolution.ts'
+import {
+  resolveAgentSwitches,
+  type ResolvedAgentSwitches,
+} from './agent-switches.ts'
 import { decideBackgroundMode } from './interactive.ts'
-import type { VolatileRef } from './ptc/config.ts'
+import { asVolatileRef, type VolatileRef } from './ptc/config.ts'
 import {
   buildContinuationPrompt,
   decideResume,
@@ -65,6 +77,7 @@ import {
   readStoredEvents,
   type ResumeMode,
 } from './resume.ts'
+import { buildCappedOutput, shouldArm, type RoundCapController } from './round-cap.ts'
 
 /**
  * The `disabledAgents` config value in either shape it arrives in: the live
@@ -74,12 +87,88 @@ import {
  */
 export type DisabledAgentsInput = VolatileRef<readonly string[]> | readonly string[] | undefined
 
+/** The volatile per-agent switch dictionary, or a plain value in tests/older hosts. */
+export type AgentSwitchesInput =
+  | VolatileRef<Readonly<Record<string, unknown>> | null | undefined>
+  | Readonly<Record<string, unknown>>
+  | null
+  | undefined
+
+/** The volatile round-cap grace value, or a plain value in tests/older hosts. */
+export type RoundCapGraceInput = VolatileRef<number | null | undefined> | number | null | undefined
+
+/** Frozen per-dispatch budget passed to T5a before startActivation. */
+export interface AgentRoundCapSettings {
+  readonly cap: number | null
+  readonly grace: number
+}
+
 /** Read the current disabled-agent list out of either input shape. */
 export function currentDisabledAgents(input: DisabledAgentsInput): readonly string[] {
   if (input === undefined) return []
   const ref = input as VolatileRef<readonly string[]>
   if (typeof ref.get === 'function') return ref.get() ?? []
   return input as readonly string[]
+}
+
+/** Read the whole switch dictionary at execute time so hot swaps apply immediately. */
+export function currentAgentSwitches(input: AgentSwitchesInput): Readonly<Record<string, unknown>> | null | undefined {
+  if (input === undefined || input === null) return undefined
+  const ref = input as VolatileRef<Readonly<Record<string, unknown>> | null | undefined>
+  return typeof ref.get === 'function' ? ref.get() : input as Readonly<Record<string, unknown>>
+}
+
+/** Normalize the live grace value; the schema default is seven rounds. */
+export function currentRoundCapGrace(input: RoundCapGraceInput): number {
+  if (input === undefined || input === null) return 7
+  const ref = input as VolatileRef<number | null | undefined>
+  const value = typeof ref.get === 'function' ? ref.get() : input
+  return typeof value === 'number' && Number.isInteger(value) ? Math.max(0, value) : 7
+}
+
+/** Foreground one-shot runs retain their ledger entry until the caller consumes the result. */
+const foregroundRoundCapChildren = new Set<string>()
+
+/** Mark a caller-delivery child as a foreground ledger holder (idempotent). */
+export function holdForegroundRoundCap(childId: unknown): void {
+  if (childId !== undefined && childId !== null) foregroundRoundCapChildren.add(String(childId))
+}
+
+/** Release a foreground ledger holder after settlement or failed activation. */
+export function releaseForegroundRoundCap(childId: unknown): void {
+  if (childId !== undefined && childId !== null) foregroundRoundCapChildren.delete(String(childId))
+}
+
+/** Whether subagent/end must preserve this entry for foreground result routing. */
+export function isForegroundRoundCapChild(childId: unknown): boolean {
+  return childId !== undefined && childId !== null && foregroundRoundCapChildren.has(String(childId))
+}
+
+/** Resolve the same frozen cap/grace pair for a fresh, resumed, or ask_agent activation. */
+export function roundCapSettingsForAgent(
+  agentName: string,
+  meta: AgentFile['meta'],
+  cfg: Pick<RunAgentConfig, 'agentSwitches' | 'roundCapGrace' | 'resume'>,
+): AgentRoundCapSettings {
+  const switches = resolveAgentSwitches(agentName, {
+    switches: currentAgentSwitches(cfg.agentSwitches),
+    modelProfile: composeAgentRuntime(agentName, { model: meta.model, thinking: meta.thinking }),
+    frontmatter: meta,
+    defaults: { resume: cfg.resume },
+  })
+  return { cap: switches.cap, grace: currentRoundCapGrace(cfg.roundCapGrace) }
+}
+
+/** Read the TUI's in-process surface marker from the calling agent's scope. */
+export function isTuiSurfaceAgent(agent: unknown): boolean {
+  if (agent === null || typeof agent !== 'object') return false
+  const ctx = (agent as { readonly ctx?: unknown }).ctx
+  if (ctx === null || typeof ctx !== 'object' || typeof (ctx as { get?: unknown }).get !== 'function') return false
+  try {
+    return (ctx as { get(name: string): unknown }).get('dshTuiSurface') === true
+  } catch {
+    return false
+  }
 }
 
 /** Whether one agent name is toggled off through the `disabledAgents` key. */
@@ -118,11 +207,20 @@ export interface RunAgentConfig {
    * even when the model names it directly.
    */
   disabledAgents?: DisabledAgentsInput
+  /** Live per-agent inline overrides; omitted fields follow composed runtime defaults. */
+  agentSwitches?: AgentSwitchesInput
+  /** Live grace period paired with each resolved per-activation round cap. */
+  roundCapGrace?: RoundCapGraceInput
+  /** T5a host adapter; absent keeps direct/legacy tool tests unchanged. */
+  roundCapController?: RoundCapController
+  /** Effect-owned web-mount predicate read at dispatch time. */
+  isWebMounted?: () => boolean
   /**
    * Experimental built-in `agy` member wiring. Absent means the built-in is
-   * never visible (the default); the switch is non-volatile so a flip remounts
-   * the plugin, while the resolver cache is filled asynchronously at inject
-   * time. The host manager resolves `cwd`; this seam only decides visibility.
+   * never visible (the default); `enabled` is a volatile live value, so a flip
+   * registers/unregisters the provider without remounting the plugin, while the
+   * resolver cache is filled asynchronously at inject time. The host manager
+   * resolves `cwd`; this seam only decides visibility.
    */
   agy?: {
     enabled: boolean
@@ -134,8 +232,23 @@ export interface RunAgentConfig {
    * argument on `use_agent` overrides this value.
    */
   agyModel?: string
+  /** Default dispatch mode when an agy call omits `background`; default true. */
+  agyBackground?: boolean | VolatileRef<boolean>
+  /** Default agy thinking tier; empty/undefined leaves agy's default unchanged. */
+  agyThinking?: string | VolatileRef<string>
+  /** Foreground agy task deadline in milliseconds. */
+  agyTimeoutMs?: number | VolatileRef<number>
+  /** Background agy task deadline in milliseconds. */
+  agyBackgroundTimeoutMs?: number | VolatileRef<number>
   /** UI language for the built-in member's localized roster line. */
   language?: Language
+}
+
+/** Per-call tiers accepted by agy; omission leaves the configured/default tier unchanged. */
+const AGY_THINKING_OPTIONS = ['low', 'medium', 'high', 'xhigh'] as const
+
+function isInvalidAgyThinking(value: unknown): boolean {
+  return typeof value !== 'string' || !(AGY_THINKING_OPTIONS as readonly string[]).includes(value)
 }
 
 /** Inputs of the built-in member visibility check (pure, injected seams). */
@@ -407,6 +520,45 @@ export function splitModel(model: string): { provider?: string; model?: string }
   }
 }
 
+interface ModelEffortInfo {
+  reasoning?: { efforts?: readonly { id: string }[] }
+}
+
+/** Resolve efforts for the composed route; unavailable metadata follows the T2 pass-through contract. */
+async function supportedModelEfforts(
+  ctx: Context,
+  model: string | undefined,
+  signal: AbortSignal,
+): Promise<readonly string[] | undefined> {
+  if (model === undefined) return undefined
+  const route = splitModel(model)
+  if (route.provider === undefined || route.model === undefined) return undefined
+  // A cordis context throws on `ctx.llm` when the service was not injected
+  // into this plugin's fiber (hosts mount the plugin without `inject: ['llm']`).
+  // Unavailable metadata must degrade to the T2 pass-through contract, not
+  // abort the dispatch.
+  let llm: { resolveModelInfo?: (provider: string, model: string, signal?: AbortSignal) => Promise<ModelEffortInfo | null | undefined> } | undefined
+  try {
+    llm = (ctx as unknown as {
+      llm?: { resolveModelInfo?: (provider: string, model: string, signal?: AbortSignal) => Promise<ModelEffortInfo | null | undefined> }
+    }).llm
+  } catch {
+    return undefined
+  }
+  if (typeof llm?.resolveModelInfo !== 'function') return undefined
+  try {
+    const info = await llm.resolveModelInfo(route.provider, route.model, signal)
+    return info?.reasoning?.efforts?.map((effort) => effort.id)
+  } catch {
+    return undefined
+  }
+}
+
+/** One shared prefix shape for fresh foreground, background-start, and resume outputs. */
+function switchNoticeBlocks(switches: ResolvedAgentSwitches): ContentBlock[] {
+  return switches.notice === undefined ? [] : [{ type: 'text', text: switches.notice }]
+}
+
 /** Inputs of the request builder, factored apart from the tool's execute closure. */
 export interface BuildStartRequestInput {
   agentName: string
@@ -489,7 +641,8 @@ interface ForegroundRun {
  * The activation result is raced against an abort promise: a rejection is
  * synchronous (never waits for a run that hangs after cancellation), the race
  * settles once, and `dispose()` is idempotent. The child's own output blocks
- * are returned verbatim — no provenance block, no aggregation.
+ * are returned verbatim — no provenance block, no aggregation. The dispatch
+ * caller may prefix the shared inline-switch downgrade notice.
  */
 async function settleForegroundRun(ctx: Context, run: ForegroundRun, agentName: string, signal: AbortSignal): Promise<readonly ContentBlock[]> {
   let disposal: Promise<void> | undefined
@@ -510,9 +663,27 @@ async function settleForegroundRun(ctx: Context, run: ForegroundRun, agentName: 
     Promise.race([
       run.result.then(async (result) => {
       if (result.stopReason !== 'completed') {
-        const text = textOf(result.output)
         const headline = `${stopReasonError(String(result.stopReason))} (agent "${agentName}")`
-        const parts = [text.length === 0 ? headline : `${headline}\nPartial output before the run ended:\n${text}`]
+        // A failed agy run puts its result header in a standalone first text
+        // block. Inspect blocks before joining: concatenating that block with
+        // the next one would put real output on the header's first line and
+        // make the parser miss it. A header-only block is metadata, not partial
+        // model output; a header prefix inside one block is stripped as well.
+        const first = result.output[0]
+        let partial: string
+        if (typeof first === 'object' && first !== null && first.type === 'text' && typeof first.text === 'string') {
+          if (isPureResultHeader(first.text)) {
+            partial = textOf(result.output.slice(1)).trim()
+          } else {
+            const stripped = stripResultHeader(first.text)
+            partial = (stripped.header === null
+              ? textOf(result.output)
+              : textOf([{ type: 'text', text: stripped.rest }, ...result.output.slice(1)])).trim()
+          }
+        } else {
+          partial = textOf(result.output).trim()
+        }
+        const parts = [partial.length === 0 ? headline : `${headline}\nPartial output before the run ended:\n${partial}`]
         let diagnostic = result.diagnostic
         if (!diagnostic && result.stopReason === 'error') {
           try {
@@ -585,15 +756,39 @@ async function activateWithReservedComposition(
   signal: AbortSignal,
   delivery: 'parent' | 'caller',
   parent: Agent,
+  roundCap: AgentRoundCapSettings,
+  roundCapController: RoundCapController | undefined,
+  isWebMounted: (() => boolean) | undefined,
 ): Promise<SubagentActivation> {
   // Identity first: no id reservation, composition record or host call for a
   // nested / unverifiable caller.
   assertTopLevelCaller({ agent: parent })
+  // T5a seam: `roundCap` is frozen by the dispatch caller and must be read here
+  // to pre-register the ledger entry before startActivation publishes the child.
   const childId = randomUUID() as SessionId
   reserveChildComposition(childId, parent.id, {
     persona: request.persona,
     ...(request.toolFilter !== undefined ? { toolFilter: request.toolFilter } : {}),
   })
+  const arm = roundCapController !== undefined
+    && roundCap.cap !== null
+    && shouldArm({
+      registryDispatched: true,
+      webMounted: isWebMounted?.() === true,
+      callerIsTui: isTuiSurfaceAgent(parent),
+    })
+  if (arm && roundCapController !== undefined && roundCap.cap !== null) {
+    roundCapController.register({
+      childId,
+      parentId: parent.id,
+      agent: null,
+      cap: roundCap.cap,
+      grace: roundCap.grace,
+      boundarySeq: 0,
+    })
+    if (delivery === 'caller') holdForegroundRoundCap(childId)
+  }
+  let activation: SubagentActivation
   try {
     // 0.2.2-rc.2 flattened `SubagentActivationSpec`: the start-request fields
     // ride the spec itself; pre-rc.2 lines read the nested `request`. The
@@ -604,11 +799,26 @@ async function activateWithReservedComposition(
     const spec = (rc2ChildSurface(ctx)
       ? { provider, label, childId, signal, delivery, ...request }
       : { provider, label, childId, signal, delivery, request }) as SubagentActivationSpec
-    return await ctx.subagents.startActivation(spec)
+    activation = await ctx.subagents.startActivation(spec)
   } catch (error) {
+    if (arm && roundCapController !== undefined) roundCapController.unregister(childId)
+    releaseForegroundRoundCap(childId)
     releaseChildComposition(childId)
     throw error
   }
+  if (arm && roundCapController !== undefined) {
+    const child = ctx.agents.get(childId)
+    if (child !== undefined) roundCapController.bindAgent(childId, child)
+  }
+  return activation
+}
+
+/** Per-dispatch ACP fields forwarded verbatim to the external provider. */
+export interface ExternalActivationFields {
+  thinking?: string
+  background?: boolean
+  agyTimeoutMs?: number
+  agyBackgroundTimeoutMs?: number
 }
 
 /**
@@ -618,9 +828,9 @@ async function activateWithReservedComposition(
  * a reserved childId as UNSUPPORTED_CAPABILITY and has no local Agent to carry
  * a parked composition. The persona is inlined into `prompt` by the caller.
  *
- * `model` is an optional per-dispatch model family for the built-in agy member.
- * It rides as an extra spec field (not `agentOptions`, which this provider does
- * not advertise) and the host manager forwards it verbatim to `provider.start`.
+ * `model` and `fields` are optional per-dispatch ACP settings. They ride as
+ * extra spec fields (not `agentOptions`, which this provider does not advertise)
+ * and the host manager forwards them verbatim to `provider.start`.
  */
 export async function activateExternal(
   ctx: Context,
@@ -631,10 +841,17 @@ export async function activateExternal(
   delivery: 'parent' | 'caller',
   parent: Agent,
   model?: string,
+  fields: ExternalActivationFields = {},
 ): Promise<SubagentActivation> {
   assertTopLevelCaller({ agent: parent })
-  const spec: SubagentActivationSpec & { model?: string } = { provider, label, prompt, parent, signal, delivery }
+  const spec: SubagentActivationSpec & ExternalActivationFields & { model?: string } = {
+    provider, label, prompt, parent, signal, delivery,
+  }
   if (model !== undefined && model !== '') spec.model = model
+  if (fields.thinking !== undefined && fields.thinking !== '') spec.thinking = fields.thinking
+  if (fields.background !== undefined) spec.background = fields.background
+  if (fields.agyTimeoutMs !== undefined) spec.agyTimeoutMs = fields.agyTimeoutMs
+  if (fields.agyBackgroundTimeoutMs !== undefined) spec.agyBackgroundTimeoutMs = fields.agyBackgroundTimeoutMs
   return await ctx.subagents.startActivation(spec)
 }
 
@@ -681,12 +898,18 @@ export function runAgentTool(ctx: Context, cfg: RunAgentConfig) {
   // A stopped agy run is a user decision, not a transient failure: suppress the
   // model's tendency to re-dispatch on its own after a cancellation settlement.
   const agyNote = agyMember === undefined ? '' :
-    `\nExternal member "${agyMember.name}" (${agyMember.displayName}) runs over ACP as a one-shot foreground worker: ` +
-    `no background/follow-up/resume, self-contained prompt required. Dispatch agy tasks ONE AT A TIME — ` +
-    `this tool is concurrency-safe, but agy runs are capped (see agyMaxConcurrent); a second parallel call ` +
-    `over the cap fails immediately with ACP_BUSY.` +
+    `\nExternal member "${agyMember.name}" (${agyMember.displayName}) runs over ACP with a self-contained prompt. ` +
+    `It defaults to background dispatch (agyBackground): after the handshake the call returns a subagent id, ` +
+    `and the host delivers the result back to this conversation as a settlement notice. Pass background=false ` +
+    `to wait for the result instead. External tasks cannot be followed up with ${cfg.askToolName ?? 'ask_agent'} ` +
+    `or send_message; other faces can only wait for settlement or timeout.` +
+    `\nDispatch agy tasks ONE AT A TIME — this tool is concurrency-safe, but agy runs are capped (see ` +
+    `agyMaxConcurrent); a second parallel call over the cap fails immediately with ACP_BUSY. While the main ` +
+    `agent is working in a directory, do not dispatch agy to modify that same directory.` +
     `\nPass agyModel to pick a model family for this one call (a valid ACP model family such as ` +
-    `"claude-sonnet-5-5"); it overrides the agyModel config key and is refused for any other agent.` +
+    `"claude-sonnet-5-5"); it overrides the agyModel config key and is refused for any other agent. ` +
+    `Pass agyThinking (low, medium, high, or xhigh) to select a thinking tier for this call; omission uses ` +
+    `the agyThinking config value when set, otherwise agy's default. It is also refused for any other agent.` +
     `\nA cancelled agy run is NOT a transient error: if the user pressed stop, or the result says the run ` +
     `was cancelled/aborted (ACP_ABORTED / "subagent run was cancelled") — do NOT retry the same task on ` +
     `your own. Report the cancellation and wait for the user's instruction; re-dispatch only if the user ` +
@@ -697,9 +920,11 @@ export function runAgentTool(ctx: Context, cfg: RunAgentConfig) {
     `subagent with its own system prompt and returns its result. ` +
     `Pass the exact agent name and a self-contained prompt (the subagent does ` +
     `not see this conversation, so include everything it needs). ` +
+    `Per-agent inline settings can affect the model, thinking level, dispatch mode, ` +
+    `resume behavior, and round cap; explicit per-call arguments still take precedence. ` +
     `If a previous run of the same agent in this conversation was interrupted ` +
-    `(error, cancellation, crash, or token limit), the call automatically resumes ` +
-    `it from its saved partial work instead of restarting; on a resume the prompt is ` +
+    `(error, cancellation, crash, or token limit), the call resumes it from its saved ` +
+    `partial work when the effective resume setting allows; on a resume the prompt is ` +
     `only shown to the subagent as the reworded request (the original task is already ` +
     `in its context). Pass fresh=true to force a clean restart, or resume=true to ` +
     `require a resume.\n` +
@@ -711,7 +936,7 @@ export function runAgentTool(ctx: Context, cfg: RunAgentConfig) {
     `it always opens the agent's new conversation.${agyNote}\n` +
     `Available agents:\n${rosterText}`
 
-  return defineTool({
+  const tool = defineTool({
     name: cfg.toolName,
     description,
     parameters: {
@@ -737,12 +962,18 @@ export function runAgentTool(ctx: Context, cfg: RunAgentConfig) {
       background: {
         type: 'boolean',
         description:
-          'Start the agent as a durable background conversation and return its subagent id immediately instead of waiting for the result. Follow up with ask_agent or send_message. Defaults to the agent file\'s background frontmatter, else false. Mutually exclusive with resume.',
+          'Start the agent as a durable background conversation and return its subagent id immediately instead of waiting for the result. Follow up with ask_agent or send_message. Ordinary custom agents default to their background frontmatter, else false; the built-in agy member defaults to the opposite, agyBackground (true by default). Per-agent inline settings may select this mode when the argument is omitted. Mutually exclusive with resume.',
       },
       agyModel: {
         type: 'string',
         description:
           'Optional model family for the built-in agy member only, e.g. "claude-sonnet-5-5" (no thinking-tier suffix). Overrides the agyModel plugin config for this call; passing it for any other agent is an error.',
+      },
+      agyThinking: {
+        type: 'string',
+        enum: [...AGY_THINKING_OPTIONS],
+        description:
+          'Optional thinking tier for the built-in agy member only: low, medium, high, or xhigh. Omit to use the agyThinking config value when set, otherwise agy\'s default. Passing it for any other agent is an error.',
       },
     },
     output: {
@@ -777,12 +1008,37 @@ export function runAgentTool(ctx: Context, cfg: RunAgentConfig) {
       // Built-in external agy has NO agent file: route BEFORE loadAgent so a
       // valid dispatch never collapses into `unknown agent "agy"`. A user-owned
       // agy.md shadows this branch and follows the ordinary in-process path.
-      const routableAgy = builtinAgyIgnoringToggle(dir, agyRoutingOf(cfg))
+      const liveAgyRouting = agyRoutingOf(cfg)
+      const routableAgy = builtinAgyIgnoringToggle(dir, liveAgyRouting)
       const isBuiltinAgy = routableAgy !== undefined && args.agent === BUILTIN_AGY_ID
+      // Execute-time live-value recheck (index.ts syncAgyProvider hides the
+      // roster first): `agyEnabled` is read live through the routing above, so
+      // a call that raced a hot disable lands here with the built-in member
+      // undefined — refuse it with the disabled-agent copy instead of letting
+      // loadAgent report `unknown agent "agy"` (oldfox P0-3). A user-owned
+      // agy.md still falls through to the ordinary file path below.
+      if (!isBuiltinAgy && args.agent === BUILTIN_AGY_ID && liveAgyRouting.enabled !== true
+        && !existsSync(join(dir, 'agy.md'))) {
+        throw new Error(
+          `agent "${args.agent}" is disabled by the agyEnabled plugin config ` +
+          `— enable it via the /registry-config command, the web "Subagents" page's agy row, ` +
+          `or the host settings page`,
+        )
+      }
       const perCallModel = typeof args.agyModel === 'string' && args.agyModel !== '' ? args.agyModel : undefined
       if (perCallModel !== undefined && !isBuiltinAgy) {
         throw new Error('agyModel only applies to the built-in agy member')
       }
+      // Validate in the execution layer too: direct callers and older hosts may
+      // bypass the advertised JSON-schema enum.
+      const hasPerCallThinking = args.agyThinking !== undefined
+      if (hasPerCallThinking && isInvalidAgyThinking(args.agyThinking)) {
+        throw new Error(AGY_THINKING_INVALID_MESSAGE)
+      }
+      if (hasPerCallThinking && !isBuiltinAgy) {
+        throw new Error(AGY_THINKING_NOT_AGY_MESSAGE)
+      }
+      const perCallThinking = hasPerCallThinking ? args.agyThinking as string : undefined
       if (isBuiltinAgy) {
         if (isAgentDisabled(args.agent, cfg.disabledAgents)) {
           throw new Error(
@@ -791,11 +1047,16 @@ export function runAgentTool(ctx: Context, cfg: RunAgentConfig) {
             `or remove it from the disabledAgents list in the plugin entry config`,
           )
         }
-        // Foreground one-shot only: no background/resume/fresh. Pre-release
-        // failure → full ACP_* text via assert.rejects-friendly Error.
-        if (args.background === true || args.resume === true || args.fresh === true) {
+        // External tasks are one-shot: only resume/fresh are rejected. Background
+        // is the default and returns after the host has completed the handshake.
+        if (args.resume === true || args.fresh === true) {
           throw new Error(acpErrorText(classifyAcpError({ code: ACP_CODES.FOREGROUND_ONLY }, 'process')))
         }
+        const wantsBackground = args.background !== undefined
+          ? args.background === true
+          : asVolatileRef(cfg.agyBackground).get() ?? true
+        const configuredThinking = asVolatileRef(cfg.agyThinking).get()
+        const thinking = perCallThinking ?? (configuredThinking === '' ? undefined : configuredThinking)
         // persona inline: the external provider has no local Agent to carry a
         // parked composition, so the brief rides the user prompt verbatim.
         const promptText = `${routableAgy.body}\n\n---\n\n${args.prompt}`
@@ -805,15 +1066,38 @@ export function runAgentTool(ctx: Context, cfg: RunAgentConfig) {
             ctx, 'registry-acp', routableAgy.displayName,
             [{ type: 'text', text: promptText }], exec.signal, 'parent', parent,
             perCallModel ?? cfg.agyModel,
+            {
+              thinking,
+              background: wantsBackground,
+              agyTimeoutMs: asVolatileRef(cfg.agyTimeoutMs).get(),
+              agyBackgroundTimeoutMs: asVolatileRef(cfg.agyBackgroundTimeoutMs).get(),
+            },
           )
         } catch (error) {
           // A pre-publication provider failure carries its own code/copy.
           if (error instanceof AcpError) throw new Error(acpErrorText(error), { cause: error })
           throw error
         }
-        // Reuse the existing foreground settle: it waits for dispose() before
-        // throwing, consumes the child diagnostic and returns child output
-        // verbatim (including the provider's source header).
+        if (wantsBackground) {
+          const subagentId = String(activation.childId)
+          return {
+            kind: 'agent-start' as const,
+            subagentId,
+            label: routableAgy.displayName,
+            output: [{
+              type: 'text',
+              text:
+                `Started external task "${routableAgy.displayName}" (subagent id ${subagentId}) after the ACP handshake. ` +
+                `It is running in the background, so continue your own work. Do not follow up: ` +
+                `${cfg.askToolName ?? 'ask_agent'} and send_message do not apply to external tasks. ` +
+                `The host will deliver a settlement notice with the result back to this conversation; ` +
+                `other faces can only wait for settlement or timeout. While the main agent is working in a ` +
+                `directory, do not dispatch agy to modify that same directory.`,
+            }] as unknown as JsonValue[],
+          }
+        }
+        // Foreground mode reuses the existing settle path: wait for dispose(),
+        // consume any child diagnostic and return output verbatim.
         return {
           kind: 'agent-result' as const,
           output: (await settleForegroundRun(ctx, activation, args.agent, exec.signal)) as unknown as JsonValue[],
@@ -835,15 +1119,26 @@ export function runAgentTool(ctx: Context, cfg: RunAgentConfig) {
           `or remove it from the disabledAgents list in the plugin entry config`,
         )
       }
-      // Synthesize the effective model/thinking for this dispatch: the file
-      // frontmatter is the BASELINE and a workspace profile pin
-      // (`.dsh-profile` → `$DSH_HOME/model-profiles.json` per-agent override)
-      // may replace it. Both branches below — resume and fresh — consume the
-      // composed values, so a profile switch applies to continuations too.
-      const runtime = composeAgentRuntime(args.agent, {
+      // Compose the model profile first, then apply the live inline switches.
+      // Efforts are resolved from the effective route (not the pre-switch route)
+      // so an unsupported selected level is dropped before any dispatch branch.
+      const composedRuntime = composeAgentRuntime(args.agent, {
         model: agent.meta.model,
         thinking: agent.meta.thinking,
       })
+      const switchInput = {
+        switches: currentAgentSwitches(cfg.agentSwitches),
+        modelProfile: composedRuntime,
+        frontmatter: agent.meta,
+        defaults: { resume: cfg.resume },
+      }
+      const preliminarySwitches = resolveAgentSwitches(args.agent, switchInput)
+      const efforts = preliminarySwitches.thinking === undefined
+        ? undefined
+        : await supportedModelEfforts(ctx, preliminarySwitches.model, exec.signal)
+      const switches = resolveAgentSwitches(args.agent, { ...switchInput, efforts })
+      const runtime = { model: switches.model, thinking: switches.thinking }
+      const roundCap = Object.freeze(roundCapSettingsForAgent(args.agent, agent.meta, cfg))
       const label = agent.meta.displayName ?? args.agent
 
       // Background dispatch: a durable continuable conversation on the same
@@ -854,10 +1149,16 @@ export function runAgentTool(ctx: Context, cfg: RunAgentConfig) {
       // foreground-only: a background dispatch always opens the agent's NEW
       // conversation (foreground calls keep resuming interrupted one-shot
       // runs of the same agent).
-      const wantsBackground = decideBackgroundMode(args.background, agent.meta.background)
+      const dispatchDefault = switches.dispatchSource === 'default'
+        ? undefined
+        : switches.dispatch === 'background'
+      const wantsBackground = decideBackgroundMode(args.background, dispatchDefault)
       if (wantsBackground && args.resume === true) {
+        const switchSource = args.background === undefined && switches.dispatchSource === 'switch'
+          ? ' Background mode came from this agent\'s inline switch settings.'
+          : ''
         throw new Error(
-          `${cfg.toolName}: "background" and "resume" are mutually exclusive — a background dispatch always starts the agent's new conversation`,
+          `${cfg.toolName}: "background" and "resume" are mutually exclusive — a background dispatch always starts the agent's new conversation.${switchSource}`,
         )
       }
       if (wantsBackground) {
@@ -875,7 +1176,10 @@ export function runAgentTool(ctx: Context, cfg: RunAgentConfig) {
           thinking: runtime.thinking as ThinkingLevel | undefined,
         })
         const { childId } = typeof ctx.subagents.startActivation === 'function'
-          ? await activateWithReservedComposition(ctx, cfg.provider, label, request, exec.signal, 'parent', parent)
+          ? await activateWithReservedComposition(
+              ctx, cfg.provider, label, request, exec.signal, 'parent', parent, roundCap,
+              cfg.roundCapController, cfg.isWebMounted,
+            )
           : await legacySubagents(ctx).startContinuable({
               provider: cfg.provider,
               label,
@@ -892,6 +1196,7 @@ export function runAgentTool(ctx: Context, cfg: RunAgentConfig) {
           subagentId: String(childId),
           label,
           output: [
+            ...switchNoticeBlocks(switches),
             {
               type: 'text',
               text:
@@ -906,17 +1211,21 @@ export function runAgentTool(ctx: Context, cfg: RunAgentConfig) {
       }
 
       // Resume decision: continue the parent's latest interrupted run of this
-      // agent from its persisted partial log (see ./resume.ts). An explicit
-      // resume=true overrides a deployment-level 'off'; everything else
-      // follows the configured mode. Lookup is skipped entirely when it
-      // cannot change the outcome.
-      const configuredMode: ResumeMode = cfg.resume ?? 'auto'
+      // agent from its persisted partial log (see ./resume.ts). The resolved
+      // inline switch replaces the deployment default; explicit resume=true
+      // still overrides 'off', and fresh=true still skips lookup entirely.
+      const configuredMode: ResumeMode = switches.resume
       const effectiveMode: ResumeMode =
         configuredMode === 'off' && args.resume === true ? 'opt-in' : configuredMode
       const candidate =
         effectiveMode === 'off' || args.fresh === true
           ? undefined
-          : await findResumableRun(ctx, parent, label, exec.signal)
+          : await findResumableRun(ctx, parent, label, exec.signal, {
+            // Explicit resume must also continue a run the round-cap policy
+            // hard-stopped; the options seam is what keeps that candidate.
+            includeCapped: args.resume === true,
+            roundCapController: cfg.roundCapController,
+          })
       const decision = decideResume(effectiveMode, {
         explicitResume: args.resume === true,
         explicitFresh: args.fresh === true,
@@ -937,7 +1246,16 @@ export function runAgentTool(ctx: Context, cfg: RunAgentConfig) {
             ? { reasoningEffort: runtime.thinking as ReasoningEffortId }
             : {}),
         }
-        const resumed = await driveResumedRun({
+        const armResume = cfg.roundCapController !== undefined
+          && roundCap.cap !== null
+          && shouldArm({
+            registryDispatched: true,
+            webMounted: cfg.isWebMounted?.() === true,
+            callerIsTui: isTuiSurfaceAgent(parent),
+          })
+        if (armResume) holdForegroundRoundCap(candidate.childId)
+        try {
+          const resumed = await driveResumedRun({
             ctx,
             parent,
             childId: candidate.childId,
@@ -948,22 +1266,43 @@ export function runAgentTool(ctx: Context, cfg: RunAgentConfig) {
             continuationPrompt: buildContinuationPrompt(candidate.classification.endedAs, args.prompt),
             noticeSummary: `resume interrupted "${args.agent}" subagent run`,
             signal: exec.signal,
-        })
-        if (resumed.stopReason !== 'completed') {
-          const text = textOf(resumed.output as unknown as readonly unknown[])
-          const headline =
-            `${stopReasonError(String(resumed.stopReason))} (agent "${args.agent}", resumed from interrupted run)`
-          throw new Error(
-            text.length === 0 ? headline : `${headline}\nPartial output before the run ended:\n${text}`,
-          )
-        }
-        const provenance =
-          `Resumed from the interrupted prior run of agent "${args.agent}" ` +
-          `(session ${String(candidate.childId)}; ${candidate.classification.endedAs}); ` +
-          `the subagent kept its earlier partial work and continued from there.`
-        return {
-          kind: 'agent-result' as const,
-          output: [{ type: 'text', text: provenance }, ...resumed.output] as unknown as JsonValue[],
+            onResumed: (child, boundarySeq) => {
+              if (!armResume || cfg.roundCapController === undefined || roundCap.cap === null) return
+              cfg.roundCapController.register({
+                childId: candidate.childId,
+                parentId: parent.id,
+                agent: child,
+                cap: roundCap.cap,
+                grace: roundCap.grace,
+                boundarySeq,
+              })
+            },
+          })
+          const entry = cfg.roundCapController?.ledger.get(candidate.childId)
+          const capped = buildCappedOutput(entry, resumed.output)
+          if (resumed.stopReason !== 'completed' && capped === undefined) {
+            const text = textOf(resumed.output as unknown as readonly unknown[])
+            const headline =
+              `${stopReasonError(String(resumed.stopReason))} (agent "${args.agent}", resumed from interrupted run)`
+            throw new Error(
+              text.length === 0 ? headline : `${headline}\nPartial output before the run ended:\n${text}`,
+            )
+          }
+          const provenance =
+            `Resumed from the interrupted prior run of agent "${args.agent}" ` +
+            `(session ${String(candidate.childId)}; ${candidate.classification.endedAs}); ` +
+            `the subagent kept its earlier partial work and continued from there.`
+          return {
+            kind: 'agent-result' as const,
+            output: [
+              ...switchNoticeBlocks(switches),
+              { type: 'text', text: provenance },
+              ...(capped ?? resumed.output),
+            ] as unknown as JsonValue[],
+          }
+        } finally {
+          releaseForegroundRoundCap(candidate.childId)
+          if (armResume) cfg.roundCapController?.remove(candidate.childId)
         }
       }
 
@@ -987,15 +1326,53 @@ export function runAgentTool(ctx: Context, cfg: RunAgentConfig) {
       const signal = exec.signal
 
       const run = typeof ctx.subagents.startActivation === 'function'
-        ? await activateWithReservedComposition(ctx, cfg.provider, foregroundLabel(label), request, signal, 'caller', parent)
+        ? await activateWithReservedComposition(
+            ctx, cfg.provider, foregroundLabel(label), request, signal, 'caller', parent, roundCap,
+            cfg.roundCapController, cfg.isWebMounted,
+          )
         : await startLegacyForeground(ctx, cfg.provider, { ...request, label, signal }, parent)
-      return {
-        kind: 'agent-result' as const,
-        // settleForegroundRun always disposes the run, even when result
-        // rejects; a non-`completed` stop reason is surfaced as the error.
-        // ContentBlock[] → the tool contract's JsonValue[] (structural cast).
-        output: (await settleForegroundRun(ctx, run, args.agent, signal)) as unknown as JsonValue[],
+      const entry = cfg.roundCapController?.ledger.get(run.childId)
+      const foregroundRun = run as ForegroundRun
+      // Keep settleForegroundRun's existing cancellation/disposal contract. The
+      // call-site adapter presents a policy hard stop as a successful delivery
+      // before settle inspects stopReason, so its legacy error path is bypassed.
+      const routedRun: ForegroundRun = entry === undefined ? run : {
+        childId: run.childId,
+        result: run.result.then(result => entry.hardStopped
+          ? { ...result, stopReason: 'completed' as const }
+          : result),
+        ...(foregroundRun.cancel === undefined ? {} : { cancel: () => foregroundRun.cancel?.() }),
+        dispose: () => run.dispose(),
+      }
+      try {
+        const output = await settleForegroundRun(ctx, routedRun, args.agent, signal)
+        return {
+          kind: 'agent-result' as const,
+          // A downgrade notice intentionally precedes the otherwise-verbatim
+          // output; a capped marker immediately precedes the partial output.
+          output: [
+            ...switchNoticeBlocks(switches),
+            ...(buildCappedOutput(entry, output) ?? output),
+          ] as unknown as JsonValue[],
+        }
+      } finally {
+        releaseForegroundRoundCap(run.childId)
+        if (entry !== undefined) cfg.roundCapController?.remove(run.childId)
       }
     },
   })
+  const validatedExecute = tool.execute
+  tool.execute = async (args, exec) => {
+    // `defineTool` validates the advertised enum before invoking execute. Keep
+    // the stable execution-layer copy for malformed direct calls too, while the
+    // body above repeats the check for callers that bypass this wrapper.
+    if (typeof args === 'object' && args !== null) {
+      const thinking = Reflect.get(args, 'agyThinking')
+      if (thinking !== undefined && isInvalidAgyThinking(thinking)) {
+        throw new Error(AGY_THINKING_INVALID_MESSAGE)
+      }
+    }
+    return validatedExecute(args, exec)
+  }
+  return tool
 }
