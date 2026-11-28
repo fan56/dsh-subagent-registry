@@ -1220,7 +1220,12 @@ export function runAgentTool(ctx: Context, cfg: RunAgentConfig) {
       const candidate =
         effectiveMode === 'off' || args.fresh === true
           ? undefined
-          : await findResumableRun(ctx, parent, label, exec.signal)
+          : await findResumableRun(ctx, parent, label, exec.signal, {
+            // Explicit resume must also continue a run the round-cap policy
+            // hard-stopped; the options seam is what keeps that candidate.
+            includeCapped: args.resume === true,
+            roundCapController: cfg.roundCapController,
+          })
       const decision = decideResume(effectiveMode, {
         explicitResume: args.resume === true,
         explicitFresh: args.fresh === true,

@@ -948,6 +948,32 @@ try {
     console.log('PASS tool glue: auto excludes round-capped runs but keeps ordinary aborts')
   }
 
+  // Explicit resume:true must continue a round-capped run. The tool glue has
+  // to forward includeCapped to findResumableRun, otherwise the persisted cap
+  // evidence filters the candidate and the call fails as "unavailable" (P0-6).
+  {
+    const children = [{ id: 'child-explicit-capped-tool', createdAt: 1, mode: 'one-shot', label: 'workhorse' }]
+    const backend = fakeResumeBackend(CAPPED_LOG, (events) => {
+      events.push(ev('turn/start', { turn: 2 }), ev('step/start', { turn: 2, step: 0 }))
+      events.push({ type: 'assistant/message', data: { message: { role: 'assistant', content: [{ type: 'text', text: 'capped continued' }] }, stream: [] } })
+      events.push(ev('turn/end', { turn: 2, reason: { kind: 'completed' } }))
+    })
+    const ctx = toolCtx({
+      children,
+      events: { 'child-explicit-capped-tool': CAPPED_LOG },
+      resume: backend.ctx.agents.resume,
+    })
+    const tool = runAgentTool(ctx, {
+      agentsDir: AGENTS_DIR, provider: 'spawn', toolName: 'use_agent', resume: 'off',
+      roundCapController: { ledger: { get: () => undefined } },
+    })
+    const result = await tool.execute({ agent: 'workhorse', prompt: 'continue', resume: true }, EXEC)
+    assert.ok(backend.captured.followup, 'explicit resume reaches the round-capped candidate')
+    assert.equal(ctx.started.length, 0, 'no fresh dispatch')
+    assert.ok(result.output.map((block) => block.text ?? '').join('').includes('capped continued'))
+    console.log('PASS tool glue: explicit resume continues a round-capped run')
+  }
+
   // Inline resume on/off sits between explicit arguments and the deployment default.
   {
     const cases = [
