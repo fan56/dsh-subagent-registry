@@ -1,4 +1,8 @@
 import assert from 'node:assert/strict'
+import { build } from 'esbuild'
+import { runInNewContext } from 'node:vm'
+import { fileURLToPath } from 'node:url'
+import { resolve } from 'node:path'
 import {
   PresetsController, CLIENT_SWITCH_KEYS, switchDisableRules, isSwitchDisabled, switchUpdatedElsewhere,
 } from '../src/client/presets-state.ts'
@@ -190,8 +194,172 @@ assert.equal(isSwitchDisabled('model', { brokenFile: true }), true)
 // Repeated calls with the same input are independent: no hidden mutable state.
 assert.deepEqual(switchDisableRules({ saving: true }).disabled, switchDisableRules({ saving: true }).disabled)
 
+// --- UI: AgentSwitchStrip wiring (V16) -------------------------------------
+const uiEntries = [
+  {
+    id: 'engineer', version: 'v1', fields: { display_name: 'Engineer' }, body: '', source: '', structured: true,
+    switches: { model: 'p/chosen', thinking: 'high' },
+    effective: effective({ model: 'p/eff', thinking: 'medium' }),
+  },
+  {
+    id: 'broken', version: 'v1', fields: {}, body: '', source: '', structured: false, error: 'parse fail',
+    switches: {}, effective: effective(),
+  },
+]
+const uiList = {
+  directory: 'isolated/agents',
+  entries: uiEntries,
+  builtinMembers: [{
+    id: 'agy', displayName: 'External', switches: { enable: true }, effective: effective(),
+    fixed: { dispatch: true, maxRounds: true },
+    modelOptions: ['openai/gpt'], thinkingOptions: ['low', 'high'], availability: { ok: true },
+  }],
+}
+const uiCalls = []
+let uiSwitchHandler = async payload => okReply(payload.agent, payload.patch)
+const uiController = new PresetsController({
+  async call(endpoint, payload) {
+    uiCalls.push({ endpoint, payload })
+    if (endpoint === 'list') return { ok: true, value: uiList }
+    if (endpoint === 'switch-set') return uiSwitchHandler(payload)
+    throw new Error(`unexpected endpoint ${endpoint}`)
+  },
+  async models() {
+    return {
+      default: { provider: 'p', model: 'm' },
+      groups: [{ id: 'p', name: 'P', models: [
+        { id: 'm', name: 'M' },
+        { id: 'eff', name: 'Eff', reasoning: { efforts: [{ id: 'low' }, { id: 'high' }] } },
+      ] }],
+      failures: [], routableProviders: [],
+    }
+  },
+})
+await uiController.load()
+await uiController.loadModels()
+
+// Compile the real PresetsPage and mount it with a tiny host face, like client-presets.test.mjs.
+const root = fileURLToPath(new URL('../', import.meta.url))
+const bundled = await build({
+  absWorkingDir: root, entryPoints: ['src/client/PresetsPage.tsx'],
+  outfile: resolve(root, 'client-switches-ui-test.js'), bundle: true, write: false,
+  format: 'cjs', platform: 'browser', packages: 'external', jsx: 'automatic',
+  loader: { '.module.css': 'local-css' },
+})
+const uiJs = bundled.outputFiles.find(file => file.path.endsWith('.js')).text
+const element = (type, props) => ({ type, props })
+const react = {
+  createElement: element,
+  useEffect() {},
+  useSyncExternalStore: (_subscribe, snapshot) => snapshot(),
+  useId: () => 'test-field',
+  useRef: () => ({ current: null }),
+  useState: initial => [typeof initial === 'function' ? initial() : initial, () => {}],
+}
+const uiModule = { exports: {} }
+runInNewContext(uiJs, {
+  module: uiModule, exports: uiModule.exports,
+  require(id) {
+    if (id === 'react') return react
+    if (id === 'react/jsx-runtime') return { jsx: element, jsxs: element, Fragment: 'Fragment' }
+    if (id === '@deepseek-ai/dsh-client-ui-primitives') return { Button: 'HostButton', Input: 'HostInput', Modal: 'HostModal' }
+    throw new Error(`Unexpected bundled dependency ${id}`)
+  },
+})
+const { PresetsPage } = uiModule.exports
+const descendants = node => {
+  const out = []
+  const walk = current => {
+    if (!current || typeof current !== 'object') return
+    if (Array.isArray(current)) { current.forEach(walk); return }
+    out.push(current)
+    // The tiny host face does not render function components for us.
+    if (typeof current.type === 'function') walk(current.type(current.props ?? {}))
+    walk(current.props?.children)
+  }
+  walk(node)
+  return out
+}
+const renderUi = () => descendants(PresetsPage({ controller: uiController }))
+const stripFor = (nodes, id) => nodes.find(node => node.props?.['data-switch-row'] === id)
+const stripNodes = (nodes, id) => descendants(stripFor(nodes, id))
+const controlFor = (nodes, id, key) => stripNodes(nodes, id).find(node => node.props?.['data-switch-key'] === key)
+const fieldFor = (nodes, id, key) => stripNodes(nodes, id).find(node => node.props?.['data-switch-field'] === key)
+const textOf = nodes => nodes.filter(node => typeof node.props?.children === 'string').map(node => node.props.children)
+
+let uiNodes = renderUi()
+assert.ok(stripFor(uiNodes, 'engineer'), 'every list card renders a switch strip')
+assert.deepEqual(
+  stripNodes(uiNodes, 'engineer').filter(node => node.props?.['data-switch-key']).map(node => node.props['data-switch-key']),
+  CLIENT_SWITCH_KEYS,
+  'strip renders enable, model, thinking, dispatch, resume and maxRounds in order',
+)
+// "跟随" shows the server-computed effective value; an explicit value shows "已指定".
+const engineerTexts = textOf(stripNodes(uiNodes, 'engineer'))
+for (const label of ['跟随 · 前台', '跟随 · 关', '跟随 · 不限']) assert.ok(engineerTexts.includes(label), `missing effective label ${label}`)
+assert.equal(fieldFor(uiNodes, 'engineer', 'model').props['data-overridden'], 'true')
+assert.equal(fieldFor(uiNodes, 'engineer', 'dispatch').props['data-overridden'], undefined)
+assert.ok(engineerTexts.includes('已指定'))
+for (const key of CLIENT_SWITCH_KEYS) assert.ok(controlFor(uiNodes, 'engineer', key).props['aria-label'], `${key} needs an aria-label`)
+
+// Broken file: only the enable switch stays live, and the inline reason is shown.
+assert.ok(stripFor(uiNodes, 'broken'), 'broken cards still render a strip (A7)')
+assert.equal(controlFor(uiNodes, 'broken', 'enable').props.disabled, false)
+for (const key of CLIENT_SWITCH_KEYS.slice(1)) assert.equal(controlFor(uiNodes, 'broken', key).props.disabled, true, `${key} must be disabled on a broken file`)
+assert.ok(textOf(stripNodes(uiNodes, 'broken')).includes('文件解析失败，只能切换启用'))
+
+// Built-in row slot: fixed switches are greyed; absent builtinMembers renders no agy strip.
+assert.ok(stripFor(uiNodes, 'agy'), 'builtinMembers renders a trailing built-in strip')
+assert.equal(controlFor(uiNodes, 'agy', 'dispatch').props.disabled, true)
+assert.equal(controlFor(uiNodes, 'agy', 'maxRounds').props.disabled, true)
+assert.equal(controlFor(uiNodes, 'agy', 'model').props.disabled, false)
+assert.ok(stripNodes(uiNodes, 'agy').some(node => node.props?.value === 'openai/gpt'))
+
+// onChange emits a patch with null meaning "back to follow".
+const callsBeforeChange = uiCalls.length
+controlFor(uiNodes, 'engineer', 'model').props.onChange({ target: { value: '' } })
+await flush()
+assert.deepEqual(uiCalls.at(-1), { endpoint: 'switch-set', payload: { agent: 'engineer', patch: { model: null } } })
+assert.equal(uiCalls.length, callsBeforeChange + 1)
+
+// Saving greys the whole row and marks it busy until the write settles.
+const uiGate = deferred()
+uiSwitchHandler = () => uiGate.promise
+void uiController.switchSet('engineer', { model: 'p/queued' })
+uiNodes = renderUi()
+assert.equal(stripFor(uiNodes, 'engineer').props['aria-busy'], true)
+assert.equal(stripFor(uiNodes, 'engineer').props['data-saving'], 'true')
+for (const key of CLIENT_SWITCH_KEYS) assert.equal(controlFor(uiNodes, 'engineer', key).props.disabled, true, `${key} must be disabled while saving`)
+uiGate.resolve(okReply('engineer', { model: 'p/queued' }))
+await flush()
+
+// Failed write rolls back and reports an inline role=alert; resumed controls are live again.
+uiSwitchHandler = async () => ({ ok: false, error: 'outside whitelist', code: 'invalid_field', field: 'thinking' })
+await uiController.switchSet('engineer', { thinking: 'max' })
+uiNodes = renderUi()
+assert.equal(controlFor(uiNodes, 'engineer', 'thinking').props.disabled, false, 'controls recover after a failed write')
+assert.equal(stripFor(uiNodes, 'engineer').props['aria-busy'], false)
+const alert = stripNodes(uiNodes, 'engineer').find(node => node.props?.role === 'alert')
+assert.ok(alert, 'a failed write shows an inline alert')
+assert.match(alert.props.children, /outside whitelist/)
+assert.match(alert.props.children, /Engineer/)
+
+// The server flag surfaces the "另一方已更新" hint.
+uiSwitchHandler = async payload => okReply(payload.agent, payload.patch, { updatedElsewhere: true })
+await uiController.switchSet('engineer', { dispatch: 'background' })
+uiNodes = renderUi()
+assert.ok(textOf(stripNodes(uiNodes, 'engineer')).includes('另一方已更新'))
+
+// Strips render only in list view, never in edit/raw mode.
+uiController.start('edit', uiEntries[0])
+uiNodes = renderUi()
+assert.equal(stripFor(uiNodes, 'engineer'), undefined, 'no switch strip inside the edit form')
+uiController.discard('list')
+if (uiController.getSnapshot().confirmation) await uiController.confirm()
+uiController.dispose()
+
 controller.dispose()
 const callsBeforeDispose = calls.length
 assert.equal(await controller.switchSet('engineer', { model: 'p/after-dispose' }), undefined)
 assert.equal(calls.length, callsBeforeDispose, 'disposed controller ignores the write without touching the client')
-console.log('Client switch controller checks passed (optimistic writes, rollback, serialization, authoritative snapshot, load merge, greying rules).')
+console.log('Client switch controller checks passed (optimistic writes, rollback, serialization, authoritative snapshot, load merge, greying rules, inline strip UI).')
