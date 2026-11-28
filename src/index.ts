@@ -33,7 +33,7 @@ import type { SubprocessHandle, SubprocessSpawnSpec } from '@deepseek-ai/dsh-sub
 import type { Language } from './preset-contract.ts'
 import { asVolatileRef, type VolatileRef } from './ptc/config.ts'
 import { ACP_CODES, classifyAcpError } from './acp/errors.ts'
-import { AgyAcpProvider } from './acp/provider.ts'
+import { AgyAcpProvider, abandonedAgyRunCount } from './acp/provider.ts'
 import { lastSeenModelOptions } from './acp/run.ts'
 import { createCodemodeTool, type CodemodeDeps } from './ptc/runner.ts'
 import { createUsageLog } from './ptc/usage.ts'
@@ -271,15 +271,15 @@ function warnAgy(ctx: Context, message: string): void {
 }
 
 /**
- * A plugin unload waits for in-flight agy activations before unregistering the
- * provider — the cap matches the child's worst-case exit grace (EOF 6s +
- * SIGTERM 3s). The probe is bounded so a wedged child can never hang unload.
+ * Whether a `loader/volatile-update` payload names the agyEnabled key. The
+ * loader dispatches the changed config paths; the shape has varied across
+ * host builds (flat dot-path strings, arrays of key segments), so match
+ * tolerantly: any string element or nested path segment naming the key.
  */
-async function waitForAgyIdle(provider: { active: number }, capMs = 9000): Promise<void> {
-  const deadline = Date.now() + capMs
-  while (provider.active > 0 && Date.now() < deadline) {
-    await new Promise((resolve) => setTimeout(resolve, 25))
-  }
+function volatilePayloadTouchesAgyEnabled(payload: unknown): boolean {
+  if (typeof payload === 'string') return payload === 'agyEnabled' || payload.includes('agyEnabled')
+  if (Array.isArray(payload)) return payload.some((item) => volatilePayloadTouchesAgyEnabled(item))
+  return false
 }
 
 export function apply(ctx: Context, config: RunAgentConfig): void {
@@ -309,10 +309,11 @@ export function apply(ctx: Context, config: RunAgentConfig): void {
   // under one root. A configured custom path is taken verbatim (after `~`
   // expansion).
   const dir = config.agentsDir === '~/.dsh/agents' ? agentsDir() : expandHome(config.agentsDir)
-  // Experimental agy member: the switch is volatile. T3 only normalizes its
-  // live ref at apply time; event-driven provider synchronization belongs to
-  // T7b. The resolver seam is synchronous so the roster build stays
-  // synchronous; the async host lookup fills the cache at inject time.
+  // Experimental agy member: the switch is volatile. T3 normalizes the live
+  // ref at apply time; T7b drives provider registration/unregistration through
+  // syncAgyProvider below. The resolver seam is synchronous so the roster
+  // build stays synchronous; the async host lookup fills the cache at inject
+  // time.
   const agyEnabled = asVolatileRef(
     (config as { agyEnabled?: boolean | VolatileRef<boolean> }).agyEnabled,
   ).get() === true
@@ -320,10 +321,6 @@ export function apply(ctx: Context, config: RunAgentConfig): void {
   let subprocessService: AgySubprocessLike | undefined
   let agyExecutable: string | undefined
   let agyResolutionReason = 'command not resolved'
-  // T7b hot-sync will own provider registration through syncAgyProvider; until
-  // then this slot carries the one constructed provider so the RPC-side
-  // `agy_busy` check can read the in-flight count (0 when absent/disabled).
-  let agyProviderRef: { active: number } | undefined
   const agyResolver = (_name: string): string | undefined => agyExecutable
   const readSubprocess = (): AgySubprocessLike | undefined =>
     subprocessService ?? (ctx as unknown as { get?(name: string): unknown }).get?.('subprocess') as AgySubprocessLike | undefined
@@ -365,8 +362,146 @@ export function apply(ctx: Context, config: RunAgentConfig): void {
   const hasUserAgyFile = (): boolean => {
     try { return statSync(join(dir, 'agy.md')).isFile() } catch { return false }
   }
-  // Host seams for the agy data layer. `onSwitchWritten` stays an explicit
-  // no-op until T7b wires `syncAgyProvider` into it.
+  // --- Experimental agy: ONE provider instance, hot enable/disable (§3.4) -----
+  // The provider is constructed once at apply time; registration and
+  // unregistration are driven exclusively by syncAgyProvider(). The single
+  // event source is the loader's `loader/volatile-update` on THIS plugin's own
+  // apply ctx (T0a: entry.ts:191-194 dispatches to the owning fiber only — a
+  // listener on entry.ctx or the root scope never fires). The wizard, the
+  // subagents RPC and the host settings page all write `agyEnabled` as a
+  // volatile key, so all three write paths converge on one sync.
+  let agyDispose: (() => unknown) | undefined
+  let agyRegistered = false
+  let agyUnloadRequested = false
+  let agyPendingUnregister = false
+  let agySyncRunning = false
+  let agySyncRerun = false
+  let agySyncTail: Promise<void> = Promise.resolve()
+  // Generation token: bumped per executed pass. Concurrent sync calls coalesce
+  // into one rerun (agySyncRerun), and a delayed unregister is re-validated
+  // against the LIVE value when it resumes — never by comparing tokens — so
+  // the off→on→off sequence (agy review 9.2) ends unregistered while an
+  // off→on keeps the provider alive.
+  let agySyncGeneration = 0
+  const registerAgyProvider = (): void => {
+    if (agyRegistered || agyUnloadRequested) return
+    // Duplicate-name check (formerly index.ts:537-541), single-instance form:
+    // syncAgyProvider is the only registration path, so a provider already
+    // sitting under 'registry-acp' can only be a foreign twin. Warn and keep
+    // mounting; a self-collision is impossible with one instance.
+    const existing = ctx.subagents.getProvider?.('registry-acp')
+    if (existing !== undefined && existing !== provider) {
+      warnAgy(ctx,
+        '[dsh-subagent-registry] registry-acp provider name is already taken (agyEnabled stays on) — ' +
+        'not registering a second provider; check for a host or plugin provider using that name')
+      return
+    }
+    try {
+      agyDispose = ctx.subagents.registerProvider(provider) as (() => unknown) | undefined
+      agyRegistered = true
+    } catch (error) {
+      warnAgy(ctx,
+        `[dsh-subagent-registry] registry-acp provider registration failed: ` +
+        `${error instanceof Error ? error.message : String(error)} — the registry keeps mounting`)
+    }
+  }
+  const unregisterAgyProvider = async (): Promise<void> => {
+    if (!agyRegistered) return
+    agyRegistered = false
+    agyPendingUnregister = false
+    const dispose = agyDispose
+    agyDispose = undefined
+    if (typeof dispose === 'function') await dispose()
+  }
+  const applyAgySync = async (): Promise<void> => {
+    if (agyUnloadRequested) return
+    agySyncGeneration++
+    if (readAgyLive().enabled === true) {
+      // On: (re)arm registration and drop any armed delayed unregister — a
+      // re-enable while a run is in flight must keep the provider.
+      agyPendingUnregister = false
+      registerAgyProvider()
+      await refreshRoster()
+    } else {
+      // Off: hide the roster FIRST (the dispatch-time live-value recheck
+      // refuses any call that raced in), then unregister only when idle.
+      await refreshRoster()
+      if (agyRegistered) {
+        if (provider.active === 0) await unregisterAgyProvider()
+        else agyPendingUnregister = true // the provider's idle callback resumes the sync
+      }
+    }
+  }
+  // Mutex with coalescing (the serialization the design asks for): a call
+  // landing while a pass executes is merged into that pass's rerun, so N
+  // concurrent volatile-update events converge on the final live value
+  // instead of queueing N passes. Every caller's promise resolves only after
+  // its requested state change has been applied.
+  const syncAgyProvider = (): Promise<void> => {
+    if (agySyncRunning) {
+      agySyncRerun = true
+      return agySyncTail
+    }
+    agySyncRunning = true
+    agySyncTail = (async () => {
+      try {
+        do {
+          agySyncRerun = false
+          await applyAgySync()
+        } while (agySyncRerun)
+      } finally {
+        agySyncRunning = false
+      }
+    })()
+    return agySyncTail
+  }
+  const onAgyIdle = (): void => {
+    // Delayed-unregister consumption: the armed flag plus the LIVE value
+    // (re-read inside the sync) decide, so a lost or duplicated event can
+    // neither strand the provider registered nor unregister a re-enabled one.
+    if (agyPendingUnregister && !agyUnloadRequested) void syncAgyProvider()
+  }
+  const provider = new AgyAcpProvider({
+    command: 'agy',
+    args: ['acp'],
+    spawn: agySpawn,
+    get model() { return asVolatileRef(agyRaw.agyModel as string | undefined).get() },
+    get thinking() { return asVolatileRef(agyRaw.agyThinking as string | undefined).get() },
+    get permission() { return asVolatileRef(agyRaw.agyPermission as 'allow' | 'reject' | undefined).get() },
+    get handshakeTimeoutMs() { return asVolatileRef(agyRaw.agyHandshakeTimeoutMs as number | undefined).get() },
+    get agyTimeoutMs() { return asVolatileRef(agyRaw.agyTimeoutMs as number | undefined).get() },
+    get agyBackgroundTimeoutMs() { return asVolatileRef(agyRaw.agyBackgroundTimeoutMs as number | undefined).get() },
+    get maxConcurrent() { return asVolatileRef(agyRaw.agyMaxConcurrent as number | undefined).get() },
+    onIdle: () => onAgyIdle(),
+    log: {
+      log: (line) => {
+        const logger = (ctx as unknown as { logger?: { info?: (line: string) => void } }).logger
+        logger?.info?.(line)
+      },
+      warn: (line) => warnAgy(ctx, line),
+    },
+  })
+  // Plugin unload (design §3.4 unload semantics): cancel every in-flight run
+  // (each settles aborted with a result header), warn the counts, park the
+  // stragglers in the process-level abandoned counter, then unregister. The
+  // effect is unconditional — it is the unload duty of the single instance;
+  // its disposer is a no-op while the provider was never registered.
+  ctx.effect(() => async () => {
+    agyUnloadRequested = true
+    agyPendingUnregister = false
+    const { cancelled, abandoned } = await provider.cancelInFlight()
+    if (cancelled > 0) {
+      warnAgy(ctx, `[dsh-subagent-registry] unload cancelled ${cancelled} in-flight agy run(s); they settle as aborted with result headers`)
+    }
+    if (abandoned > 0) {
+      warnAgy(ctx, `[dsh-subagent-registry] unload: ${abandoned} agy run(s) did not settle within the 9s grace; counted as abandoned until their results settle`)
+    }
+    await unregisterAgyProvider()
+  }, 'dsh-subagent-registry:acp-provider')
+  // Host seams for the agy data layer. `onSwitchWritten` is the T7a hook now
+  // wired to the T7b hot sync: the RPC writer's own write syncs the provider
+  // (the writer refreshes the roster itself right after — one sync, one
+  // refresh; the volatile-update event that follows is idempotent).
   const agySwitchDeps: AgySwitchDeps = {
     language,
     readLive: readAgyLive,
@@ -375,10 +510,13 @@ export function apply(ctx: Context, config: RunAgentConfig): void {
     hasSubprocessService: () => readSubprocess() !== undefined,
     hasUserAgyFile,
     observedModelOptions: lastSeenModelOptions,
-    providerActive: () => agyProviderRef?.active ?? 0,
+    // In-flight agy runs (provider active count) plus the process-level
+    // abandoned counter (§3.4 mount reconciliation): the RPC-side `agy_busy`
+    // refusal must not miss a run that outlived a previous unload.
+    providerActive: () => provider.active + abandonedAgyRunCount(),
     persistOps: (ops: readonly RegistryConfigOp[]) => writeRegistryConfig(ctx, ops),
     refreshRoster: () => refreshRoster(),
-    onSwitchWritten: () => {},
+    onSwitchWritten: () => { void syncAgyProvider().catch(() => {}) },
   }
   // One-time seeding of the bundled default roster (workhorse / oldfox /
   // rubber-duck) into the configured agents dir: a fresh install starts
@@ -455,6 +593,10 @@ export function apply(ctx: Context, config: RunAgentConfig): void {
     disabledAgents: runConfig.disabledAgents,
     refreshRoster: () => refreshRoster(),
     isPtcEnabled: makePtcEnabledReader(ctx, (runConfig as { ptcEnabled?: boolean }).ptcEnabled === true),
+    // The wizard writes agyEnabled as a volatile key (settings.mutate); this
+    // hook is its belt-and-braces hot sync (design §3.4: the plugin's own
+    // write calls the sync directly, the loader event is idempotent).
+    onAgySwitchWritten: () => { void syncAgyProvider().catch(() => {}) },
     agy: () => {
       const routing = {
         enabled: runConfig.agy?.enabled === true,
@@ -575,55 +717,6 @@ export function apply(ctx: Context, config: RunAgentConfig): void {
   // `settings.update('subagent', …)` — see README. The per-agent `maxRounds`
   // frontmatter key stays: the official seam has no round budget.
   //
-  // Experimental agy: register the one-shot provider only when enabled. The
-  // disposer is owned by THIS plugin's effect (the subagent service puts its
-  // own disposer on its own fiber, so an unwrapped registration survives a
-  // registry remount and the next one throws DUPLICATE_PROVIDER). A name
-  // collision with a host/plugin twin degrades to a warning. On unload we wait
-  // (bounded) for in-flight agy runs before unregistering.
-  if (agyEnabled) {
-    const provider = new AgyAcpProvider({
-      command: 'agy',
-      args: ['acp'],
-      spawn: agySpawn,
-      get model() { return asVolatileRef(agyRaw.agyModel as string | undefined).get() },
-      get thinking() { return asVolatileRef(agyRaw.agyThinking as string | undefined).get() },
-      get permission() { return asVolatileRef(agyRaw.agyPermission as 'allow' | 'reject' | undefined).get() },
-      get handshakeTimeoutMs() { return asVolatileRef(agyRaw.agyHandshakeTimeoutMs as number | undefined).get() },
-      get agyTimeoutMs() { return asVolatileRef(agyRaw.agyTimeoutMs as number | undefined).get() },
-      get agyBackgroundTimeoutMs() { return asVolatileRef(agyRaw.agyBackgroundTimeoutMs as number | undefined).get() },
-      get maxConcurrent() { return asVolatileRef(agyRaw.agyMaxConcurrent as number | undefined).get() },
-      log: {
-        log: (line) => {
-          const logger = (ctx as unknown as { logger?: { info?: (line: string) => void } }).logger
-          logger?.info?.(line)
-        },
-        warn: (line) => warnAgy(ctx, line),
-      },
-    })
-    agyProviderRef = provider
-    ctx.effect(() => {
-      if (ctx.subagents.getProvider?.('registry-acp') !== undefined) {
-        warnAgy(ctx,
-          '[dsh-subagent-registry] registry-acp provider name is already taken (agyEnabled stays on) — ' +
-          'not registering a second provider; check for a host or plugin provider using that name')
-        return () => {}
-      }
-      let disposeProvider: unknown
-      try {
-        disposeProvider = ctx.subagents.registerProvider(provider)
-      } catch (error) {
-        warnAgy(ctx,
-          `[dsh-subagent-registry] registry-acp provider registration failed: ` +
-          `${error instanceof Error ? error.message : String(error)} — the registry keeps mounting`)
-        return () => {}
-      }
-      return async () => {
-        await waitForAgyIdle(provider)
-        if (typeof disposeProvider === 'function') (disposeProvider as () => unknown)()
-      }
-    }, 'dsh-subagent-registry:acp-provider')
-  }
   // The async executable lookup uses the SAME resolver the subprocess seam
   // spawns with. Until it settles the built-in member stays out of the roster;
   // a successful resolution triggers the existing refreshRoster swap.
@@ -642,6 +735,37 @@ export function apply(ctx: Context, config: RunAgentConfig): void {
       },
     ).catch(() => {})
   })
+  // The SINGLE event source (design §3.4): the loader emits
+  // `loader/volatile-update` on the plugin's own fiber ctx only — T0a
+  // confirmed listeners on entry.ctx or the root scope never fire
+  // (cordis-plugin-loader/src/entry.ts:191-194 filters owner.fiber === fiber).
+  // Only an update that touches agyEnabled triggers a provider sync; the
+  // other volatile keys are read per dispatch and need no action here.
+  // T0-findings §A — six situations where the event does NOT fire; the sync
+  // must not depend on it, and each is covered as noted:
+  //   ① a batch mixing a non-volatile field remounts the entry — the remount
+  //     re-runs apply, whose initial sync re-reads the live value;
+  //   ② the entry fiber is not ACTIVE (context prototype swapped) — the
+  //     plugin is being replaced; the new instance syncs at its own apply;
+  //   ③ resolveConfig threw (warn, update aborted) — the write failed, the
+  //     live value did not change, nothing to converge on;
+  //   ④ the value did not actually change / no volatile ref — no state
+  //     change, the sync is idempotent;
+  //   ⑤ entry disabled or no fiber → dispose/init — same as ②, apply re-syncs;
+  //   ⑥ cold start with no running fiber → init, no event — apply's initial
+  //     sync covers startup.
+  // Belt-and-braces beyond the event: the plugin's OWN write paths call the
+  // sync directly (setAgySwitch → onSwitchWritten, wizard → onAgySwitchWritten),
+  // and the delayed unregister re-reads the live value when the idle callback
+  // resumes the sync, so a lost event cannot strand the provider registered.
+  ctx.on('loader/volatile-update' as Parameters<Context['on']>[0], (payload: unknown) => {
+    if (!volatilePayloadTouchesAgyEnabled(payload)) return
+    return syncAgyProvider().catch(() => {})
+  })
+  // Initial convergence: apply constructs the provider once; registration
+  // happens ONLY through syncAgyProvider — enabled registers here, disabled
+  // leaves it unregistered (nothing registers at apply time).
+  void syncAgyProvider().catch(() => {})
   if (ctx.subagents.getProvider(config.provider) !== undefined) {
     registerTool()
     return
