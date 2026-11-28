@@ -137,48 +137,69 @@ entries, and re-creating the same name does not restore the old values.
 **Priority** (highest to lowest): call arguments > inline switches > model
 profile > agent file > deployment defaults.
 
-**The round-cap wrap-up ladder**: at the cap a wrap-up reminder is injected
-once, the child then gets `roundCapGrace` more rounds (default `7`; `0` = remind
-only, never force-stop); if it is still running after the grace rounds it is
-force-stopped — the partial output produced so far is handed back to the caller
-with an explicit "stopped at the round cap" marker, and background runs report
-it through the host's settlement notice. The budget is per activation: resume
-and `ask_agent` follow-ups each register afresh with a new budget.
+**Wrap-up ladder and execution boundaries**: see the next section,
+"Switch and round-cap execution boundaries" (reminder → grace → force-stop;
+TUI, agy and host-wake exceptions).
 
-**Boundaries and known limitations (as they are, not TODOs or defects):**
+## Switch and round-cap execution boundaries
 
-- A switch only substitutes the effective value and **cannot clear the agent
-  file's configuration** (an intentional limitation): clearing a switch (back
-  to "Follow") just returns to reading the file/defaults; the frontmatter is
-  untouched. To change the file's value, use the edit form.
-- "Enable" is binary — there is no "Follow" state.
-- Within the same process and profile, the five value switches (model /
-  thinking / dispatch / resume / round cap) also apply to TUI-session
-  dispatches; round-cap enforcement is ownership-gated and never double-runs
-  against the TUI's hard-stop ladder (below).
-- The round cap only applies to children dispatched by this plugin whose caller
-  is not a TUI session (on the web profile this plugin is the enforcement owner;
-  TUI-owned children stay with the host TUI's hard-stop ladder, see
-  docs/AGENT-FORMAT.md). Children woken through **non-plugin host paths** (host
-  `send_message`, cold resume) run uncapped.
-- A child stuck in a single long tool call stops accumulating rounds and
-  **never expires** (same as the TUI; a wall-clock timeout is a different
-  feature).
-- The counting ledger is in memory only: **after a plugin remount, in-flight
-  children are no longer capped** (remount deliberately does not cancel runs
-  the user is working with — cancelling hurts more than losing the cap).
-- A run force-stopped by the round cap is **no longer auto-resumed** (a
-  semantic change); an explicit `resume: true` still resumes it, with a fresh
-  budget.
-- The "effective value" shown in the UI is a snapshot taken when the list was
-  loaded and is **computed against the service process's working directory**;
-  with several profiles sharing the agents dir, other processes may compute
-  different effective values.
-- **The agy row**: enable writes `agyEnabled` (volatile, applies live, affects
-  every profile), model writes `agyModel`, thinking writes `agyThinking`, all
-  through the same `switch-set` endpoint. agy is an external task: it runs in
-  the background by default and dispatch mode / round cap are not switchable
-  there (fixed entries); everything else is decided by agy.
+This section states which execution chain consumes inline switches and `maxRounds`,
+and where it does not apply (ownership design:
+`docs/adr/0002-round-cap-enforcement-ownership.md`).
+
+- **The round-cap ladder runs only on this plugin's web profile.** A child is armed
+  only when this plugin dispatches it from a web-mounted profile with a non-TUI
+  caller: at the cap a wrap-up reminder is injected once, the child gets
+  `roundCapGrace` more rounds (default `7`; `0` = remind only, never force-stop), and
+  if it is still running it is force-stopped with the partial output handed back
+  under an explicit "stopped at the round cap" marker (background runs report it
+  through the host's settlement notice). The budget is per activation: resume and
+  `ask_agent` follow-ups each register afresh with a new budget.
+- **TUI is unaffected by this plugin's ladder.** TUI-dispatched children stay with
+  the host tui-pi hard-stop ladder, and ownership gating keeps the two ladders from
+  double-running. Within the same process and profile, the five value switches
+  (model / thinking / dispatch / resume / round cap) still apply to this plugin's
+  dispatches; ladder enforcement is decided separately by ownership.
+- **agy (external tasks) is outside the round cap.** Dispatch mode and round cap are
+  fixed entries on the agy row, so `maxRounds` / the inline round-cap switch do not
+  apply to it. Background tasks are bounded only by `agyBackgroundTimeoutMs`
+  (default 60 min), foreground tasks by `agyTimeoutMs` (see the
+  "Experimental: Gemini plan quota through agy" section below).
+- **Known limitation: children woken through non-plugin host paths are uncapped.**
+  Children woken by host `send_message` or cold resume bypass this plugin's
+  registration point, so no cap is armed; the ledger is memory-only, so in-flight
+  children are also uncapped after a remount (remount deliberately does not cancel
+  runs the user is working with).
+- Other boundaries: a child stuck in a single long tool call stops accumulating
+  rounds and **never expires** (a wall-clock timeout is a different feature); a run
+  force-stopped by the cap is no longer auto-resumed, though an explicit
+  `resume: true` still resumes it with a fresh budget; a switch only substitutes the
+  effective value and cannot clear the agent file's configuration; "Enable" is
+  binary; the "effective value" shown in the UI is a snapshot computed against the
+  service process's working directory.
+
+## Web panel: Subagents and External tasks (one entry, two tabs)
+
+The web management panel merges into a **single entry with two tabs**: one sidebar
+entry "Subagents" with tab 1 "Subagents" = the preset agent list (inline
+switches, see the "Inline agent switches" section above) and tab 2 "External
+tasks" = the agy external task panel;
+the standalone agy sidebar entry is removed (pins pointing at it are lost). Switches
+apply live: changing `hideAgyEntry` / `hidePresetsEntry` adds or removes the
+corresponding tab immediately, no refresh; with both `true` the sidebar entry is not
+registered at all (decision record:
+`docs/adr/0001-external-tasks-default-background.md`).
+
+Each "External tasks" row shows a status badge (by text, not color alone), creation
+time and elapsed time, and a metric grid (tokens, tool-call count, model, tier;
+running rows show `—`); finished rows (completed / failed / cancelled) expand in
+place to show the settlement body (failed and cancelled rows label the button
+"View details"), with no second request. The two "unknown" row states (parent
+session closed / settlement outside the 200-message window) are described in
+the "Experimental: Gemini plan quota through agy" section below. Panel data
+comes from the result header inside settlement messages plus an in-controller memory cache — the plugin persists nothing and keeps
+no run table of its own; after a page refresh the cache resets and out-of-window
+rows show "unknown".
 
 ## Define your own
 
@@ -425,28 +446,6 @@ ACP permission requests and answers them per `agyPermission`; it **does not
 restrict what agy can do** — dispatching it into a directory means it reads and
 writes files and runs commands there, and that directory's hooks run; treat
 review-only scenarios as high risk.
-
-## Inline switches and the external task panel
-
-The web management panel merges into a **single entry with two tabs**: one sidebar
-entry "Subagents" with tab 1 "Subagents" = the preset agent list (inline switches,
-details in the line-2 doc) and tab 2 "External tasks" = the agy external task panel;
-the standalone agy sidebar entry is removed (pins pointing at it are lost). Switches
-apply live: changing `hideAgyEntry` / `hidePresetsEntry` adds or removes the
-corresponding tab immediately, no refresh; with both `true` the sidebar entry is not
-registered at all (decision record:
-`docs/adr/0001-external-tasks-default-background.md`).
-
-Each "External tasks" row shows a status badge (by text, not color alone), creation
-time and elapsed time, and a metric grid (tokens, tool-call count, model, tier;
-running rows show `—`); finished rows (completed / failed / cancelled) expand in
-place to show the settlement body (failed and cancelled rows label the button
-"View details"), with no second request. The two "unknown" row states (parent
-session closed / settlement outside the 200-message window) are described in the
-previous section. Panel data comes from the result header inside settlement
-messages plus an in-controller memory cache — the plugin persists nothing and keeps
-no run table of its own; after a page refresh the cache resets and out-of-window
-rows show "unknown".
 
 ## Bundled skill
 

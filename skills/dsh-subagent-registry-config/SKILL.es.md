@@ -65,7 +65,9 @@ Cuando tengas las respuestas, genera `<agentsDir>/<name>.md` y escríbelo en el 
 
 ## Configuración propia del plugin (entry config)
 
-El plugin no tiene espacio de nombres de ajustes; su configuración cuelga del **bloque de montaje del parche que lo carga** (la sección `config:` de la entrada `insert` del cordis.patch.yml del bundle, es decir, la configuración de entrada o entry config). Nueve claves de registro más seis claves jev (la capacidad ptc, que se explica más abajo) más cinco claves agy (experimentales, desactivadas por defecto; véase más abajo):
+El plugin no tiene espacio de nombres de ajustes; su configuración cuelga del **bloque de montaje del parche que lo carga** (la sección `config:` de la entrada `insert` del cordis.patch.yml del bundle, es decir, la configuración de entrada o entry config). Nueve claves de registro más seis claves jev (capacidad ptc, véase más abajo) más
+diez claves agy (experimentales, desactivadas por defecto) más tres claves de
+interruptores en línea: 28 claves en total, según el esquema de `src/index.ts`.
 
 ```yaml
 - insert:
@@ -104,16 +106,35 @@ El plugin no tiene espacio de nombres de ajustes; su configuración cuelga del *
 ```
 
 | Clave | Predeterminado | Descripción |
-| --------------- | -------------- | -------------------------------------------------------------------------------------------------- |
-| `agentsDir` | `~/.dsh/agents` | Solo el literal predeterminado se resuelve respecto a `$DSH_HOME` (es decir, `$DSH_HOME/agents`); un valor personalizado se usa **tal cual** tras expandir `~`, sin volver a anclarlo al directorio home de dsh. |
-| `provider` | `spawn` | Proveedor de subagentes. |
-| `toolName` | `use_agent` | Nombre de la herramienta de lanzamiento; si usas un nombre personalizado, la lista de denegación de las hojas lo sigue automáticamente. |
-| `askToolName` | `ask_agent` | Nombre de la herramienta de preguntas de seguimiento. |
-| `leafDenyTools` | `[]` | Vacía = valor estático predeterminado (`subagent`/`subagent_fork`/`workflow`/`ralph` + `toolName`) ∩ las herramientas registradas actualmente en el host (evita que nombres obsoletos disparen el fail-fast del host); si no está vacía, se **pasa tal cual**, sin intersección, y la validación del host rechaza las entradas obsoletas. |
-| `resume` | `auto` | Modo de reanudación; consulta la sección siguiente. |
-| `language` | `zh` | Idioma de la interfaz, de la guía y de las plantillas de agentes incluidas: `zh` / `en` / `ru` / `es`; reinicia dsh tras cambiarlo; consulta la sección siguiente. |
-| `disabledAgents` | `[]` (volátil) | El interruptor de la lista de agentes: los nombres incluidos desaparecen de las listas de `use_agent`/`ask_agent`; la ruta de ejecución vuelve a comprobar el valor vigente y rechaza las llamadas que los nombran explícitamente. **La semántica de desactivación está en esta clave de configuración, no en el frontmatter** — los archivos de agentes nunca se modifican. Una escritura volátil se aplica en caliente (junto con la actualización de la lista); el comando `/registry-config` la escribe por ti. |
-| `ptcEnabled` | `false` | El interruptor de la cadena de herramientas codemode: false no registra nada adicional; true registra la herramienta `codemode` en ámbito permanente (standing scope) en el siguiente montaje del plugin (reinicio de dsh). Las seis claves jev son volátiles y se leen en cada llamada. |
+| --- | --- | --- |
+| `agentsDir` | `~/.dsh/agents` | Agent file directory; only the default literal resolves against `$DSH_HOME`; custom paths are used verbatim after `~` expansion. |
+| `provider` | `spawn` | Subagent provider (dsh-base's spawn). |
+| `toolName` | `use_agent` | Dispatch tool name; the leaf deny list follows it. |
+| `askToolName` | `ask_agent` | Follow-up tool name. |
+| `leafDenyTools` | `[]` | Empty = static default ∩ host-registered tools; non-empty passed through verbatim. |
+| `resume` | `auto` | Resume mode: `auto` / `opt-in` / `off`. |
+| `language` | `zh` | UI/guide/template language: `zh` / `en` / `ru` / `es`; restart dsh after changing. |
+| `disabledAgents` | `[]` (volatile) | Roster toggle: hides names and refuses hard-named calls; agent files are never touched. |
+| `ptcEnabled` | `false` | Codemode toolchain gate; true takes effect on the next mount (non-volatile). |
+| `jevEnabled` | `false` (volatile) | jev master switch; false = zero jev calls. |
+| `jevBackend` | `zen` (volatile) | `zen` / `native` / `openrouter`. |
+| `jevModel` | `''` (volatile) | Pinned model id; empty = backend default at call time. |
+| `jevTimeoutMs` | `3000` (volatile) | Per-classify deadline (ms). |
+| `jevSecretFile` | `''` (volatile) | Outbound secret-gate literal list (one per line). |
+| `storageDir` | `''` (volatile) | Usage sink directory; empty = `<dsh home>/storages/ptc-subagent`. |
+| `agyEnabled` | `false` (volatile) | Experimental agy master switch; flips apply immediately. |
+| `agyBackground` | `true` (volatile) | Default dispatch mode when an agy call omits `background`. |
+| `agyThinking` | `''` (volatile) | Default thinking tier; empty = agy's own, overridable per call. |
+| `agyBackgroundTimeoutMs` | `3600000` (volatile) | Background agy task deadline (ms, 60 min). |
+| `agyModel` | `''` (volatile) | Default agy model family; empty = agy's own, overridable per call. |
+| `agyPermission` | `reject` (volatile) | How to answer ACP permission requests; `reject` = never answer for the user. |
+| `agyTimeoutMs` | `600000` (volatile) | Foreground agy task deadline (ms, 10 min). |
+| `agyHandshakeTimeoutMs` | `20000` (volatile) | `initialize` + `session/new` handshake deadline (ms). |
+| `agyMaxConcurrent` | `1` (volatile) | Concurrent agy runs per process; the second fails with `ACP_BUSY`. |
+| `hideAgyEntry` | `false` (volatile) | Hide the External tasks tab on the web Subagents page. |
+| `agentSwitches` | `{}` (volatile) | Per-name inline switch overrides. |
+| `roundCapGrace` | `7` (volatile) | Grace rounds after the round cap; `0` = remind only, never force-stop. |
+| `hidePresetsEntry` | `false` (volatile) | Hide the Subagents tab; with `hideAgyEntry` also true the sidebar entry is not registered. |
 
 ## El comando /registry-config (interruptor de la lista de agentes + instalaciones opcionales)
 
@@ -157,10 +178,11 @@ la pregunta de desactivación para retirarlo de la lista (`disabledAgents`, se a
 en caliente y no toca archivos). Si el asistente no se puede abrir (sin interfaz de
 preguntas), edita a mano la sección `config:` de la fila del plugin en
 `~/.dsh/profiles/<profile>/cordis.patch.yml`: añade `agyEnabled: true`, se aplica al
-guardar. Claves (en esa misma sección `config:`): `agyEnabled` (por defecto `false`,
-volátil), `agyPermission` (por defecto `reject`), `agyTimeoutMs` (`600000`),
-`agyHandshakeTimeoutMs` (`20000`), `agyMaxConcurrent` (`1`); todas las claves son
-volátiles y se aplican al instante.
+guardar. Keys (same `config:` section; English placeholder): `agyEnabled` (`false`),
+`agyBackground` (`true`), `agyThinking` (`''`), `agyBackgroundTimeoutMs`
+(`3600000`), `agyModel` (`''`), `agyPermission` (`reject`), `agyTimeoutMs`
+(`600000`), `agyHandshakeTimeoutMs` (`20000`), `agyMaxConcurrent` (`1`),
+`hideAgyEntry` (`false`); all ten are volatile.
 
 Limitaciones (tal cual, no son TODO ni defectos):
 

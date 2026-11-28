@@ -70,8 +70,8 @@ system prompt，**逐字使用**，不要二次改写），并告知生效时机
 ## 插件自身配置（entry config）
 
 本插件没有 settings 命名空间，配置挂在**加载它的 patch 挂载块**上（bundle 的
-cordis.patch.yml `insert` 项的 `config:` 段，即 entry config）。九个注册键 +
-六个 jev 键（ptc 能力，见下节）+ 五个 agy 键（实验性、默认关闭，见后文）：
+cordis.patch.yml `insert` 项的 `config:` 段，即 entry config）。九个注册键 + 六个 jev 键（ptc 能力，见下节）+ 十个 agy 键（实验性、默认关闭）+
+三个行内开关键，共 28 键（以 `src/index.ts` 的 schema 为准）：
 
 ```yaml
 - insert:
@@ -109,17 +109,36 @@ cordis.patch.yml `insert` 项的 `config:` 段，即 entry config）。九个注
         # hidePresetsEntry: false  # 隐藏 web「子智能体」页「子智能体」tab（即时生效，免刷新）
 ```
 
-| 键              | 默认           | 说明                                                                                             |
-| --------------- | -------------- | ------------------------------------------------------------------------------------------------ |
-| `agentsDir`     | `~/.dsh/agents` | 仅默认字面量按 `$DSH_HOME` 解析（即 `$DSH_HOME/agents`）；自定义值展开 `~` 后**原样**使用，不重锚到 dsh home。 |
-| `provider`      | `spawn`        | 子代理 provider。                                                                                 |
-| `toolName`      | `use_agent`    | 派发工具名；自定义后叶子 deny 列表会自动跟随。                                                     |
-| `askToolName`   | `ask_agent`    | 追问工具名。                                                                                      |
-| `leafDenyTools` | `[]`           | 空 = 静态默认（`subagent`/`subagent_fork`/`workflow`/`ralph` + `toolName`）∩ 宿主当前注册的工具（防陈旧名触发宿主 fail-fast）；非空**原样透传**、不交集，陈旧条目由宿主校验拒绝。 |
-| `resume`        | `auto`         | 续跑档位，见下节。                                                                                |
-| `language`      | `zh`           | 界面/指南/预置 agent 模板语言：`zh` / `en` / `ru` / `es`，改后重启 dsh 生效，见下节。               |
-| `disabledAgents` | `[]`（volatile） | 名册开关：名单里的 agent 从 `use_agent`/`ask_agent` 名册隐藏，执行期按活值再查、硬调被拒。**停用语义在配置键，不在 frontmatter**——agent 文件永不改动。volatile 写热生效（配合名册刷新）；`/registry-config` 命令可代写。 |
-| `ptcEnabled`    | `false`        | codemode 工具链门控：false 完全不注册额外工具；true 在插件下次挂载（重启 dsh）时按原 ptc 仓的 standing scope 注册 `codemode` 工具。六个 jev 键均为 volatile、逐调用热读。 |
+| 键 | 默认 | 说明 |
+| --- | --- | --- |
+| `agentsDir` | `~/.dsh/agents` | agent 文件目录；默认字面量按 `$DSH_HOME` 解析，自定义值展开 `~` 后原样使用。 |
+| `provider` | `spawn` | 子代理 provider（复用 dsh-base 的 spawn）。 |
+| `toolName` | `use_agent` | 派发工具名；叶子 deny 列表自动跟随。 |
+| `askToolName` | `ask_agent` | 追问工具名。 |
+| `leafDenyTools` | `[]` | 空 = 静态默认 ∩ 宿主已注册工具；非空原样透传。 |
+| `resume` | `auto` | 续跑档位：`auto` / `opt-in` / `off`。 |
+| `language` | `zh` | 界面/指南/模板语言：`zh` / `en` / `ru` / `es`；改后重启 dsh。 |
+| `disabledAgents` | `[]` (volatile) | 名册开关：隐藏并按名拒绝调用，永不改动 agent 文件。 |
+| `ptcEnabled` | `false` | codemode 工具链门控；true 在下次挂载生效（非 volatile）。 |
+| `jevEnabled` | `false` (volatile) | jev 总开关；false = 零 jev 调用。 |
+| `jevBackend` | `zen` (volatile) | `zen` / `native` / `openrouter`。 |
+| `jevModel` | `''` (volatile) | 钉死的模型 id；空 = 调用时取后端默认。 |
+| `jevTimeoutMs` | `3000` (volatile) | 单次 classify 超时（ms）。 |
+| `jevSecretFile` | `''` (volatile) | 出站密钥闸明文清单（一行一个）。 |
+| `storageDir` | `''` (volatile) | 用量落盘目录；空 = `<dsh home>/storages/ptc-subagent`。 |
+| `agyEnabled` | `false` (volatile) | 实验性 agy 总开关；翻转即改即生效。 |
+| `agyBackground` | `true` (volatile) | 调 agy 省略 `background` 时的默认派发方式。 |
+| `agyThinking` | `''` (volatile) | 默认思考档位；空 = 用 agy 默认，可被按次参数覆盖。 |
+| `agyBackgroundTimeoutMs` | `3600000` (volatile) | 后台 agy 任务时限（ms，60 分钟）。 |
+| `agyModel` | `''` (volatile) | 默认 agy 模型族；空 = agy 默认，可被按次参数覆盖。 |
+| `agyPermission` | `reject` (volatile) | ACP 权限请求如何应答；`reject` = 不代答。 |
+| `agyTimeoutMs` | `600000` (volatile) | 前台 agy 任务时限（ms，10 分钟）。 |
+| `agyHandshakeTimeoutMs` | `20000` (volatile) | `initialize` + `session/new` 握手时限（ms）。 |
+| `agyMaxConcurrent` | `1` (volatile) | 单进程并发 agy 上限；第二条 `ACP_BUSY`。 |
+| `hideAgyEntry` | `false` (volatile) | 隐藏 web「子智能体」页「外部任务」tab。 |
+| `agentSwitches` | `{}` (volatile) | 按 agent 名保存的行内开关覆盖值。 |
+| `roundCapGrace` | `7` (volatile) | 轮次上限后的宽限轮数；`0` = 只提醒不强停。 |
+| `hidePresetsEntry` | `false` (volatile) | 隐藏 web「子智能体」tab；与 `hideAgyEntry` 同真则不注册侧栏入口。 |
 
 ## /registry-config 命令（名册开关 + opt-in 安装）
 
@@ -190,10 +209,10 @@ opt-in 安装问题里没有 agy
 也可在「停用开关」里勾选 agy 只把它从名册隐藏（`disabledAgents`，热生效、不动
 文件；该名单只能手改，空选择不会清空）。向导打不开（无 ask 面板）时，
 手改 `~/.dsh/profiles/<profile>/cordis.patch.yml` 里 registry 行的 `config:`
-加 `agyEnabled: true`，保存即生效。配置键（同在该 `config:` 段）：`agyEnabled`
-（默认 `false`，volatile）、`agyPermission`（默认 `reject`）、`agyTimeoutMs`
-（`600000`）、`agyHandshakeTimeoutMs`（`20000`）、`agyMaxConcurrent`（`1`）；
-各键均 volatile、即改即生效。
+加 `agyEnabled: true`，保存即生效。配置键（同在该 `config:` 段）：`agyEnabled`（`false`）、`agyBackground`（`true`）、
+`agyThinking`（`''`）、`agyBackgroundTimeoutMs`（`3600000`）、`agyModel`（`''`）、
+`agyPermission`（`reject`）、`agyTimeoutMs`（`600000`）、`agyHandshakeTimeoutMs`
+（`20000`）、`agyMaxConcurrent`（`1`）、`hideAgyEntry`（`false`）；十键均 volatile、即改即生效。
 
 限制（如实写，不是 TODO / 缺陷）：
 
