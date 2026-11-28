@@ -707,20 +707,6 @@ export async function handleSubagentsCommand(
     desiredDisabled.add('ptc-subagent')
   }
 
-  // Install the selected opt-in templates (never overwrite; never delete).
-  const installed: string[] = []
-  const alreadyPresent: string[] = []
-  const installFailures: string[] = []
-  for (const raw of optInSelected ?? []) {
-    if (!(OPT_IN_AGENT_IDS as readonly string[]).includes(raw)) continue
-    const result = installOptInAgent(deps.agentsDir, raw as OptInAgentId, deps.language)
-    if (result.kind === 'installed') installed.push(raw)
-    else if (result.kind === 'already-present') alreadyPresent.push(raw)
-    else installFailures.push(format(strings.installFailedLine, { id: raw, error: result.message }))
-  }
-
-  // Persist: one settings write carrying both keys (only the changed ones).
-  const ops: SettingsPathOpLike[] = []
   const sameSet = (a: Iterable<string>, b: Iterable<string>): boolean => {
     const left = [...a].sort()
     const right = [...b].sort()
@@ -740,12 +726,27 @@ export async function handleSubagentsCommand(
       : agyPick.includes(agyLabels.disable)
         ? false
         : undefined
-  // Q3 disable with a run in flight is refused BEFORE anything persists — the
+  // Q3 disable with a run in flight is refused BEFORE ANY side effect — the
   // same agy_busy basis the RPC-side agy branch uses (provider active count +
-  // the process-level abandoned counter; agy review 补C).
+  // the process-level abandoned counter; agy review 补C). This precedes the
+  // opt-in installs below so a refused wizard leaves no new files on disk
+  // (New P1-3).
   if (desiredAgy === false && deps.isAgyBusy?.() === true) {
     return { kind: 'error', text: strings.agyBusyRefuse }
   }
+
+  // Install the selected opt-in templates (never overwrite; never delete).
+  const installed: string[] = []
+  const alreadyPresent: string[] = []
+  const installFailures: string[] = []
+  for (const raw of optInSelected ?? []) {
+    if (!(OPT_IN_AGENT_IDS as readonly string[]).includes(raw)) continue
+    const result = installOptInAgent(deps.agentsDir, raw as OptInAgentId, deps.language)
+    if (result.kind === 'installed') installed.push(raw)
+    else if (result.kind === 'already-present') alreadyPresent.push(raw)
+    else installFailures.push(format(strings.installFailedLine, { id: raw, error: result.message }))
+  }
+
   // Keep Q3 aligned with the web switch writer's two-key semantics (one write,
   // no toggle gap): agyEnabled=true also unparks agy from disabledAgents,
   // false parks it there (P1-4: Q3 used to write only agyEnabled, so an
@@ -755,28 +756,40 @@ export async function handleSubagentsCommand(
     if (desiredAgy) desiredDisabled.delete('agy')
     else desiredDisabled.add('agy')
   }
-  if (!sameSet(desiredDisabled, currentDisabled)) {
-    // Stable order: keep the current list's order for surviving entries, then
-    // append additions.
-    const merged = [...currentDisabled.filter((name) => desiredDisabled.has(name))]
-    for (const name of desiredDisabled) {
-      if (!merged.includes(name)) merged.push(name)
-    }
-    ops.push({ op: 'set', path: ['disabledAgents'], value: merged })
-  }
   const desiredPtc = ptcSelected
   // Only consult the switch when Q2 was actually answered — a declined
   // opt-in question never flips ptcEnabled.
   const ptcChanged = optInSelected !== undefined && desiredPtc !== deps.isPtcEnabled()
-  if (ptcChanged) {
-    ops.push({ op: 'set', path: ['ptcEnabled'], value: desiredPtc })
-  }
   const agyChanged = agy !== undefined && desiredAgy !== undefined && desiredAgy !== agy.enabled
-  if (agyChanged) {
-    ops.push({ op: 'set', path: ['agyEnabled'], value: desiredAgy })
+  // Persist: one settings write carrying only the changed keys. Plan form re-reads
+  // the newest committed `disabledAgents` on every attempt (including a
+  // SETTINGS_CONFLICT retry), so a static wizard-start snapshot cannot overwrite
+  // a concurrent writer's list (New P1-3).
+  const disabledTouched = !sameSet(desiredDisabled, currentDisabled)
+  // Apply only the wizard's delta so a concurrent writer's entries survive.
+  const toEnable = currentDisabled.filter((name) => !desiredDisabled.has(name))
+  const toDisable = [...desiredDisabled].filter((name) => !currentDisabled.includes(name))
+  const registryPlan: RegistryConfigPlan = (current) => {
+    const planOps: SettingsPathOpLike[] = []
+    const latestDisabled = Array.isArray(current.disabledAgents)
+      ? current.disabledAgents.filter((name): name is string => typeof name === 'string')
+      : []
+    // Only the wizard's own decisions trigger a write: a blank Q1 with no Q2/Q3
+    // toggle leaves the list alone even if the host snapshot looks different.
+    if (disabledTouched) {
+      // Stable order: keep the newest list's order for surviving entries, then
+      // append this wizard's additions. Nothing else is dropped.
+      const next = new Set(latestDisabled.filter((name) => !toEnable.includes(name)))
+      for (const name of toDisable) next.add(name)
+      planOps.push({ op: 'set', path: ['disabledAgents'], value: [...next] })
+    }
+    if (ptcChanged) planOps.push({ op: 'set', path: ['ptcEnabled'], value: desiredPtc })
+    if (agyChanged) planOps.push({ op: 'set', path: ['agyEnabled'], value: desiredAgy })
+    return planOps
   }
+  const ops = registryPlan({ disabledAgents: currentDisabled })
   if (ops.length > 0) {
-    const persistMessage = await writeRegistryConfig(deps.ctx, ops)
+    const persistMessage = await writeRegistryConfig(deps.ctx, registryPlan)
     if (persistMessage !== undefined) {
       return {
         kind: 'error',

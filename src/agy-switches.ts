@@ -71,8 +71,12 @@ export interface AgySwitchDeps {
   persistOps: (plan: AgyConfigPlan) => Promise<string | undefined>
   /** Roster refresh fallback for deployments without the hot-sync hook. */
   refreshRoster: () => Promise<void>
-  /** T7b hot-sync hook (`syncAgyProvider`): when wired it owns the single roster refresh. Awaited before the reply. */
-  onSwitchWritten?: () => void | Promise<void>
+  /**
+   * T7b hot-sync hook (`syncAgyProvider`): when wired it owns the single roster
+   * refresh. Awaited before the reply. `enable` tells it whether the master
+   * switch moved (only then does the provider need re-registering).
+   */
+  onSwitchWritten?: (changed: { enable: boolean }) => void | Promise<void>
 }
 
 /**
@@ -243,7 +247,7 @@ export function createAgySwitchWriter(deps: AgySwitchDeps): (patch: AgySwitchPat
     // refreshes the roster exactly once. Await it so the reply only returns
     // after the provider has converged; deployments without the hook fall back
     // to the plain roster refresh.
-    if (deps.onSwitchWritten !== undefined) await deps.onSwitchWritten()
+    if (deps.onSwitchWritten !== undefined) await deps.onSwitchWritten({ enable: enable !== undefined })
     else await deps.refreshRoster()
     return agyRow(deps)
   }

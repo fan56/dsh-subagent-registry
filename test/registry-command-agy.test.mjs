@@ -409,4 +409,57 @@ const GOLDEN_Q2 = [
   }
 }
 
+// --- busy Q3 disable is refused before ANY disk side effect (New P1-3) ------
+{
+  const dir = agentsDir()
+  try {
+    const ctx = fakeCtx([
+      { id: OPT_IN_QUESTION_ID, selected: ['minimal-subagent'] },
+      { id: AGY_QUESTION_ID, selected: [AGY_LABELS.disable] },
+    ])
+    const result = await handleSubagentsCommand(deps(ctx, dir, ON, { isAgyBusy: () => true }), INVOCATION)
+    assert.equal(result.kind, 'error')
+    assert.equal(result.text, EN.agyBusyRefuse)
+    assert.equal(ctx.recorded.mutations.length, 0, 'a busy refusal must not write config')
+    assert.equal(ctx.recorded.refreshes, 0, 'a busy refusal must not refresh the roster')
+    assert.equal(existsSync(join(dir, 'minimal-subagent.md')), false, 'Q2 template must not be installed before the refusal')
+    console.log('PASS busy Q3 disable: refused before opt-in install and config write')
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
+}
+
+// --- plan-form write merges into the newest snapshot on SETTINGS_CONFLICT ---
+{
+  const dir = agentsDir()
+  try {
+    const ctx = fakeCtx([{ id: DISABLE_QUESTION_ID, selected: ['alpha'] }])
+    const originalGet = ctx.get.bind(ctx)
+    const settings = originalGet('settings')
+    ctx.get = (name) => name === 'settings' ? settings : originalGet(name)
+    let conflicted = false
+    const originalMutate = settings.mutate.bind(settings)
+    settings.mutate = async (ns, ops, revision) => {
+      if (!conflicted) {
+        conflicted = true
+        // A concurrent writer parks `gamma` while our first attempt is in flight.
+        ctx.recorded.current = { ...(ctx.recorded.current ?? {}), disabledAgents: ['gamma'] }
+        throw Object.assign(new Error('conflict'), { code: 'SETTINGS_CONFLICT' })
+      }
+      return originalMutate(ns, ops, revision)
+    }
+    const originalDescribe = settings.describe.bind(settings)
+    settings.describe = () => [{ ns: SUBAGENTS_SETTINGS_NAMESPACE, revision: 7, value: ctx.recorded.current ?? {} }]
+    await handleSubagentsCommand(deps(ctx, dir, OFF, { disabledAgents: [] }), INVOCATION)
+    assert.equal(ctx.recorded.mutations.length, 1, 'conflict retried once')
+    const disabledOp = ctx.recorded.mutations[0].ops.find(op => op.path[0] === 'disabledAgents')
+    assert.ok(disabledOp, 'Q1 wrote the new disabled list')
+    assert.ok(disabledOp.value.includes('gamma'), 'the retry merges the concurrent writer\'s entry')
+    assert.ok(disabledOp.value.includes('alpha'), 'the retry keeps this wizard\'s choice')
+    console.log('PASS plan-form write: conflict retry merges the newest disabledAgents')
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
+}
+
 console.log('\nAll registry-command-agy assertions passed.')

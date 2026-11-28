@@ -60,8 +60,14 @@ export interface AgySwitchDeps {
     persistOps: (plan: AgyConfigPlan) => Promise<string | undefined>;
     /** Roster refresh fallback for deployments without the hot-sync hook. */
     refreshRoster: () => Promise<void>;
-    /** T7b hot-sync hook (`syncAgyProvider`): when wired it owns the single roster refresh. Awaited before the reply. */
-    onSwitchWritten?: () => void | Promise<void>;
+    /**
+     * T7b hot-sync hook (`syncAgyProvider`): when wired it owns the single roster
+     * refresh. Awaited before the reply. `enable` tells it whether the master
+     * switch moved (only then does the provider need re-registering).
+     */
+    onSwitchWritten?: (changed: {
+        enable: boolean;
+    }) => void | Promise<void>;
 }
 /**
  * Static fallback model families, same content as the test fixture's

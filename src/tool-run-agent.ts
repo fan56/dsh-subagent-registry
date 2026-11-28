@@ -1021,8 +1021,8 @@ export function runAgentTool(ctx: Context, cfg: RunAgentConfig) {
         && !existsSync(join(dir, 'agy.md'))) {
         throw new Error(
           `agent "${args.agent}" is disabled by the agyEnabled plugin config ` +
-          `(hot-flipped off; the built-in agy member stays defined) — enable it via the /registry-config ` +
-          `command, the web "Subagents" page's agy row, or the host settings page`,
+          `— enable it via the /registry-config command, the web "Subagents" page's agy row, ` +
+          `or the host settings page`,
         )
       }
       const perCallModel = typeof args.agyModel === 'string' && args.agyModel !== '' ? args.agyModel : undefined

@@ -345,4 +345,22 @@ function spawnFake(scenario) {
   assert.deepEqual(observed[0], { value: 'gemini-4-neon', name: 'gemini-4-neon' })
 }
 
+// --- hot-sync hook: enable flag and unwrapped refresh errors ----------------
+{
+  const { deps } = makeDeps()
+  const seen = []
+  deps.onSwitchWritten = async (changed) => {
+    seen.push(changed)
+    throw Object.assign(new Error('roster refresh failed'), { code: 'roster_refresh_failed' })
+  }
+  await assert.rejects(createAgySwitchWriter(deps)({ enable: false }), (error) => error.code === 'roster_refresh_failed')
+  assert.deepEqual(seen, [{ enable: true }], 'only an enable change asks the hook to re-register the provider')
+  const { deps: modelDeps } = makeDeps()
+  const modelSeen = []
+  modelDeps.onSwitchWritten = async (changed) => { modelSeen.push(changed) }
+  await createAgySwitchWriter(modelDeps)({ model: 'gemini-4-neon' })
+  assert.deepEqual(modelSeen, [{ enable: false }], 'a model-only change reports no enable flip')
+  console.log('PASS hot-sync hook: enable flag propagated, refresh error not swallowed')
+}
+
 console.log('agy-switches: all assertions passed')

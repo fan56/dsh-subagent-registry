@@ -328,6 +328,9 @@ const INVOCATION = { agent: { id: 'root-1' }, rawInput: '', signal: new AbortCon
   try {
     const ctx = fakeCtx({
       askImpl: () => ({ answers: [{ id: DISABLE_QUESTION_ID, selected: ['gamma'] }] }),
+      // The plan writer merges against the host's committed snapshot; keep the
+      // fixture's described value aligned with the wizard's live roster state.
+      describeValue: { disabledAgents: ['beta', 'gamma'] },
     })
     const result = await handleSubagentsCommand(makeDeps(ctx, dir, {
       disabledAgents: ['beta', 'gamma'],
