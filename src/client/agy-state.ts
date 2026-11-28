@@ -24,6 +24,12 @@ export interface AgySnapshot {
   status: 'idle' | 'loading' | 'ready' | 'error'
   rows: readonly AgyStatusRow[]
   language: Language
+  /** Session that owns rows/historyWindow; kept with the rows during a session switch. */
+  sessionId?: string
+  /** Last successful page window for sessionId, retained when a later page read fails. */
+  historyWindow?: AgyHistoryWindow
+  /** Time used by the last row reduction; rendering must not recompute unknown/timeout facts. */
+  observedAt: number
   /** Visible result of the last stop attempt; failures are never silent. */
   notice?: string
   error?: string
@@ -74,6 +80,7 @@ export class AgyController {
   private loadingSessionId?: string
   private lastCatalogKey?: string
   private lastLoadedSessionId?: string
+  private readonly historyWindows = new Map<string, AgyHistoryWindow>()
   private poll?: ReturnType<typeof setInterval>
   private unsubscribe?: () => void
   private readonly client: AgyClient
@@ -81,9 +88,12 @@ export class AgyController {
   constructor(client: AgyClient, language: Language = 'zh') {
     this.client = client
     this.snapshot = {
-      status: 'idle', rows: [], language, busy: {},
+      status: 'idle', rows: [], language, sessionId: undefined, historyWindow: undefined, observedAt: 0, busy: {},
       backgroundTimeoutMs: DEFAULT_AGY_BACKGROUND_TIMEOUT_MS, expanded: {},
     }
+  }
+  setLanguage = (language: Language): void => {
+    if (this.snapshot.language !== language) this.publish({ language })
   }
   getSnapshot = (): AgySnapshot => this.snapshot
   subscribe = (listener: () => void): (() => void) => { this.listeners.add(listener); return () => { this.listeners.delete(listener) } }
@@ -116,6 +126,7 @@ export class AgyController {
   }
   /** P2-9: once every visible row is terminal and the catalog did not move, no re-page is needed. */
   private canSkipPage(sessionId: string, catalogKey: string): boolean {
+    if (sessionId === '' || this.snapshot.sessionId !== sessionId) return false
     if (this.lastLoadedSessionId !== sessionId || this.lastCatalogKey === undefined || this.lastCatalogKey !== catalogKey) return false
     return this.snapshot.status === 'ready'
       && this.snapshot.rows.every(row => row.outcome !== 'running' && row.outcome !== 'unknown')
@@ -144,15 +155,23 @@ export class AgyController {
 
   load(withRefresh: boolean): Promise<void> {
     const sessionId = this.client.currentSessionId()
-    // A load from the previous session may be in flight; never let it block the new one.
+    // A load from a previous session may be in flight; never let it block the new one.
     if (this.loading !== undefined && this.loadingSessionId === sessionId) return this.loading
+    const switched = this.snapshot.sessionId !== sessionId
+    if (sessionId === undefined || switched) {
+      this.lastLoadedSessionId = undefined
+      this.lastCatalogKey = undefined
+      if (this.snapshot.notice !== undefined || this.snapshot.error !== undefined) {
+        this.publish({ notice: undefined, error: undefined })
+      }
+    }
     if (sessionId === undefined) {
-      this.publish({ status: 'ready', rows: [], error: undefined })
+      this.publish({ status: 'ready', rows: [], sessionId: undefined, historyWindow: undefined, observedAt: Date.now(), error: undefined, notice: undefined })
       return Promise.resolve()
     }
     if (withRefresh) this.publish({ status: 'loading' })
     this.loadingSessionId = sessionId
-    this.loading = (async () => {
+    const run = (async () => {
       try {
         if (withRefresh) await this.client.refresh(sessionId)
         if (!this.stillCurrent(sessionId)) return
@@ -161,7 +180,7 @@ export class AgyController {
         const skipPage = this.canSkipPage(sessionId, catalogKey)
         const timeoutMs = this.backgroundTimeout()
         let error: string | undefined
-        let historyWindow: AgyHistoryWindow = { truncated: false, earliestTime: null }
+        let historyWindow = this.historyWindows.get(sessionId) ?? { truncated: false, earliestTime: null }
         if (!skipPage) {
           try {
             if (this.client.page !== undefined) {
@@ -174,25 +193,30 @@ export class AgyController {
               if (!this.stillCurrent(sessionId)) return
               for (const settlement of found) this.cache.see(sessionId, settlement)
             }
+            this.historyWindows.set(sessionId, historyWindow)
           } catch (cause) { error = agyStringsFor(this.snapshot.language).settlementFailed(messageOf(cause)) }
         }
         if (!this.stillCurrent(sessionId)) return
         // `see` de-duplicates by senderSessionId (latest wins); the cache keeps
         // settlements from earlier pages so a terminal row cannot regress (R7).
         const settlements = this.cache.list(sessionId)
-        const rows = reduceAgyStatus(catalog, settlements, Date.now(), timeoutMs, historyWindow)
+        const observedAt = Date.now()
+        const rows = reduceAgyStatus(catalog, settlements, observedAt, timeoutMs, historyWindow)
         this.lastCatalogKey = catalogKey
         this.lastLoadedSessionId = sessionId
-        this.publish({ status: 'ready', rows, error, backgroundTimeoutMs: timeoutMs })
+        this.publish({ status: 'ready', rows, sessionId, historyWindow, observedAt, error, backgroundTimeoutMs: timeoutMs })
       } catch (cause) {
         if (!this.stillCurrent(sessionId)) return
         this.publish({ status: 'error', error: messageOf(cause) })
-      } finally {
+      }
+    })()
+    this.loading = run
+    return run.finally(() => {
+      if (this.loading === run) {
         this.loading = undefined
         this.loadingSessionId = undefined
       }
-    })()
-    return this.loading
+    })
   }
 
   /** Remote interrupt with explicit success/failure text; never a silent no-op. */

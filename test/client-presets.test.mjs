@@ -307,4 +307,160 @@ assert.ok(!nodes.some(node => node.props?.children === '模型：'), 'Chinese ch
 for (const cleanup of cleanups.reverse()) cleanup()
 assert.equal(styleNodes.length, 0)
 assert.equal(registrations.size, 0)
+// H3: bootstrap must synchronize the server language into the agy controller and
+// must no longer expose the torn-read session/history side channels.
+{
+  const seamCleanups = []
+  const seamRegistrations = new Map()
+  listLanguage = 'es'
+  module.exports.apply({
+    effect(effect) { seamCleanups.push(effect()) },
+    slots: { inject(_slot, callback) { seamCleanups.push(callback()) }, register(options, component) { const key = `${options.name}:${options.key ?? options.id ?? ''}`; seamRegistrations.set(key, { options, component }); return () => seamRegistrations.delete(key) } },
+    sessions: { list: { getSnapshot: () => ({ ids: [], byId: {}, projectionsBySession: {} }), subscribe: () => () => {} }, async refreshProjections() {} },
+    connection: { rpc: { async call(_channel, endpoint) { assert.equal(endpoint, 'subagent-presets/list'); return { ok: true, value: { ok: true, value: { ...list, language: listLanguage, sidebar: { presets: false, agy: true } } } } } } },
+    remote: {},
+  })
+  await new Promise(resolve => setImmediate(resolve))
+  const injected = seamRegistrations.get('main:subagent-presets').options.inject()
+  assert.equal(injected.language, 'es')
+  assert.equal(injected.agyController.getSnapshot().language, 'es', 'list.language must reach the agy controller')
+  assert.equal(injected.showPresets, false)
+  assert.equal(injected.showAgy, true)
+  assert.equal('currentSessionId' in injected, false, 'snapshot owns the row session id')
+  assert.equal('historyWindow' in injected, false, 'snapshot owns the history window')
+  for (const cleanup of seamCleanups.reverse()) cleanup()
+}
+
+function mountTabPage(showPresets = true, showAgy = true) {
+  let hookIndex = 0
+  const states = []
+  const refs = []
+  const reactStub = {
+    createElement,
+    useState(initial) {
+      const index = hookIndex++
+      if (!(index in states)) states[index] = typeof initial === 'function' ? initial() : initial
+      return [states[index], value => { states[index] = typeof value === 'function' ? value(states[index]) : value }]
+    },
+    useEffect() {},
+    useRef(initial) {
+      const index = hookIndex++
+      if (!(index in refs)) refs[index] = { current: initial }
+      return refs[index]
+    },
+    useSyncExternalStore: (_subscribe, snapshot) => snapshot(),
+    useId: () => 'tab-smoke',
+  }
+  const tabModule = { exports: {} }
+  runInNewContext(js, { module: tabModule, exports: tabModule.exports, __PRESETS_CSS__: css, __AGY_CSS__: '', require(id) {
+    if (id === 'react') return reactStub
+    if (id === 'react/jsx-runtime') return { jsx: element, jsxs: element, Fragment: 'Fragment' }
+    if (id === '@deepseek-ai/dsh-client-ui-primitives') return { Button: 'HostButton', Input: 'HostInput', Modal: 'HostModal' }
+    throw new Error(`Unexpected bundled dependency ${id}`)
+  } })
+  const render = () => {
+    hookIndex = 0
+    return tabModule.exports.SubagentPage({ controller: {}, agyController: {}, showPresets, showAgy, language: 'en' })
+  }
+  return { render, exports: tabModule.exports }
+}
+
+function shallowNodes(tree) {
+  const found = []
+  function visit(node) {
+    if (!node || typeof node !== 'object') return
+    if (Array.isArray(node)) { node.forEach(visit); return }
+    found.push(node)
+    visit(node.props?.children)
+  }
+  visit(tree)
+  return found
+}
+
+// M5: roving tabindex supports arrows/Home/End, moves focus, and renders one live panel.
+{
+  const mounted = mountTabPage()
+  const focusCalls = []
+  let tabs = shallowNodes(mounted.render()).filter(node => node.props?.role === 'tab')
+  assert.deepEqual(tabs.map(tab => tab.props.tabIndex), [0, -1])
+  for (const tab of tabs) tab.props.ref({ focus() { focusCalls.push(tab.props.id) } })
+  const press = (key, index) => {
+    let prevented = false
+    tabs[index].props.onKeyDown({ key, preventDefault() { prevented = true } })
+    assert.equal(prevented, true)
+    tabs = shallowNodes(mounted.render()).filter(node => node.props?.role === 'tab')
+  }
+  press('ArrowRight', 0)
+  assert.deepEqual(tabs.map(tab => tab.props['aria-selected']), [false, true])
+  assert.deepEqual(tabs.map(tab => tab.props.tabIndex), [-1, 0])
+  assert.equal(focusCalls.at(-1), 'subagent-presets-agy-tab')
+  press('Home', 1)
+  assert.deepEqual(tabs.map(tab => tab.props['aria-selected']), [true, false])
+  press('End', 0)
+  assert.deepEqual(tabs.map(tab => tab.props['aria-selected']), [false, true])
+  press('ArrowLeft', 1)
+  assert.deepEqual(tabs.map(tab => tab.props['aria-selected']), [true, false])
+  press('ArrowRight', 0)
+  assert.deepEqual(tabs.map(tab => tab.props['aria-selected']), [false, true])
+  let panels = shallowNodes(mounted.render()).filter(node => node.props?.role === 'tabpanel')
+  assert.equal(panels.length, 1, 'inactive tab panel must not be rendered')
+  assert.equal(panels[0].props['aria-labelledby'], tabs[1].props.id)
+  tabs[1].props.onFocus()
+  tabs = shallowNodes(mounted.render()).filter(node => node.props?.role === 'tab')
+  assert.match(tabs[1].props.style.outline, /dsw-focus-ring-color/)
+  tabs[1].props.onBlur()
+  tabs = shallowNodes(mounted.render()).filter(node => node.props?.role === 'tab')
+  assert.equal(tabs[1].props.style.outline, undefined)
+
+  for (const [showPresets, showAgy, expected] of [[false, true, 'agy'], [true, false, 'presets']]) {
+    const visible = mountTabPage(showPresets, showAgy)
+    const visibleNodes = shallowNodes(visible.render())
+    const visibleTabs = visibleNodes.filter(node => node.props?.role === 'tab')
+    const visiblePanels = visibleNodes.filter(node => node.props?.role === 'tabpanel')
+    assert.equal(visibleTabs.length, 1)
+    assert.equal(visiblePanels.length, 1, 'hidden tabs must not leave dangling panel references')
+    assert.equal(visiblePanels[0].props['aria-labelledby'], visibleTabs[0].props.id)
+    assert.equal(visiblePanels[0].props.id, `subagent-presets-${expected}-panel`)
+  }
+  assert.equal(mountTabPage(false, false).render(), null)
+}
+
+// Low-cost AgyPage smoke: result metrics, one-decimal duration, expansion and empty details.
+{
+  const mounted = mountTabPage(false, true)
+  const top = shallowNodes(mounted.render())
+  const agyElement = top.find(node => typeof node.type === 'function')
+  assert.deepEqual(Object.keys(agyElement.props), ['controller'])
+  const smokeNow = 1_800_000_000_000
+  const expanded = new Set(['empty'])
+  const snapshot = {
+    status: 'ready',
+    rows: [
+      { id: 'measured', label: 'Measured', createdAt: smokeNow - 1_000, outcome: 'completed' },
+      { id: 'empty', label: 'Empty', createdAt: smokeNow - 1_000, outcome: 'completed' },
+    ],
+    language: 'en', sessionId: 'parent', historyWindow: { truncated: false, earliestTime: null }, observedAt: smokeNow,
+    busy: {}, backgroundTimeoutMs: 3_600_000, expanded: {},
+  }
+  const agyController = {
+    subscribe: () => () => {}, getSnapshot: () => snapshot, open() {}, close() {}, refresh() {},
+    isExpanded: (_sessionId, id) => expanded.has(id),
+    toggleExpanded: (_sessionId, id) => { if (expanded.has(id)) expanded.delete(id); else expanded.add(id) },
+    settlementBody: (_sessionId, id) => id === 'measured' ? ['[agy · smoke-model · 0.8s · high · 12 tokens · 2 tool calls]', 'answer body'] : [],
+  }
+  nodes.length = 0
+  collect(agyElement.type({ controller: agyController }))
+  assert.ok(nodes.some(node => node.type === 'dl', 'metric grid must render'))
+  assert.ok(nodes.some(node => node.type === 'dd' && node.props.children === '12'))
+  assert.ok(nodes.some(node => node.type === 'dd' && node.props.children === '2'))
+  assert.ok(nodes.some(node => node.type === 'p' && Array.isArray(node.props.children) && node.props.children.join('') === 'Elapsed: 0.8s'))
+  assert.ok(nodes.some(node => node.type === 'p' && node.props.children === 'No settlement details'))
+  assert.ok(!nodes.some(node => node.props?.children === 'answer body'))
+  const expand = nodes.find(node => node.type === 'HostButton' && node.props['aria-label'] === 'View result Measured')
+  expand.props.onClick()
+  nodes.length = 0
+  collect(agyElement.type({ controller: agyController }))
+  assert.ok(nodes.some(node => node.props?.children === 'answer body'), 'expansion must reveal the cached settlement body')
+}
+
 console.log('Client state and compiled slot/component checks passed (patches, draft lifetime, confirmations, failures, fields, launcher effect, scoped styles and disposal).')

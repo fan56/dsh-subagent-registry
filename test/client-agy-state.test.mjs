@@ -266,6 +266,117 @@ const broken = new AgyController({
 }, 'en')
 await broken.load(false)
 assert.match(broken.getSnapshot().error, /Could not read settlement notices: page offline/)
+// --- H6.1: an older session finishing must not release the newer session's load lock. ---
+{
+  let session = 's1'
+  const releases = new Map()
+  const pageCalls = []
+  const raceController = new AgyController({
+    currentSessionId: () => session,
+    catalog: id => [external(id)],
+    page: id => new Promise(resolve => { pageCalls.push(id); releases.set(id, resolve) }),
+    refresh: async () => {},
+    interrupt: async () => ({ ok: true }),
+    subscribe: noop,
+  }, 'en')
+  const first = raceController.load(false)
+  session = 's2'
+  const second = raceController.load(false)
+  assert.deepEqual(pageCalls, ['s1', 's2'])
+  releases.get('s1')(page([]))
+  await first
+  const duplicate = raceController.load(false)
+  assert.deepEqual(pageCalls, ['s1', 's2'], 'stale finally must not clear the s2 lock')
+  releases.get('s2')(page([]))
+  await Promise.all([second, duplicate])
+  assert.equal(raceController.getSnapshot().sessionId, 's2')
+  raceController.dispose()
+}
+
+// --- H6.2/M1: a failed page keeps the same session's last successful window and snapshot facts. ---
+{
+  const realNow = Date.now
+  Date.now = () => NOW
+  let failPage = false
+  const historyController = new AgyController({
+    currentSessionId: () => 'parent',
+    catalog: () => [external('outside', NOW - 1_000)],
+    page: async () => {
+      if (failPage) throw new Error('page offline')
+      return page([], true, NOW - 500)
+    },
+    refresh: async () => {},
+    interrupt: async () => ({ ok: true }),
+    subscribe: noop,
+  }, 'en')
+  await historyController.load(false)
+  const before = historyController.getSnapshot()
+  assert.equal(before.sessionId, 'parent')
+  assert.deepEqual(before.historyWindow, { truncated: true, earliestTime: NOW - 500 })
+  assert.equal(before.observedAt, NOW)
+  assert.equal(before.rows[0].outcome, 'unknown')
+  failPage = true
+  await historyController.load(false)
+  const after = historyController.getSnapshot()
+  assert.equal(after.rows[0].outcome, 'unknown', 'window-outside unknown must not regress to running')
+  assert.deepEqual(after.historyWindow, before.historyWindow)
+  assert.match(after.error, /Could not read settlement notices: page offline/)
+  historyController.dispose()
+  Date.now = realNow
+}
+
+// --- H6.3: switching sessions, including through no session, clears skip metadata and notices. ---
+{
+  let session = 'parent'
+  let pageCalls = 0
+  const switchController = new AgyController({
+    currentSessionId: () => session,
+    catalog: () => [external('child')],
+    page: async () => { pageCalls++; return page([settled('child', 'completed')]) },
+    refresh: async () => {},
+    interrupt: async () => ({ ok: false, error: 'denied' }),
+    subscribe: noop,
+  }, 'en')
+  await switchController.load(false)
+  await switchController.stop('child')
+  assert.match(switchController.getSnapshot().notice, /Failed to stop child/)
+  session = 'other'
+  await switchController.load(false)
+  assert.equal(switchController.getSnapshot().notice, undefined, 'old session notice must not leak')
+  assert.equal(switchController.getSnapshot().sessionId, 'other')
+  session = undefined
+  await switchController.load(false)
+  assert.deepEqual(switchController.getSnapshot().rows, [])
+  assert.equal(switchController.getSnapshot().sessionId, undefined)
+  assert.equal(switchController.getSnapshot().historyWindow, undefined)
+  assert.equal(switchController.getSnapshot().notice, undefined)
+  const callsBeforeReturn = pageCalls
+  session = 'parent'
+  await switchController.load(false)
+  assert.equal(pageCalls, callsBeforeReturn + 1, 'empty rows must not let canSkipPage skip the returning session')
+  assert.equal(switchController.getSnapshot().rows[0].outcome, 'completed')
+  switchController.dispose()
+}
+
+// --- H3: server language updates controller-rendered feedback without remounting. ---
+{
+  const languageController = new AgyController({
+    currentSessionId: () => 'parent',
+    catalog: () => [external('child')],
+    settlements: async () => { throw new Error('offline') },
+    refresh: async () => {},
+    interrupt: async () => ({ ok: false, error: 'denied' }),
+    subscribe: noop,
+  }, 'en')
+  languageController.setLanguage('zh')
+  assert.equal(languageController.getSnapshot().language, 'zh')
+  await languageController.load(false)
+  assert.match(languageController.getSnapshot().error, /结算消息读取失败：offline/)
+  await languageController.stop('child')
+  assert.match(languageController.getSnapshot().notice, /停止 child 失败：denied/)
+  languageController.dispose()
+}
+
 for (const controller of [expansionController, skipController, windowController, notTruncated, legacyController, broken]) controller.dispose()
 
 console.log('Agy panel controller checks passed (expansion isolation, stale responses, stop, page skipping, timeout, window, legacy fallback).')

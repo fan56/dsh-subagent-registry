@@ -8,8 +8,6 @@ import styles from './AgyPage.module.css'
 
 export interface AgyPageProps {
   controller: AgyController
-  currentSessionId: () => string | undefined
-  historyWindow?: () => AgyHistoryWindow | undefined
 }
 
 /** Catalog `createdAt` is real on web; render it as a coarse relative age. */
@@ -23,10 +21,11 @@ function createdAgo(createdAt: number, now: number, t: AgyStrings): string {
 }
 
 function duration(ms: number): string {
-  const seconds = Math.max(0, Math.floor(ms / 1_000))
-  if (seconds < 60) return `${seconds}s`
-  const minutes = Math.floor(seconds / 60)
-  if (minutes < 60) return `${minutes}m ${seconds % 60}s`
+  const seconds = Math.max(0, ms / 1_000)
+  if (seconds < 60) return `${seconds.toFixed(1)}s`
+  const wholeSeconds = Math.floor(seconds)
+  const minutes = Math.floor(wholeSeconds / 60)
+  if (minutes < 60) return `${minutes}m ${(seconds - minutes * 60).toFixed(1)}s`
   return `${Math.floor(minutes / 60)}h ${minutes % 60}m`
 }
 
@@ -39,9 +38,9 @@ function resultHeader(controller: AgyController, sessionId: string | undefined, 
   return null
 }
 
-function unknownText(row: AgyStatusRow, now: number, timeoutMs: number, history: AgyHistoryWindow | undefined, t: AgyStrings): string {
+function unknownText(row: AgyStatusRow, observedAt: number, timeoutMs: number, history: AgyHistoryWindow | undefined, t: AgyStrings): string {
   if (history?.truncated === true && history.earliestTime !== null && row.createdAt < history.earliestTime) return t.unknownOutsideHistory
-  if (now > row.createdAt + timeoutMs + AGY_STALE_GRACE_MS) return t.unknownClosed
+  if (observedAt > row.createdAt + timeoutMs + AGY_STALE_GRACE_MS) return t.unknownClosed
   return t.unknownOutsideHistory
 }
 
@@ -73,7 +72,7 @@ function Metrics({ row, header, now, t }: { row: AgyStatusRow; header: ParsedAgy
   </>
 }
 
-export function AgyPage({ controller, currentSessionId, historyWindow }: AgyPageProps) {
+export function AgyPage({ controller }: AgyPageProps) {
   const state = useSyncExternalStore(controller.subscribe, controller.getSnapshot)
   const t = agyStringsFor(state.language)
   const id = useId()
@@ -81,9 +80,9 @@ export function AgyPage({ controller, currentSessionId, historyWindow }: AgyPage
     controller.open()
     return () => controller.close()
   }, [controller])
-  const now = Date.now()
+  const now = state.observedAt
   const loading = state.status === 'loading'
-  const sessionId = currentSessionId()
+  const sessionId = state.sessionId
 
   return <section className={styles.page} aria-label={t.title} aria-busy={loading}>
     <div className={styles.content}>
@@ -130,7 +129,7 @@ export function AgyPage({ controller, currentSessionId, historyWindow }: AgyPage
                     </div>
                     <span className={styles.identifier}>{row.id}</span>
                     <span className={styles.hint}>{createdAgo(row.createdAt, now, t)}</span>
-                    {row.outcome === 'unknown' && <span className={styles.hint}>{unknownText(row, now, state.backgroundTimeoutMs, historyWindow?.(), t)}</span>}
+                    {row.outcome === 'unknown' && <span className={styles.hint}>{unknownText(row, now, state.backgroundTimeoutMs, state.historyWindow, t)}</span>}
                   </div>
                 </div>
                 <Metrics row={row} header={header} now={now} t={t} />
@@ -142,7 +141,7 @@ export function AgyPage({ controller, currentSessionId, historyWindow }: AgyPage
                 >
                   {body.length > 0
                     ? body.map((text, index) => <p key={`${index}-${text.slice(0, 24)}`} style={{ margin: index === 0 ? 0 : '8px 0 0' }}>{text}</p>)
-                    : <p style={{ margin: 0 }}>{t.shownAfterSettlement}</p>}
+                    : <p style={{ margin: 0 }}>{t.noSettlementDetails}</p>}
                 </div>}
               </div>
               <div className={styles.actions} role="group" aria-label={t.title}>

@@ -1,4 +1,4 @@
-import { createElement, useEffect, useState } from 'react'
+import { createElement, useEffect, useRef, useState, type KeyboardEvent } from 'react'
 import type { Context } from '@deepseek-ai/cordis'
 import type { MainPanelId } from '@deepseek-ai/dsh-client-ui-layout/client'
 import type {} from '@deepseek-ai/dsh-client-ui-sidebar/client'
@@ -11,7 +11,7 @@ import { PresetsPage } from './PresetsPage.tsx'
 import { PresetsController, type PresetsClient } from './presets-state.ts'
 import { AgyPage } from './AgyPage.tsx'
 import { AGY_LIST_TIMEOUT_FIELD, AgyController, type AgyClient, type AgySettlementPage } from './agy-state.ts'
-import { parseSettlement, type AgyCatalogRow, type AgyHistoryWindow, type AgySettlement } from './agy-status.ts'
+import { parseSettlement, type AgyCatalogRow, type AgySettlement } from './agy-status.ts'
 import { agyStringsFor, LANGUAGES } from './strings.ts'
 
 // Supplied by build-client.mjs inside the ModuleLoader factory, never a global stylesheet.
@@ -30,8 +30,6 @@ interface PanelVisibility {
 export interface SubagentPageProps extends PanelVisibility {
   controller: PresetsController
   agyController: AgyController
-  currentSessionId: () => string | undefined
-  historyWindow: () => AgyHistoryWindow | undefined
 }
 
 export function SubagentIcon({ size }: { size?: number }) {
@@ -91,7 +89,6 @@ async function readSettlementPage(ctx: Context & { readonly connection: Connecti
 /** Adapt the injected host services to the narrow face AgyController consumes. */
 function agyClientOf(
   ctx: Context & { readonly connection: ConnectionHandle },
-  onPage: (sessionId: string, page: AgySettlementPage) => void,
   backgroundTimeoutMs: () => number | undefined,
 ): AgyClient {
   return {
@@ -110,9 +107,7 @@ function agyClientOf(
       return rows
     },
     async page(sessionId) {
-      const page = await readSettlementPage(ctx, sessionId)
-      if (currentSessionIdOf(ctx) === sessionId) onPage(sessionId, page)
-      return page
+      return readSettlementPage(ctx, sessionId)
     },
     async settlements(sessionId) {
       return (await readSettlementPage(ctx, sessionId)).settlements
@@ -132,23 +127,44 @@ function agyClientOf(
 }
 
 /** Single sidebar entry with two accessible tabs; PresetsPage stays unchanged. */
-export function SubagentPage({ controller, agyController, currentSessionId, historyWindow, showPresets, showAgy, language }: SubagentPageProps) {
-  const [active, setActive] = useState<'presets' | 'agy'>(showPresets ? 'presets' : 'agy')
+export function SubagentPage({ controller, agyController, showPresets, showAgy, language }: SubagentPageProps) {
+  type TabKey = 'presets' | 'agy'
+  const [active, setActive] = useState<TabKey>(showPresets ? 'presets' : 'agy')
+  const [focusedTab, setFocusedTab] = useState<TabKey>()
+  const tabRefs = useRef<Partial<Record<TabKey, HTMLElement | null>>>({})
   useEffect(() => {
     if (active === 'presets' && !showPresets) setActive('agy')
     if (active === 'agy' && !showAgy) setActive('presets')
   }, [active, showPresets, showAgy])
   if (!showPresets && !showAgy) return null
   const t = agyStringsFor(language)
-  const tab = (key: 'presets' | 'agy', label: string) => createElement('button', {
+  const tabKeys: TabKey[] = []
+  if (showPresets) tabKeys.push('presets')
+  if (showAgy) tabKeys.push('agy')
+  const tab = (key: TabKey, label: string) => createElement('button', {
     key,
     type: 'button',
     role: 'tab',
     id: `${PANEL_ID}-${key}-tab`,
     'aria-selected': active === key,
-    'aria-controls': `${PANEL_ID}-${key}-panel`,
+    'aria-controls': active === key ? `${PANEL_ID}-${key}-panel` : undefined,
     tabIndex: active === key ? 0 : -1,
+    ref: button => { tabRefs.current[key] = button },
+    onFocus: () => setFocusedTab(key),
+    onBlur: () => setFocusedTab(current => current === key ? undefined : current),
     onClick: () => setActive(key),
+    onKeyDown: (event: KeyboardEvent<HTMLButtonElement>) => {
+      const index = tabKeys.indexOf(key)
+      let next: TabKey | undefined
+      if (event.key === 'ArrowRight') next = tabKeys[(index + 1) % tabKeys.length]
+      else if (event.key === 'ArrowLeft') next = tabKeys[(index - 1 + tabKeys.length) % tabKeys.length]
+      else if (event.key === 'Home') next = tabKeys[0]
+      else if (event.key === 'End') next = tabKeys.at(-1)
+      if (next === undefined) return
+      event.preventDefault()
+      setActive(next)
+      tabRefs.current[next]?.focus()
+    },
     style: {
       appearance: 'none',
       border: 0,
@@ -159,6 +175,8 @@ export function SubagentPage({ controller, agyController, currentSessionId, hist
       fontSize: 13,
       padding: '8px 4px',
       cursor: 'pointer',
+      outline: focusedTab === key ? '2px solid var(--dsw-focus-ring-color, var(--dsw-alias-brand-primary))' : undefined,
+      outlineOffset: focusedTab === key ? 2 : undefined,
     },
   }, label)
   return createElement('div', { style: { display: 'flex', flexDirection: 'column', height: '100%', minWidth: 0 } },
@@ -166,14 +184,14 @@ export function SubagentPage({ controller, agyController, currentSessionId, hist
       showPresets && tab('presets', t.tabPresets),
       showAgy && tab('agy', t.tabAgy),
     ),
-    createElement('div', {
-      role: 'tabpanel', id: `${PANEL_ID}-presets-panel`, 'aria-labelledby': `${PANEL_ID}-presets-tab`, hidden: active !== 'presets',
+    active === 'presets' && showPresets && createElement('div', {
+      role: 'tabpanel', id: `${PANEL_ID}-presets-panel`, 'aria-labelledby': `${PANEL_ID}-presets-tab`,
       style: { flex: 1, minHeight: 0, minWidth: 0 },
-    }, active === 'presets' && showPresets ? createElement(PresetsPage, { controller }) : null),
-    createElement('div', {
-      role: 'tabpanel', id: `${PANEL_ID}-agy-panel`, 'aria-labelledby': `${PANEL_ID}-agy-tab`, hidden: active !== 'agy',
+    }, createElement(PresetsPage, { controller })),
+    active === 'agy' && showAgy && createElement('div', {
+      role: 'tabpanel', id: `${PANEL_ID}-agy-panel`, 'aria-labelledby': `${PANEL_ID}-agy-tab`,
       style: { flex: 1, minHeight: 0, minWidth: 0 },
-    }, active === 'agy' && showAgy ? createElement(AgyPage, { controller: agyController, currentSessionId, historyWindow }) : null),
+    }, createElement(AgyPage, { controller: agyController })),
   )
 }
 
@@ -194,13 +212,7 @@ export function apply(ctx: Context & { readonly connection: ConnectionHandle }):
   const browserLanguage = typeof navigator === 'undefined' ? undefined : navigator.language
   const fallbackLanguage: Language = browserLanguage?.toLowerCase().startsWith('en') ? 'en' : 'zh'
   let agyBackgroundTimeoutMs: number | undefined
-  let historyWindow: AgyHistoryWindow | undefined
-  let historyWindowSessionId: string | undefined
-  const currentSessionId = () => currentSessionIdOf(ctx)
-  const agyController = new AgyController(agyClientOf(ctx, (sessionId, page) => {
-    historyWindowSessionId = sessionId
-    historyWindow = { truncated: page.hasMore, earliestTime: page.earliestTime }
-  }, () => agyBackgroundTimeoutMs), fallbackLanguage)
+  const agyController = new AgyController(agyClientOf(ctx, () => agyBackgroundTimeoutMs), fallbackLanguage)
 
   ctx.effect(() => {
     const style = document.createElement('style')
@@ -225,8 +237,7 @@ export function apply(ctx: Context & { readonly connection: ConnectionHandle }):
       const disposeMain = ctx.slots.inject('main', () => ctx.slots.register({
         name: 'main', key: PANEL_ID,
         inject: () => ({
-          controller, agyController, currentSessionId,
-          historyWindow: () => currentSessionIdOf(ctx) === historyWindowSessionId ? historyWindow : undefined,
+          controller, agyController,
           showPresets: visibility.showPresets, showAgy: visibility.showAgy, language: visibility.language,
         }),
       }, SubagentPage))
@@ -244,11 +255,13 @@ export function apply(ctx: Context & { readonly connection: ConnectionHandle }):
         if (reply.ok) {
           const supplied = reply.value[AGY_LIST_TIMEOUT_FIELD]
           agyBackgroundTimeoutMs = typeof supplied === 'number' && Number.isFinite(supplied) ? supplied : undefined
-          const language = reply.value.language
+          const suppliedLanguage = reply.value.language
+          const language = suppliedLanguage && (LANGUAGES as readonly string[]).includes(suppliedLanguage) ? suppliedLanguage : fallbackLanguage
+          agyController.setLanguage(language)
           visibility = {
             showPresets: reply.value.sidebar?.presets !== false,
             showAgy: reply.value.sidebar?.agy !== false,
-            language: language && (LANGUAGES as readonly string[]).includes(language) ? language : fallbackLanguage,
+            language,
           }
         }
       } catch {

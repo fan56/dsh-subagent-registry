@@ -575,6 +575,7 @@ export interface AgyStrings {
   viewDetails: string
   collapse: string
   shownAfterSettlement: string
+  noSettlementDetails: string
   unknownClosed: string
   unknownOutsideHistory: string
   stop: string
@@ -610,6 +611,7 @@ const agyZh: AgyStrings = {
   viewDetails: '查看详情',
   collapse: '收起',
   shownAfterSettlement: '结算后显示',
+  noSettlementDetails: '无详情内容',
   unknownClosed: '未收到结算，父会话可能已关闭。',
   unknownOutsideHistory: '结算记录不在已加载的历史里，状态未知。',
   stop: '停止',
@@ -645,6 +647,7 @@ const agyEn: AgyStrings = {
   viewDetails: 'View details',
   collapse: 'Collapse',
   shownAfterSettlement: 'Shown after settlement',
+  noSettlementDetails: 'No settlement details',
   unknownClosed: 'No settlement was received; the parent Session may be closed.',
   unknownOutsideHistory: 'The settlement is outside the loaded history, so the status is unknown.',
   stop: 'Stop',
