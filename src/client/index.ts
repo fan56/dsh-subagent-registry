@@ -19,6 +19,8 @@ declare const __PRESETS_CSS__: string
 declare const __AGY_CSS__: string
 export const PANEL_ID = 'subagent-presets' as MainPanelId
 export const PANEL_LABEL = '子智能体'
+/** Visibility re-read rhythm, aligned with the agy controller's own background poll. */
+const RESYNC_MS = 3_000
 export const inject = ['slots', 'layout', 'connection', 'remote', 'remote.session', 'remote.subagents', 'sessions']
 
 interface PanelVisibility {
@@ -27,9 +29,15 @@ interface PanelVisibility {
   language: Language
 }
 
+export type SubagentTab = 'presets' | 'agy'
+
 export interface SubagentPageProps extends PanelVisibility {
   controller: PresetsController
   agyController: AgyController
+  /** Tab to start on after a conditional re-registration; kept outside the panel so a remount does not lose it. */
+  initialActive?: SubagentTab
+  /** Reports the active tab back to the registration effect for the next remount. */
+  onActiveChange?: (tab: SubagentTab) => void
 }
 
 export function SubagentIcon({ size }: { size?: number }) {
@@ -127,14 +135,20 @@ function agyClientOf(
 }
 
 /** Single sidebar entry with two accessible tabs; PresetsPage stays unchanged. */
-export function SubagentPage({ controller, agyController, showPresets, showAgy, language }: SubagentPageProps) {
-  type TabKey = 'presets' | 'agy'
-  const [active, setActive] = useState<TabKey>(showPresets ? 'presets' : 'agy')
+export function SubagentPage({ controller, agyController, showPresets, showAgy, language, initialActive, onActiveChange }: SubagentPageProps) {
+  type TabKey = SubagentTab
+  const resolveActive = (wanted: TabKey): TabKey => {
+    if (wanted === 'presets' && !showPresets) return showAgy ? 'agy' : 'presets'
+    if (wanted === 'agy' && !showAgy) return showPresets ? 'presets' : 'agy'
+    return wanted
+  }
+  const [active, setActive] = useState<TabKey>(() => resolveActive(initialActive ?? (showPresets ? 'presets' : 'agy')))
   const [focusedTab, setFocusedTab] = useState<TabKey>()
   const tabRefs = useRef<Partial<Record<TabKey, HTMLElement | null>>>({})
+  const choose = (next: TabKey): void => { setActive(next); onActiveChange?.(next) }
   useEffect(() => {
-    if (active === 'presets' && !showPresets) setActive('agy')
-    if (active === 'agy' && !showAgy) setActive('presets')
+    const next = resolveActive(active)
+    if (next !== active) { setActive(next); onActiveChange?.(next) }
   }, [active, showPresets, showAgy])
   if (!showPresets && !showAgy) return null
   const t = agyStringsFor(language)
@@ -152,7 +166,7 @@ export function SubagentPage({ controller, agyController, showPresets, showAgy, 
     ref: button => { tabRefs.current[key] = button },
     onFocus: () => setFocusedTab(key),
     onBlur: () => setFocusedTab(current => current === key ? undefined : current),
-    onClick: () => setActive(key),
+    onClick: () => choose(key),
     onKeyDown: (event: KeyboardEvent<HTMLButtonElement>) => {
       const index = tabKeys.indexOf(key)
       let next: TabKey | undefined
@@ -162,7 +176,7 @@ export function SubagentPage({ controller, agyController, showPresets, showAgy, 
       else if (event.key === 'End') next = tabKeys.at(-1)
       if (next === undefined) return
       event.preventDefault()
-      setActive(next)
+      choose(next)
       tabRefs.current[next]?.focus()
     },
     style: {
@@ -231,47 +245,98 @@ export function apply(ctx: Context & { readonly connection: ConnectionHandle }):
 
   ctx.effect(() => {
     let disposed = false
-    const cleanups: (() => void)[] = []
-    const register = (visibility: PanelVisibility): void => {
+    let poll: ReturnType<typeof setInterval> | undefined
+    let registered = false
+    let disposers: (() => void)[] = []
+    let activeTab: SubagentTab = 'presets'
+    let visibility: PanelVisibility = { showPresets: true, showAgy: true, language: fallbackLanguage }
+    let appliedKey: string | undefined
+    const keyOf = (value: PanelVisibility): string => `${value.showPresets}:${value.showAgy}`
+
+    const unregisterAll = (): void => {
+      for (; disposers.length > 0;) disposers.pop()?.()
+      registered = false
+      appliedKey = undefined
+    }
+
+    /** dsh-context conditionalRegister: when the visible tab set moves, drop every slot and rebuild. */
+    const register = (): void => {
       if (disposed || !visibility.showPresets && !visibility.showAgy) return
       const disposeMain = ctx.slots.inject('main', () => ctx.slots.register({
         name: 'main', key: PANEL_ID,
         inject: () => ({
           controller, agyController,
           showPresets: visibility.showPresets, showAgy: visibility.showAgy, language: visibility.language,
+          initialActive: activeTab,
+          onActiveChange: (tab: SubagentTab) => { activeTab = tab },
         }),
       }, SubagentPage))
-      if (typeof disposeMain === 'function') cleanups.push(disposeMain)
+      if (typeof disposeMain === 'function') disposers.push(disposeMain)
       const disposeSidebar = ctx.slots.inject('sidebar.panellist', () => ctx.slots.register({
         name: 'sidebar.panellist', id: PANEL_ID, label: PANEL_LABEL, order: 50,
       }, SubagentIcon))
-      if (typeof disposeSidebar === 'function') cleanups.push(disposeSidebar)
+      if (typeof disposeSidebar === 'function') disposers.push(disposeSidebar)
+      registered = true
+      appliedKey = keyOf(visibility)
     }
-    void (async () => {
-      let visibility: PanelVisibility = { showPresets: true, showAgy: true, language: fallbackLanguage }
+
+    const sync = (next: PanelVisibility): void => {
+      if (disposed) return
+      const nextKey = keyOf(next)
+      if (registered && appliedKey === nextKey) { visibility = next; return }
+      if (registered) unregisterAll()
+      visibility = next
+      register()
+    }
+
+    /** Live timeout/language are refreshed on every read; `sidebar` is the registration fact. */
+    const readFacts = (value: SubagentList): PanelVisibility => {
+      const supplied = value[AGY_LIST_TIMEOUT_FIELD]
+      agyBackgroundTimeoutMs = typeof supplied === 'number' && Number.isFinite(supplied) ? supplied : undefined
+      const suppliedLanguage = value.language
+      const language = suppliedLanguage && (LANGUAGES as readonly string[]).includes(suppliedLanguage) ? suppliedLanguage : fallbackLanguage
+      agyController.setLanguage(language)
+      return {
+        showPresets: value.sidebar?.presets !== false,
+        showAgy: value.sidebar?.agy !== false,
+        language,
+      }
+    }
+
+    const resync = async (): Promise<void> => {
+      if (disposed) return
       try {
-        // Bootstrap once before registration. Missing fields and failed reads retain current behavior.
         const reply = await client.call<SubagentList>('list', null)
-        if (reply.ok) {
-          const supplied = reply.value[AGY_LIST_TIMEOUT_FIELD]
-          agyBackgroundTimeoutMs = typeof supplied === 'number' && Number.isFinite(supplied) ? supplied : undefined
-          const suppliedLanguage = reply.value.language
-          const language = suppliedLanguage && (LANGUAGES as readonly string[]).includes(suppliedLanguage) ? suppliedLanguage : fallbackLanguage
-          agyController.setLanguage(language)
-          visibility = {
-            showPresets: reply.value.sidebar?.presets !== false,
-            showAgy: reply.value.sidebar?.agy !== false,
-            language,
-          }
-        }
+        if (reply.ok && !disposed) sync(readFacts(reply.value))
+      } catch {
+        // A failed re-read keeps the last known visibility rather than tearing down the entry.
+      }
+    }
+
+    void (async () => {
+      // First frame keeps the fail-open bootstrap: a failed read or a reply
+      // without `sidebar` still registers both tabs.
+      let initial: PanelVisibility = { showPresets: true, showAgy: true, language: fallbackLanguage }
+      try {
+        const reply = await client.call<SubagentList>('list', null)
+        if (reply.ok) initial = readFacts(reply.value)
       } catch {
         // A failed bootstrap must not block this or any other client feature.
       }
-      if (!disposed) register(visibility)
+      if (disposed) return
+      visibility = initial
+      sync(initial)
+      // The agy poll only runs while its tab is mounted, and the whole entry can
+      // unregister, so recovery needs an independent lightweight list reader.
+      if (typeof setInterval === 'function') {
+        poll = setInterval(() => { void resync() }, RESYNC_MS)
+        ;(poll as unknown as { unref?: () => void } | undefined)?.unref?.()
+      }
     })()
     return () => {
       disposed = true
-      for (const cleanup of cleanups.reverse()) cleanup()
+      if (poll !== undefined) clearInterval(poll)
+      unregisterAll()
     }
-  }, 'subagent-presets: bootstrapped tabbed registration')
+  }, 'subagent-presets: live conditional tabbed registration')
 }

@@ -464,3 +464,160 @@ function shallowNodes(tree) {
 }
 
 console.log('Client state and compiled slot/component checks passed (patches, draft lifetime, confirmations, failures, fields, launcher effect, scoped styles and disposal).')
+
+// --- Live sidebar visibility: conditional registration following `list.sidebar` (A6/A7). ---
+// The vm sandbox above has no timers, so this harness supplies a manually ticked
+// interval to drive the resync path deterministically without waiting 3 seconds.
+function mountLive({ sidebar = { presets: true, agy: true }, failBootstrap = false } = {}) {
+  const cleanups = []
+  const registrations = new Map()
+  const timers = new Map()
+  let timerSeq = 0
+  let listCalls = 0
+  let next = { ...list, language: 'zh', sidebar }
+  let hookIndex = 0
+  const states = []
+  const refs = []
+  const reactStub = {
+    createElement,
+    useState(initial) {
+      const index = hookIndex++
+      if (!(index in states)) states[index] = typeof initial === 'function' ? initial() : initial
+      return [states[index], value => { states[index] = typeof value === 'function' ? value(states[index]) : value }]
+    },
+    useEffect() {},
+    useRef(initial) {
+      const index = hookIndex++
+      if (!(index in refs)) refs[index] = { current: initial }
+      return refs[index]
+    },
+    useSyncExternalStore: (_subscribe, snapshot) => snapshot(),
+    useId: () => 'live-tab',
+  }
+  const ctx = {
+    effect(effect) { const dispose = effect(); if (typeof dispose === 'function') cleanups.push(dispose) },
+    slots: {
+      inject(_slot, callback) { const dispose = callback(); if (typeof dispose === 'function') cleanups.push(dispose); return dispose },
+      register(options, component) {
+        const key = `${options.name}:${options.key ?? options.id ?? ''}`
+        registrations.set(key, { options, component })
+        return () => registrations.delete(key)
+      },
+    },
+    layout: { selectPanel() {} },
+    sessions: { list: { getSnapshot: () => ({ ids: [], byId: {}, projectionsBySession: {} }), subscribe: () => () => {} }, async refreshProjections() {} },
+    connection: { rpc: { async call(_channel, endpoint) {
+      assert.equal(endpoint, 'subagent-presets/list')
+      listCalls++
+      if (failBootstrap && listCalls === 1) throw new Error('bootstrap offline')
+      return { ok: true, value: { ok: true, value: next } }
+    } } },
+    remote: {},
+  }
+  const sandbox = {
+    __PRESETS_CSS__: css, __AGY_CSS__: '', document,
+    setInterval(callback) { const id = ++timerSeq; timers.set(id, callback); return id },
+    clearInterval(id) { timers.delete(id) },
+    require(id) {
+      if (id === 'react') return reactStub
+      if (id === 'react/jsx-runtime') return { jsx: element, jsxs: element, Fragment: 'Fragment' }
+      if (id === '@deepseek-ai/dsh-client-ui-primitives') return { Button: 'HostButton', Input: 'HostInput', Modal: 'HostModal' }
+      throw new Error(`Unexpected bundled dependency ${id}`)
+    },
+  }
+  sandbox.module = { exports: {} }
+  sandbox.exports = sandbox.module.exports
+  runInNewContext(js, sandbox)
+  sandbox.module.exports.apply(ctx)
+  const main = () => registrations.get('main:subagent-presets')
+  const tabs = () => shallowNodes(main().component(main().options.inject())).filter(node => node.props?.role === 'tab').map(node => node.props.children)
+  return {
+    registrations,
+    async ready() { await new Promise(resolve => setImmediate(resolve)) },
+    tick() { for (const callback of [...timers.values()]) callback() },
+    setSidebar(value) { next = { ...next, sidebar: value } },
+    injected: () => main()?.options.inject(),
+    tabs,
+    activePanel() { return shallowNodes(main().component(main().options.inject())).find(node => node.props?.role === 'tabpanel')?.props.id },
+    listCalls: () => listCalls,
+    timerCount: () => timers.size,
+    dispose() { for (const cleanup of cleanups.reverse()) cleanup() },
+  }
+}
+
+{
+  const live = mountLive({ sidebar: { presets: true, agy: true } })
+  await live.ready()
+  assert.equal(live.registrations.has('main:subagent-presets'), true)
+  assert.equal(live.registrations.has('sidebar.panellist:subagent-presets'), true)
+  const firstMain = live.registrations.get('main:subagent-presets')
+
+  // agy=false: tab2 is dropped while the single entry stays.
+  live.setSidebar({ presets: true, agy: false })
+  live.tick()
+  await new Promise(resolve => setImmediate(resolve))
+  assert.notEqual(live.registrations.get('main:subagent-presets'), firstMain, 'a visibility change must rebuild the registration')
+  assert.equal(live.injected().showAgy, false)
+  assert.deepEqual(live.tabs(), ['子智能体'])
+
+  // agy=true: tab2 is registered again.
+  live.setSidebar({ presets: true, agy: true })
+  live.tick()
+  await new Promise(resolve => setImmediate(resolve))
+  assert.equal(live.injected().showAgy, true)
+  assert.deepEqual(live.tabs(), ['子智能体', '外部任务'])
+
+  // The active tab is remembered across a conditional re-registration.
+  live.injected().onActiveChange('agy')
+  live.setSidebar({ presets: false, agy: true })
+  live.tick()
+  await new Promise(resolve => setImmediate(resolve))
+  assert.equal(live.activePanel(), 'subagent-presets-agy-panel', 'active tab survives the tab-set change')
+
+  // Both false: even the sidebar entry is unregistered.
+  live.setSidebar({ presets: false, agy: false })
+  live.tick()
+  await new Promise(resolve => setImmediate(resolve))
+  assert.equal(live.registrations.has('main:subagent-presets'), false, 'both tabs hidden unregisters the main panel')
+  assert.equal(live.registrations.has('sidebar.panellist:subagent-presets'), false, 'both tabs hidden unregisters the sidebar entry')
+
+  // Any recovery rebuilds the whole entry.
+  live.setSidebar({ presets: true, agy: false })
+  live.tick()
+  await new Promise(resolve => setImmediate(resolve))
+  assert.equal(live.registrations.has('main:subagent-presets'), true)
+  assert.equal(live.registrations.has('sidebar.panellist:subagent-presets'), true)
+  assert.deepEqual(live.tabs(), ['子智能体'])
+  live.dispose()
+  assert.equal(live.registrations.size, 0)
+  assert.equal(live.timerCount(), 0)
+}
+
+// Bootstrap fail-open is unchanged, and live sync takes over on the next read.
+{
+  const live = mountLive({ failBootstrap: true })
+  await live.ready()
+  assert.equal(live.injected().showPresets, true, 'failed bootstrap keeps the presets tab')
+  assert.equal(live.injected().showAgy, true, 'failed bootstrap keeps the agy tab')
+  assert.equal(live.registrations.has('sidebar.panellist:subagent-presets'), true)
+  live.setSidebar({ presets: true, agy: false })
+  live.tick()
+  await new Promise(resolve => setImmediate(resolve))
+  assert.equal(live.injected().showAgy, false, 'live sync takes over after a fail-open bootstrap')
+  live.dispose()
+}
+
+// Disposing while a resync is in flight must not leave a registration or timer behind.
+{
+  const live = mountLive({ sidebar: { presets: true, agy: true } })
+  await live.ready()
+  live.setSidebar({ presets: false, agy: false })
+  live.tick()
+  live.dispose()
+  await new Promise(resolve => setImmediate(resolve))
+  assert.equal(live.registrations.size, 0, 'in-flight resync must not re-register after dispose')
+  assert.equal(live.timerCount(), 0, 'dispose clears the resync timer')
+  assert.equal(live.listCalls(), 2, 'no list read is issued after dispose')
+}
+
+console.log('Live conditional sidebar registration checks passed (tab toggling, recovery, fail-open and disposal).')
