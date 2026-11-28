@@ -111,6 +111,7 @@ async function harness(options = {}) {
       return agyRow()
     },
     getAgyBackgroundTimeoutMs: () => 600000,
+    isPresetsTabVisible: () => true,
     isAgyTabVisible: () => true,
   }
   const switchDeps = {
@@ -143,8 +144,21 @@ async function harness(options = {}) {
     // sit beside ok; failures keep their PresetReply code/field/error shape.
     return reply.ok ? { ok: true, ...reply.value } : reply
   }
+  const callList = async () => {
+    const listHandler = handlers.get('/api/subagent-presets/list')
+    assert(listHandler, 'list endpoint must be registered')
+    const request = new Request('http://localhost/api/subagent-presets/list', {
+      method: 'POST', headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ type: 'client-request', rpcId: randomUUID(), method: 'subagent-presets/list', payload: null }),
+    })
+    const response = await listHandler.fetch(request)
+    assert.equal(response.status, 200)
+    const envelope = await response.json()
+    const reply = envelope.result.value
+    return reply.ok ? reply.value : reply
+  }
   return {
-    config, writes, agyCalls, handler, call,
+    config, writes, agyCalls, handler, call, callList,
     get refreshes() { return refreshes },
     get peakWrites() { return peakWrites },
     setBusy(value) { agyBusy = value },
@@ -177,6 +191,36 @@ async function harness(options = {}) {
       assert.equal(reply.code, 'invalid_input', `payload ${JSON.stringify(payload)}`)
     }
     console.log('PASS envelope: content-type, JSON, method, payload shape and agent required')
+  } finally { await h.dispose() }
+}
+
+// ---------------------------------------------------------------------------
+// list: file agents carry their saved switches and computed effective values,
+// so a freshly opened panel does not render an all-"follow" strip (P0-4).
+// ---------------------------------------------------------------------------
+{
+  const h = await harness({
+    initial: {
+      agentSwitches: { worker: { model: 'smoke/worker', maxRounds: 7 } },
+      disabledAgents: ['scribe'],
+      agyEnabled: true,
+    },
+  })
+  try {
+    const list = await h.callList()
+    const worker = list.entries.find((entry) => entry.id === 'worker')
+    const scribe = list.entries.find((entry) => entry.id === 'scribe')
+    assert.deepEqual(worker.switches, { enable: true, model: 'smoke/worker', maxRounds: 7 })
+    assert.equal(worker.effective.model, 'smoke/worker')
+    assert.equal(worker.effective.dispatch, 'foreground')
+    assert.equal(worker.effective.resume, 'auto')
+    assert.equal(worker.effective.maxRounds, 7)
+    assert.deepEqual(scribe.switches, { enable: false })
+    assert.equal(scribe.effective.model, 'smoke/scribe', 'frontmatter still feeds the effective value')
+    assert.equal(list.builtinMembers[0].enabled, true)
+    assert.equal(list.builtinMembers[0].effective.dispatch, 'background')
+    assert.equal(h.refreshes, 0, 'reading the list never refreshes the roster')
+    console.log('PASS list: switches/effective injected for file agents; read stays refresh-free')
   } finally { await h.dispose() }
 }
 
@@ -325,7 +369,7 @@ async function harness(options = {}) {
     const missing = await h.call({ agent: 'agy', patch: { enable: true } })
     assert.equal(missing.ok, false)
     assert.equal(missing.code, 'invalid_input')
-    assert.match(missing.error, /requires the registry agy data layer \(line ①\)/)
+    assert.match(missing.error, /requires the registry external-tasks data layer/)
     console.log('PASS agy seam: no injected data layer degrades to invalid_input')
   } finally { await h.dispose() }
 }
@@ -381,9 +425,10 @@ async function harness(options = {}) {
     hasUserAgyFile: () => false,
     observedModelOptions: () => [],
     providerActive: () => 0,
-    // Mirror writeRegistryConfig's commit: apply the ops to the store
-    // (same shape settings.mutate commits) and bump the revision.
-    persistOps: async (ops) => {
+    // Mirror writeRegistryConfig's plan commit: materialize against the newest
+    // snapshot, apply the ops, bump the revision.
+    persistOps: async (plan) => {
+      const ops = plan(config.value)
       for (const op of ops) {
         if (op.op === 'set') config.value[op.path[0]] = structuredClone(op.value)
         else delete config.value[op.path[0]]
@@ -392,7 +437,8 @@ async function harness(options = {}) {
       return undefined
     },
     refreshRoster: async () => {},
-    onSwitchWritten: () => { syncCalls.push(1) },
+    // The wired hook owns the single roster refresh and is awaited by the writer.
+    onSwitchWritten: async () => { syncCalls.push(1); await realDeps.refreshRoster() },
   }
   const realAgyDeps = {
     readBuiltinMembers: createAgyMemberReader(realDeps),

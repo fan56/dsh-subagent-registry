@@ -29,6 +29,9 @@ export interface RegistryConfigOp {
   value?: unknown
 }
 
+/** Plan form of the config write: re-evaluated against the newest snapshot on every conflict retry. */
+export type AgyConfigPlan = (current: Record<string, unknown>) => readonly RegistryConfigOp[]
+
 /** Live volatile values the row and the writer read; injected as one getter. */
 export interface AgyLiveValues {
   /** `agyEnabled` live value. */
@@ -64,12 +67,12 @@ export interface AgySwitchDeps {
   observedModelOptions: () => readonly AgyModelOption[]
   /** In-flight agy runs (provider `active`); T7b wires the single instance. */
   providerActive: () => number
-  /** Entry-config writer (index.ts wires `writeRegistryConfig`); returns the failure message or undefined. */
-  persistOps: (ops: readonly RegistryConfigOp[]) => Promise<string | undefined>
-  /** Roster refresh after a successful write (tool-description swap). */
+  /** Entry-config plan writer (index.ts wires `writeRegistryConfig`); re-reads the newest snapshot on conflict retries. */
+  persistOps: (plan: AgyConfigPlan) => Promise<string | undefined>
+  /** Roster refresh fallback for deployments without the hot-sync hook. */
   refreshRoster: () => Promise<void>
-  /** T7b hot-sync hook slot (`syncAgyProvider`); default no-op until wired. */
-  onSwitchWritten?: () => void
+  /** T7b hot-sync hook (`syncAgyProvider`): when wired it owns the single roster refresh. Awaited before the reply. */
+  onSwitchWritten?: () => void | Promise<void>
 }
 
 /**
@@ -128,10 +131,12 @@ function agyRow(deps: AgySwitchDeps): BuiltinMemberRow {
     enabled: live.enabled && !disabled,
     // An empty config value means "follow agy's default": the key is omitted
     // instead of carrying an explicit undefined.
+    // Fixed entries (dispatch/resume/maxRounds) are not "user set" values:
+    // echoing them in `switches` would mark a greyed control as "已指定".
+    // `effective` below still reports the dispatch the row actually uses.
     switches: {
       ...(live.model === '' ? {} : { model: live.model }),
       ...(live.thinking === '' ? {} : { thinking: live.thinking }),
-      dispatch,
     },
     effective: {
       ...(live.model === '' ? {} : { model: live.model }),
@@ -210,26 +215,36 @@ export function createAgySwitchWriter(deps: AgySwitchDeps): (patch: AgySwitchPat
     }
 
     const live = deps.readLive()
-    const ops: RegistryConfigOp[] = []
     const enable = record.enable
-    if (enable !== undefined) {
-      // null resets to the schema default (false); false also parks agy in
-      // disabledAgents; true also unparks it (one write, no toggle gap).
-      const enabled = enable === true
-      ops.push({ op: 'set', path: ['agyEnabled'], value: enabled })
-      const nextDisabled = enabled ? withoutAgy(live.disabledAgents) : withAgy(live.disabledAgents)
-      if (nextDisabled !== undefined) ops.push({ op: 'set', path: ['disabledAgents'], value: nextDisabled })
-    }
-    if (record.model !== undefined) ops.push({ op: 'set', path: ['agyModel'], value: record.model ?? '' })
-    if (thinking !== undefined) {
-      ops.push({ op: 'set', path: ['agyThinking'], value: thinking === 'default' ? '' : thinking })
-    }
-
-    if (ops.length === 0) return agyRow(deps)
-    const failure = await deps.persistOps(ops)
+    if (enable === undefined && record.model === undefined && thinking === undefined) return agyRow(deps)
+    const failure = await deps.persistOps((current) => {
+      const ops: RegistryConfigOp[] = []
+      if (enable !== undefined) {
+        // null resets to the schema default (false); false also parks agy in
+        // disabledAgents; true also unparks it (one write, no toggle gap).
+        // Merge against the COMMITTED snapshot on every attempt so a conflict
+        // retry cannot overwrite a concurrent writer's disabledAgents (P1-2.4).
+        const enabled = enable === true
+        ops.push({ op: 'set', path: ['agyEnabled'], value: enabled })
+        const disabled = Array.isArray(current.disabledAgents)
+          ? current.disabledAgents.filter((name): name is string => typeof name === 'string')
+          : live.disabledAgents
+        const nextDisabled = enabled ? withoutAgy(disabled) : withAgy(disabled)
+        if (nextDisabled !== undefined) ops.push({ op: 'set', path: ['disabledAgents'], value: nextDisabled })
+      }
+      if (record.model !== undefined) ops.push({ op: 'set', path: ['agyModel'], value: record.model ?? '' })
+      if (thinking !== undefined) {
+        ops.push({ op: 'set', path: ['agyThinking'], value: thinking === 'default' ? '' : thinking })
+      }
+      return ops
+    })
     if (failure !== undefined) throw agySwitchError('write_failed', `agy 开关写入失败：${failure}`)
-    deps.onSwitchWritten?.()
-    await deps.refreshRoster()
+    // The wired hook (syncAgyProvider) registers/unregisters the provider and
+    // refreshes the roster exactly once. Await it so the reply only returns
+    // after the provider has converged; deployments without the hook fall back
+    // to the plain roster refresh.
+    if (deps.onSwitchWritten !== undefined) await deps.onSwitchWritten()
+    else await deps.refreshRoster()
     return agyRow(deps)
   }
 }

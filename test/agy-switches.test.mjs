@@ -35,6 +35,7 @@ function makeDeps(overrides = {}) {
       if (op.path[0] === 'disabledAgents') live.disabledAgents = op.value
     }
   }
+  const refreshRoster = async () => { state.refreshes++ }
   const deps = {
     language: 'zh',
     readLive: () => ({ ...live }),
@@ -44,9 +45,18 @@ function makeDeps(overrides = {}) {
     hasUserAgyFile: () => overrides.userFile ?? false,
     observedModelOptions: () => overrides.observed ?? [],
     providerActive: () => state.active,
-    persistOps: async (ops) => { state.persistOps.push(...ops); applyOps(ops); state.persisted = true; return undefined },
-    refreshRoster: async () => { state.refreshes++ },
-    onSwitchWritten: () => { state.hooks++ },
+    // Plan form: materialize against the newest committed snapshot exactly as
+    // writeRegistryConfig does, so a conflict retry can be exercised.
+    persistOps: async (plan) => {
+      const ops = plan({ agyEnabled: live.enabled, agyModel: live.model, agyThinking: live.thinking, disabledAgents: live.disabledAgents })
+      state.persistOps.push(...ops)
+      applyOps(ops)
+      state.persisted = true
+      return undefined
+    },
+    refreshRoster,
+    // The wired hook owns the single roster refresh and is awaited by the writer.
+    onSwitchWritten: async () => { state.hooks++; await refreshRoster() },
   }
   return { deps, live, state }
 }
@@ -61,7 +71,7 @@ function makeDeps(overrides = {}) {
   assert.equal(row.id, 'agy')
   assert.equal(row.displayName, 'Gemini 套餐 · 实验性')
   assert.equal(row.enabled, true)
-  assert.deepEqual(row.switches, { dispatch: 'background' })
+  assert.deepEqual(row.switches, {}, 'fixed dispatch is not echoed as a user-set switch')
   assert.deepEqual(row.effective, { dispatch: 'background', resume: 'auto' })
   assert.deepEqual(row.fixed, { dispatch: true, resume: true, maxRounds: true })
   assert.deepEqual(row.availability, { ok: true })
@@ -82,7 +92,7 @@ function makeDeps(overrides = {}) {
   // dispatch shows the agyBackground CONFIG value, never hardcoded
   const { deps } = makeDeps({ live: { background: false, model: 'gpt-oss-120b-medium', thinking: 'high', resume: 'opt-in' } })
   const row = createAgyMemberReader(deps)()[0]
-  assert.deepEqual(row.switches, { model: 'gpt-oss-120b-medium', thinking: 'high', dispatch: 'foreground' })
+  assert.deepEqual(row.switches, { model: 'gpt-oss-120b-medium', thinking: 'high' })
   assert.equal(row.effective.dispatch, 'foreground')
   assert.equal(row.effective.resume, 'opt-in')
 }
@@ -116,7 +126,24 @@ function makeDeps(overrides = {}) {
   ])
   assert.equal(row.enabled, true)
   assert.equal(state.hooks, 1, 'T7b sync hook slot fires once')
-  assert.equal(state.refreshes, 1, 'roster refresh after write')
+  assert.equal(state.refreshes, 1, 'the awaited hook performs the single roster refresh')
+}
+
+{
+  // The plan is re-evaluated per attempt: a conflict retry merges into the
+  // newest disabledAgents instead of replaying a stale snapshot (P1-2.4).
+  const { deps } = makeDeps()
+  let plan
+  deps.persistOps = async (p) => { plan = p; return undefined }
+  await createAgySwitchWriter(deps)({ enable: false })
+  const first = plan({ disabledAgents: ['other'] })
+  assert.deepEqual(first, [
+    { op: 'set', path: ['agyEnabled'], value: false },
+    { op: 'set', path: ['disabledAgents'], value: ['other', 'agy'] },
+  ])
+  const retry = plan({ disabledAgents: ['other', 'newcomer'] })
+  assert.deepEqual(retry[1].value, ['other', 'newcomer', 'agy'], 'concurrent entry survives the retry')
+  console.log('PASS agy write plan: conflict retry merges the newest disabledAgents')
 }
 
 {

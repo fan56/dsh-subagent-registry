@@ -43,7 +43,7 @@ import { createUsageLog } from './ptc/usage.ts'
 import { ptcConfigOf } from './ptc/config.ts'
 import { resolveUsageDir } from './ptc/paths.ts'
 import { makePtcEnabledReader, registerSubagentsCommand, writeRegistryConfig, SUBAGENTS_SETTINGS_NAMESPACE } from './subagents-command.ts'
-import { createAgyMemberReader, createAgySwitchWriter, type AgySwitchDeps, type RegistryConfigOp } from './agy-switches.ts'
+import { createAgyMemberReader, createAgySwitchWriter, type AgySwitchDeps } from './agy-switches.ts'
 
 /** Mirrors dsh-skill's bundled-skill rank (a non-load-bearing ordering hint;
  *  the constant is hardcoded there too). Local copy — see the type-import
@@ -560,9 +560,13 @@ export function apply(ctx: Context, config: RunAgentConfig): void {
     // abandoned counter (§3.4 mount reconciliation): the RPC-side `agy_busy`
     // refusal must not miss a run that outlived a previous unload.
     providerActive: () => provider.active + abandonedAgyRunCount(),
-    persistOps: (ops: readonly RegistryConfigOp[]) => writeRegistryConfig(ctx, ops),
+    // Plan form: a conflict retry re-reads the newest disabledAgents snapshot
+    // instead of replaying a stale toggle over a concurrent write (P1-2.4).
+    persistOps: (plan) => writeRegistryConfig(ctx, plan),
     refreshRoster: () => refreshRoster(),
-    onSwitchWritten: () => { void syncAgyProvider().catch(() => {}) },
+    // Awaited by the writer: the reply returns only after the provider has
+    // registered/unregistered and the roster was refreshed once (P1-2.4).
+    onSwitchWritten: () => syncAgyProvider().catch(() => {}),
   }
   // One-time seeding of the bundled default roster (workhorse / oldfox /
   // rubber-duck) into the configured agents dir: a fresh install starts

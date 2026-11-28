@@ -10,11 +10,10 @@ import { resolveAgentSwitches, type AgentResumeMode, type AgentSwitchFrontmatter
 import type { RegistryConfigPlan, SettingsPathOpLike } from './subagents-command.ts'
 
 const AGY_AGENT = 'agy'
-const AGY_MISSING_MESSAGE = 'agy switching requires the registry agy data layer (line ①)'
+const AGY_MISSING_MESSAGE = 'agy switching requires the registry external-tasks data layer to be available'
 const SWITCH_FIELDS = ['enable', 'model', 'thinking', 'dispatch', 'resume', 'maxRounds'] as const
 const VALUE_FIELDS = ['model', 'thinking', 'dispatch', 'resume', 'maxRounds'] as const
 const AGY_FIXED_FIELDS = ['dispatch', 'resume', 'maxRounds'] as const
-const AGY_VALUE_FIELDS = ['enable', 'model', 'thinking'] as const
 const AGY_THINKING_LEVELS = ['default', 'low', 'medium', 'high', 'xhigh'] as const
 
 /** Root-ctx config seams for file agents (the handler runs on a web sub-ctx). */
@@ -193,6 +192,23 @@ function fileEffective(
   }
 }
 
+/** Switch snapshot a file agent's `list` row carries back to the panel (P0-4). */
+function fileListSwitches(agent: string, current: Record<string, unknown>): SwitchPatch {
+  const disabled = Array.isArray(current.disabledAgents)
+    ? current.disabledAgents.filter((name): name is string => typeof name === 'string')
+    : []
+  const dict = isRecord(current.agentSwitches) ? current.agentSwitches : {}
+  const raw = isRecord(dict[agent]) ? dict[agent] as Record<string, unknown> : {}
+  return {
+    enable: !disabled.includes(agent),
+    ...(typeof raw.model === 'string' ? { model: raw.model } : {}),
+    ...(typeof raw.thinking === 'string' ? { thinking: raw.thinking } : {}),
+    ...(raw.dispatch === 'foreground' || raw.dispatch === 'background' ? { dispatch: raw.dispatch } : {}),
+    ...(raw.resume === 'on' || raw.resume === 'off' ? { resume: raw.resume } : {}),
+    ...(typeof raw.maxRounds === 'number' ? { maxRounds: raw.maxRounds } : {}),
+  }
+}
+
 function agyEffective(current: Record<string, unknown>, row?: SwitchSetEffective): SwitchSetEffective {
   if (row !== undefined) return { ...row }
   return {
@@ -240,10 +256,10 @@ async function handleSwitchSet(
   if (Object.keys(patch as Record<string, unknown>).length === 0) return buildReply(agent, patch, deps.readConfig(), undefined, frontmatter)
   if (agent === AGY_AGENT) {
     if (agyDeps === undefined) switchError('invalid_input', AGY_MISSING_MESSAGE)
-    const agyPatch: SwitchPatch = {}
-    for (const key of AGY_VALUE_FIELDS) {
-      if (patch[key] !== undefined) (agyPatch as Record<string, unknown>)[key] = patch[key]
-    }
+    const agyPatch: AgySwitchPatch = {}
+    if (patch.enable !== undefined) agyPatch.enable = patch.enable
+    if (patch.model !== undefined) agyPatch.model = patch.model
+    if (patch.thinking !== undefined) agyPatch.thinking = patch.thinking
     const row = await agyDeps.setAgySwitch(agyPatch)
     return buildReply(agent, patch, deps.readConfig(), row.effective)
   }
@@ -323,9 +339,27 @@ export async function registerPresetsRpc(
             // tool descriptions. The agy fields travel with their own error
             // codes (agy_busy/fixed_switch/invalid_input/…); the
             // 「文件操作已完成…」 wrap below belongs to writes only.
-            value = agyDeps === undefined ? { ...stored, language: getLanguage() } : {
-              ...stored,
-              language: getLanguage(),
+            // The switch snapshot is injected here so a fresh panel shows the
+            // saved enable/model/… values and the computed effective values
+            // instead of an all-"follow" strip (P0-4).
+            let listValue: Record<string, unknown> = { ...stored, language: getLanguage() }
+            if (switchDeps !== undefined) {
+              const { current } = switchDeps.readConfig()
+              const roster = listAgentFiles(directory).agents
+              listValue = {
+                ...listValue,
+                entries: stored.entries.map((entry) => {
+                  const frontmatter = roster.find((file) => file.meta.name === entry.id)?.meta as AgentSwitchFrontmatter | undefined
+                  return {
+                    ...entry,
+                    switches: fileListSwitches(entry.id, current),
+                    effective: fileEffective(entry.id, current, frontmatter),
+                  }
+                }),
+              }
+            }
+            value = agyDeps === undefined ? listValue : {
+              ...listValue,
               builtinMembers: agyDeps.readBuiltinMembers(),
               agyBackgroundTimeoutMs: agyDeps.getAgyBackgroundTimeoutMs(),
               sidebar: { presets: agyDeps.isPresetsTabVisible(), agy: agyDeps.isAgyTabVisible() },
@@ -368,7 +402,10 @@ export async function registerPresetsRpc(
             const enableWritten = (patch as Record<string, unknown>).enable !== undefined
             value = await withAgentLock(agent, async () => {
               const written = await handleSwitchSet(agent, patch, switchDeps, agyDeps, frontmatter)
-              if (enableWritten) {
+              // The agy writer already syncs the provider and refreshes the
+              // roster once through its own hook; refreshing again here would
+              // rebuild it 2–3 times per write (P1-2.4).
+              if (enableWritten && agent !== AGY_AGENT) {
                 // Only the enable switch changes the roster; the other five are
                 // read live by the dispatch tools and need no re-registration.
                 try { await refreshRoster() } catch (error) {

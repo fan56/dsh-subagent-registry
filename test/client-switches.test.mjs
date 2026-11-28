@@ -164,6 +164,26 @@ loadGate.resolve(okReply('engineer', { model: 'p/inflight' }, { revision: 9 }))
 await inflight
 assert.equal(controller.getSnapshot().switches.engineer.serverRevision, 9)
 
+// --- list echo: saved file switches + computed effective + builtin enable ---
+listValue = {
+  directory: 'isolated/agents',
+  entries: [{
+    id: 'echo', version: 'v1', fields: {}, body: '', source: '', structured: true,
+    switches: { enable: false, model: 'p/from-server', resume: 'on' },
+    effective: effective({ model: 'p/from-server', resume: 'auto', maxRounds: 12 }),
+  }],
+  builtinMembers: [{
+    id: 'agy', enabled: true, switches: { model: 'gemini-4-neon' },
+    effective: effective({ dispatch: 'background' }),
+  }],
+}
+await controller.load()
+assert.deepEqual(controller.getSnapshot().switches.echo.values, { enable: false, model: 'p/from-server', resume: 'on' })
+assert.deepEqual(controller.getSnapshot().switches.echo.effective, effective({ model: 'p/from-server', resume: 'auto', maxRounds: 12 }))
+assert.equal(controller.getSnapshot().switches.agy.values.enable, true, 'builtinMembers[].enabled maps to the enable switch')
+assert.equal(controller.getSnapshot().switches.agy.values.model, 'gemini-4-neon')
+console.log('PASS list echo: switches/effective round-trip and builtin enabled mapping')
+
 // --- greying rules are pure data-in/data-out ---------------------------------
 const base = { enable: false, model: false, thinking: false, dispatch: false, resume: false, maxRounds: false }
 assert.deepEqual(switchDisableRules({}).disabled, base)

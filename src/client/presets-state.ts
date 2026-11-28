@@ -69,6 +69,8 @@ export interface AgentSwitchView {
 interface ListSwitchRow {
   switches?: SwitchPatch
   effective?: SwitchSetEffective
+  /** Built-in member rows carry the enable toggle here, not in `switches`. */
+  enabled?: boolean
   fixed?: Readonly<Partial<Record<ClientSwitchKey, true>>>
 }
 type ListWithSwitches = PresetList & {
@@ -263,7 +265,10 @@ export class PresetsController {
       if (typeof row.id !== 'string') continue
       const record = this.switchRecords.get(row.id) ?? emptySwitchRecord()
       if (row.switches !== undefined && typeof row.switches === 'object') {
-        record.confirmed = { ...row.switches }
+        record.confirmed = {
+          ...(typeof row.enabled === 'boolean' ? { enable: row.enabled } : {}),
+          ...row.switches,
+        }
       }
       if (row.effective !== undefined) record.effective = { ...row.effective }
       // The fresh snapshot supersedes a previous "另一方已更新" hint unless a

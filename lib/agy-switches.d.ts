@@ -20,6 +20,8 @@ export interface RegistryConfigOp {
     path: readonly string[];
     value?: unknown;
 }
+/** Plan form of the config write: re-evaluated against the newest snapshot on every conflict retry. */
+export type AgyConfigPlan = (current: Record<string, unknown>) => readonly RegistryConfigOp[];
 /** Live volatile values the row and the writer read; injected as one getter. */
 export interface AgyLiveValues {
     /** `agyEnabled` live value. */
@@ -54,12 +56,12 @@ export interface AgySwitchDeps {
     observedModelOptions: () => readonly AgyModelOption[];
     /** In-flight agy runs (provider `active`); T7b wires the single instance. */
     providerActive: () => number;
-    /** Entry-config writer (index.ts wires `writeRegistryConfig`); returns the failure message or undefined. */
-    persistOps: (ops: readonly RegistryConfigOp[]) => Promise<string | undefined>;
-    /** Roster refresh after a successful write (tool-description swap). */
+    /** Entry-config plan writer (index.ts wires `writeRegistryConfig`); re-reads the newest snapshot on conflict retries. */
+    persistOps: (plan: AgyConfigPlan) => Promise<string | undefined>;
+    /** Roster refresh fallback for deployments without the hot-sync hook. */
     refreshRoster: () => Promise<void>;
-    /** T7b hot-sync hook slot (`syncAgyProvider`); default no-op until wired. */
-    onSwitchWritten?: () => void;
+    /** T7b hot-sync hook (`syncAgyProvider`): when wired it owns the single roster refresh. Awaited before the reply. */
+    onSwitchWritten?: () => void | Promise<void>;
 }
 /**
  * Static fallback model families, same content as the test fixture's
