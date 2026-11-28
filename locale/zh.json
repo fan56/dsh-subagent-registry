@@ -49,6 +49,7 @@
     "rosterRefreshed": "工具名册已刷新。",
     "rosterRefreshFailed": "名册刷新失败：{error}——重新打开管理页或下次派发时生效。",
     "persistFailed": "配置写入失败：{error}",
-    "settingsUnavailable": "设置服务不可用，配置未写入。"
+    "settingsUnavailable": "设置服务不可用，配置未写入。",
+    "agyBusyRefuse": "agy 有任务仍在运行——先停止它（网页「外部任务」标签页），再关闭 agy。"
   }
 }

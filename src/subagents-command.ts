@@ -199,6 +199,7 @@ export interface SubagentsStrings {
   rosterRefreshFailed: string
   persistFailed: string
   settingsUnavailable: string
+  agyBusyRefuse: string
 }
 
 /** `{key}` interpolation over one locale string. */
@@ -254,6 +255,7 @@ const EN_STRINGS: SubagentsStrings = {
   rosterRefreshFailed: 'Roster refresh failed: {error} — it applies when the management page is reopened or on the next dispatch.',
   persistFailed: 'Config write failed: {error}',
   settingsUnavailable: 'Settings service unavailable; no config was written.',
+  agyBusyRefuse: 'agy has a task still running — stop it first (the web "External tasks" tab), then disable agy.',
 }
 
 /** Directory of this compiled module (`<package root>/lib/`). */
@@ -429,6 +431,13 @@ export interface SubagentsCommandDeps {
    * on/off + found/not-found marks; Q2 never carries an agy row.
    */
   agy?: () => AgyCommandState
+  /**
+   * Live agy_busy verdict for the Q3 disable (agy review 补C): true while any
+   * agy run is in flight (provider active count + the process-level abandoned
+   * counter — the same basis the RPC-side agy branch refuses with). Absent =
+   * built without agy wiring; the disable then skips the busy check.
+   */
+  isAgyBusy?: () => boolean
   /**
    * Hot-sync hook for the wizard's own agyEnabled write (T7b): called right
    * after the volatile write persisted, before the roster refresh. The loader
@@ -717,6 +726,35 @@ export async function handleSubagentsCommand(
     const right = [...b].sort()
     return left.length === right.length && left.every((v, i) => v === right[i])
   }
+  // Q3 owns agy: its two locale-labeled options map to on / off. A blank
+  // selection (or custom text only) is not an answer and flips nothing — T20
+  // made "empty" mean "unchanged", so off has its own option. The labels come
+  // from the same strings the builder used, never a hardcoded literal. Q3
+  // never reads Q2, so an opt-in-only answer cannot flip agy either.
+  const agyLabels = agyQuestionLabels(strings)
+  const agyPick = agyAnswer ?? []
+  const desiredAgy = agyAnswer === undefined
+    ? undefined
+    : agyPick.includes(agyLabels.enable)
+      ? true
+      : agyPick.includes(agyLabels.disable)
+        ? false
+        : undefined
+  // Q3 disable with a run in flight is refused BEFORE anything persists — the
+  // same agy_busy basis the RPC-side agy branch uses (provider active count +
+  // the process-level abandoned counter; agy review 补C).
+  if (desiredAgy === false && deps.isAgyBusy?.() === true) {
+    return { kind: 'error', text: strings.agyBusyRefuse }
+  }
+  // Keep Q3 aligned with the web switch writer's two-key semantics (one write,
+  // no toggle gap): agyEnabled=true also unparks agy from disabledAgents,
+  // false parks it there (P1-4: Q3 used to write only agyEnabled, so an
+  // enable could flip the config key while the roster entry stayed hidden).
+  // Applied BEFORE the disabledAgents op below is materialized.
+  if (desiredAgy !== undefined) {
+    if (desiredAgy) desiredDisabled.delete('agy')
+    else desiredDisabled.add('agy')
+  }
   if (!sameSet(desiredDisabled, currentDisabled)) {
     // Stable order: keep the current list's order for surviving entries, then
     // append additions.
@@ -733,20 +771,6 @@ export async function handleSubagentsCommand(
   if (ptcChanged) {
     ops.push({ op: 'set', path: ['ptcEnabled'], value: desiredPtc })
   }
-  // Q3 owns agy: its two locale-labeled options map to on / off. A blank
-  // selection (or custom text only) is not an answer and flips nothing — T20
-  // made "empty" mean "unchanged", so off has its own option. The labels come
-  // from the same strings the builder used, never a hardcoded literal. Q3
-  // never reads Q2, so an opt-in-only answer cannot flip agy either.
-  const agyLabels = agyQuestionLabels(strings)
-  const agyPick = agyAnswer ?? []
-  const desiredAgy = agyAnswer === undefined
-    ? undefined
-    : agyPick.includes(agyLabels.enable)
-      ? true
-      : agyPick.includes(agyLabels.disable)
-        ? false
-        : undefined
   const agyChanged = agy !== undefined && desiredAgy !== undefined && desiredAgy !== agy.enabled
   if (agyChanged) {
     ops.push({ op: 'set', path: ['agyEnabled'], value: desiredAgy })

@@ -21,7 +21,7 @@
  * @module dsh-subagent-registry/tool-run-agent
  */
 
-import { readFileSync } from 'node:fs'
+import { existsSync, readFileSync } from 'node:fs'
 import { randomUUID } from 'node:crypto'
 import { basename, join } from 'node:path'
 import { defineTool } from '@deepseek-ai/dsh-tools'
@@ -902,8 +902,7 @@ export function runAgentTool(ctx: Context, cfg: RunAgentConfig) {
     `It defaults to background dispatch (agyBackground): after the handshake the call returns a subagent id, ` +
     `and the host delivers the result back to this conversation as a settlement notice. Pass background=false ` +
     `to wait for the result instead. External tasks cannot be followed up with ${cfg.askToolName ?? 'ask_agent'} ` +
-    `or send_message. To stop one, use the stop button on the web "子智能体" page's "外部任务" tab; other faces ` +
-    `can only wait for settlement or timeout.` +
+    `or send_message; other faces can only wait for settlement or timeout.` +
     `\nDispatch agy tasks ONE AT A TIME — this tool is concurrency-safe, but agy runs are capped (see ` +
     `agyMaxConcurrent); a second parallel call over the cap fails immediately with ACP_BUSY. While the main ` +
     `agent is working in a directory, do not dispatch agy to modify that same directory.` +
@@ -1009,8 +1008,23 @@ export function runAgentTool(ctx: Context, cfg: RunAgentConfig) {
       // Built-in external agy has NO agent file: route BEFORE loadAgent so a
       // valid dispatch never collapses into `unknown agent "agy"`. A user-owned
       // agy.md shadows this branch and follows the ordinary in-process path.
-      const routableAgy = builtinAgyIgnoringToggle(dir, agyRoutingOf(cfg))
+      const liveAgyRouting = agyRoutingOf(cfg)
+      const routableAgy = builtinAgyIgnoringToggle(dir, liveAgyRouting)
       const isBuiltinAgy = routableAgy !== undefined && args.agent === BUILTIN_AGY_ID
+      // Execute-time live-value recheck (index.ts syncAgyProvider hides the
+      // roster first): `agyEnabled` is read live through the routing above, so
+      // a call that raced a hot disable lands here with the built-in member
+      // undefined — refuse it with the disabled-agent copy instead of letting
+      // loadAgent report `unknown agent "agy"` (oldfox P0-3). A user-owned
+      // agy.md still falls through to the ordinary file path below.
+      if (!isBuiltinAgy && args.agent === BUILTIN_AGY_ID && liveAgyRouting.enabled !== true
+        && !existsSync(join(dir, 'agy.md'))) {
+        throw new Error(
+          `agent "${args.agent}" is disabled by the agyEnabled plugin config ` +
+          `(hot-flipped off; the built-in agy member stays defined) — enable it via the /registry-config ` +
+          `command, the web "Subagents" page's agy row, or the host settings page`,
+        )
+      }
       const perCallModel = typeof args.agyModel === 'string' && args.agyModel !== '' ? args.agyModel : undefined
       if (perCallModel !== undefined && !isBuiltinAgy) {
         throw new Error('agyModel only applies to the built-in agy member')
@@ -1076,10 +1090,9 @@ export function runAgentTool(ctx: Context, cfg: RunAgentConfig) {
                 `Started external task "${routableAgy.displayName}" (subagent id ${subagentId}) after the ACP handshake. ` +
                 `It is running in the background, so continue your own work. Do not follow up: ` +
                 `${cfg.askToolName ?? 'ask_agent'} and send_message do not apply to external tasks. ` +
-                `The host will deliver a settlement notice with the result back to this conversation. ` +
-                `To stop it, use the stop button on the web "子智能体" page's "外部任务" tab; other faces can only ` +
-                `wait for settlement or timeout. While the main agent is working in a directory, do not dispatch ` +
-                `agy to modify that same directory.`,
+                `The host will deliver a settlement notice with the result back to this conversation; ` +
+                `other faces can only wait for settlement or timeout. While the main agent is working in a ` +
+                `directory, do not dispatch agy to modify that same directory.`,
             }] as unknown as JsonValue[],
           }
         }

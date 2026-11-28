@@ -137,6 +137,7 @@ export interface SubagentsStrings {
     rosterRefreshFailed: string;
     persistFailed: string;
     settingsUnavailable: string;
+    agyBusyRefuse: string;
 }
 /**
  * Load the string table for one language from the packaged
@@ -184,6 +185,13 @@ export interface SubagentsCommandDeps {
      * on/off + found/not-found marks; Q2 never carries an agy row.
      */
     agy?: () => AgyCommandState;
+    /**
+     * Live agy_busy verdict for the Q3 disable (agy review 补C): true while any
+     * agy run is in flight (provider active count + the process-level abandoned
+     * counter — the same basis the RPC-side agy branch refuses with). Absent =
+     * built without agy wiring; the disable then skips the busy check.
+     */
+    isAgyBusy?: () => boolean;
     /**
      * Hot-sync hook for the wizard's own agyEnabled write (T7b): called right
      * after the volatile write persisted, before the roster refresh. The loader

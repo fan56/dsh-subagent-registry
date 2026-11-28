@@ -8,3 +8,7 @@ package-lock.json
 
 # local verification/proof artifacts — never commit, never upload
 .proof/
+
+# local tool state (video2code / video-agent plugin roots) — never commit
+.v2c/
+.video_agent/

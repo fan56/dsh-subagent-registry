@@ -344,9 +344,6 @@ export function apply(ctx: Context, config: RunAgentConfig): void {
   // syncAgyProvider below. The resolver seam is synchronous so the roster
   // build stays synchronous; the async host lookup fills the cache at inject
   // time.
-  const agyEnabled = asVolatileRef(
-    (config as { agyEnabled?: boolean | VolatileRef<boolean> }).agyEnabled,
-  ).get() === true
   const agyRaw = config as unknown as Record<string, unknown>
   let subprocessService: AgySubprocessLike | undefined
   let agyExecutable: string | undefined
@@ -375,7 +372,14 @@ export function apply(ctx: Context, config: RunAgentConfig): void {
     ...config,
     agentsDir: dir,
     language,
-    agy: { enabled: agyEnabled, resolveExecutable: agyResolver },
+    // Live volatile read (T7b hot effect): a hot agyEnabled flip must reach
+    // the dispatch routing, the roster build and the execute-time recheck
+    // without a remount — a plain apply-time snapshot would pin the value
+    // forever (oldfox P0-3: the roster stopped following the toggle).
+    agy: {
+      get enabled() { return asVolatileRef(agyRaw.agyEnabled as boolean | VolatileRef<boolean>).get() === true },
+      resolveExecutable: agyResolver,
+    },
     roundCapController: roundCapRuntime.controller,
     isWebMounted: roundCapRuntime.isWebMounted,
     // Per-dispatch default model family; a `use_agent` agyModel argument wins.
@@ -625,6 +629,10 @@ export function apply(ctx: Context, config: RunAgentConfig): void {
     readBuiltinMembers: createAgyMemberReader(agySwitchDeps),
     setAgySwitch: createAgySwitchWriter(agySwitchDeps),
     getAgyBackgroundTimeoutMs: () => readAgyLive().backgroundTimeoutMs,
+    // Both tabs read their hide switches live (oldfox P0-1: hidePresetsEntry
+    // was a server-side dead key — the presets tab stayed advertised even when
+    // the switch hid it).
+    isPresetsTabVisible: () => !(asVolatileRef(agyRaw.hidePresetsEntry as boolean | VolatileRef<boolean>).get() === true),
     isAgyTabVisible: () => !(asVolatileRef(agyRaw.hideAgyEntry as boolean | VolatileRef<boolean>).get() === true),
   }
   // Web is optional: CLI/TUI mounts must keep their dispatch tools without Connection.
@@ -660,6 +668,10 @@ export function apply(ctx: Context, config: RunAgentConfig): void {
     // hook is its belt-and-braces hot sync (design §3.4: the plugin's own
     // write calls the sync directly, the loader event is idempotent).
     onAgySwitchWritten: () => { void syncAgyProvider().catch(() => {}) },
+    // In-flight agy runs plus the process-level abandoned counter: the same
+    // basis the RPC-side agy_busy refusal uses, so the wizard's Q3 disable is
+    // refused with the same copy while a run is out there (agy review 补C).
+    isAgyBusy: () => provider.active + abandonedAgyRunCount() > 0,
     agy: () => {
       const routing = {
         enabled: runConfig.agy?.enabled === true,
@@ -672,7 +684,9 @@ export function apply(ctx: Context, config: RunAgentConfig): void {
       // agy must stay listed (and marked disabled) so it can be re-enabled.
       const ignoringToggle = builtinAgyIgnoringToggle(dir, routing)
       return {
-        enabled: agyEnabled,
+        // Live volatile read: the wizard status line follows a hot flip
+        // without a remount (T7a; oldfox P0-3 ②).
+        enabled: readAgyLive().enabled,
         resolved: agyExecutable !== undefined,
         reason: agyExecutable === undefined ? agyResolutionReason : undefined,
         definition: definition === undefined ? undefined : { name: definition.name, displayName: definition.displayName },

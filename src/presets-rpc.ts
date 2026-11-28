@@ -54,9 +54,15 @@ function validatePatch(agent: string, patch: SwitchPatch): void {
   }
   if (record.model !== undefined && record.model !== null) {
     if (typeof record.model !== 'string') switchError('invalid_input', 'model 必须是字符串或 null', 'model')
-    const [provider, model, ...rest] = record.model.split('/')
-    if (provider === '' || model === undefined || model === '' || rest.length > 0) {
-      switchError('invalid_input', 'model 必须是完整的 provider/model 路由', 'model')
+    if (isAgy) {
+      // agy model families are bare names (`gemini-4-neon`, `claude-sonnet-5-5`):
+      // no provider/model routing — only the non-empty rule applies here.
+      if (record.model.trim() === '') switchError('invalid_input', 'model 必须是非空字符串', 'model')
+    } else {
+      const [provider, model, ...rest] = record.model.split('/')
+      if (provider === '' || model === undefined || model === '' || rest.length > 0) {
+        switchError('invalid_input', 'model 必须是完整的 provider/model 路由', 'model')
+      }
     }
   }
   if (record.thinking !== undefined && record.thinking !== null) {
@@ -76,6 +82,29 @@ function validatePatch(agent: string, patch: SwitchPatch): void {
     && (!Number.isInteger(record.maxRounds) || (record.maxRounds as number) < 1)) {
     switchError('invalid_input', 'maxRounds 必须是正整数或 null', 'maxRounds')
   }
+}
+
+/**
+ * Orphan-switch cleanup for `remove` (agy-review P1-2, changed verdict): a
+ * same-name rebuild after deletion must not resurrect the removed agent's
+ * switches or roster toggle. Drops the `agentSwitches` entry and, for file
+ * agents, the `disabledAgents` membership in one plan. The builtin `agy` id is
+ * exempt from the disabledAgents sweep — that entry belongs to the built-in
+ * member's toggle (`agyEnabled` drives it too), so deleting a user-owned
+ * `agy.md` must not silently re-enable the built-in external member.
+ */
+function orphanSwitchPlan(agent: string, current: Record<string, unknown>): readonly SettingsPathOpLike[] {
+  const ops: SettingsPathOpLike[] = []
+  if (isRecord(current.agentSwitches) && agent in current.agentSwitches) {
+    const nextDict = { ...(current.agentSwitches as Record<string, unknown>) }
+    delete nextDict[agent]
+    ops.push({ op: 'set', path: ['agentSwitches'], value: nextDict })
+  }
+  if (agent !== AGY_AGENT && Array.isArray(current.disabledAgents)
+    && (current.disabledAgents as readonly unknown[]).includes(agent)) {
+    ops.push({ op: 'set', path: ['disabledAgents'], value: (current.disabledAgents as readonly unknown[]).filter((name) => name !== agent) })
+  }
+  return ops
 }
 
 /**
@@ -169,7 +198,10 @@ function agyEffective(current: Record<string, unknown>, row?: SwitchSetEffective
   return {
     ...(typeof current.agyModel === 'string' && current.agyModel !== '' ? { model: current.agyModel } : {}),
     ...(typeof current.agyThinking === 'string' && current.agyThinking !== '' ? { thinking: current.agyThinking } : {}),
-    dispatch: 'foreground',
+    // Mirror the dispatch default: agyBackground defaults to true, so only an
+    // explicit false means foreground (agy-review 补B: the empty-patch echo
+    // must not disagree with the row's dispatch switch).
+    dispatch: current.agyBackground === false ? 'foreground' : 'background',
     resume: 'off',
   }
 }
@@ -229,6 +261,8 @@ export interface PresetsRpcAgyDeps {
   readBuiltinMembers: () => readonly BuiltinMemberRow[]
   setAgySwitch: (patch: AgySwitchPatch) => Promise<BuiltinMemberRow>
   getAgyBackgroundTimeoutMs: () => number
+  /** false when `hidePresetsEntry` is set (the Subagents tab is hidden). */
+  isPresetsTabVisible: () => boolean
   /** false when `hideAgyEntry` is set (the External tasks tab is hidden). */
   isAgyTabVisible: () => boolean
 }
@@ -294,7 +328,7 @@ export async function registerPresetsRpc(
               language: getLanguage(),
               builtinMembers: agyDeps.readBuiltinMembers(),
               agyBackgroundTimeoutMs: agyDeps.getAgyBackgroundTimeoutMs(),
-              sidebar: { presets: true, agy: agyDeps.isAgyTabVisible() },
+              sidebar: { presets: agyDeps.isPresetsTabVisible(), agy: agyDeps.isAgyTabVisible() },
             }
           } else if (endpoint === 'save') {
             value = await store.save(payload)
@@ -302,6 +336,20 @@ export async function registerPresetsRpc(
           } else if (endpoint === 'remove') {
             await store.remove(payload)
             value = null
+            // Orphan-switch cleanup after the removal itself committed (the
+            // preset id is the agent name — agents-dir rejects a frontmatter
+            // name that differs from the file identity). Skipped when the
+            // config seams are not injected or there is nothing to clean (no
+            // config write for a plain delete); the write itself stays in
+            // plan form so it merges into the latest snapshot. A cleanup
+            // failure fails the request loud instead of leaving a
+            // half-cleaned state.
+            const removedId = isRecord(payload) && typeof payload.id === 'string' && payload.id !== '' ? payload.id : undefined
+            if (switchDeps !== undefined && removedId !== undefined
+              && orphanSwitchPlan(removedId, switchDeps.readConfig().current).length > 0) {
+              const cleanup = await switchDeps.writeConfig((current) => orphanSwitchPlan(removedId, current))
+              if (cleanup !== undefined) switchError('write_failed', `开关条目清理失败：${cleanup}`)
+            }
             await refreshAfterWrite()
           } else {
             // switch-set: validate the envelope-shaped payload first, then run

@@ -49,6 +49,7 @@
     "rosterRefreshed": "Tool roster refreshed.",
     "rosterRefreshFailed": "Roster refresh failed: {error} — it applies when the management page is reopened or on the next dispatch.",
     "persistFailed": "Config write failed: {error}",
-    "settingsUnavailable": "Settings service unavailable; no config was written."
+    "settingsUnavailable": "Settings service unavailable; no config was written.",
+    "agyBusyRefuse": "agy has a task still running — stop it first (the web \"External tasks\" tab), then disable agy."
   }
 }

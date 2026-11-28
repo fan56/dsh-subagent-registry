@@ -202,8 +202,10 @@ export function createAgySwitchWriter(deps: AgySwitchDeps): (patch: AgySwitchPat
       throw agySwitchError('invalid_input', `thinking 必须是 default、low、medium、high、xhigh 或 null`, 'thinking')
     }
 
-    // Busy check BEFORE any persist: refuse a disable while runs are in flight.
-    if (record.enable === false && deps.providerActive() > 0) {
+    // Busy check BEFORE any persist: refuse a disable while runs are in
+    // flight. `enable: null` also maps to off below (the schema-default
+    // reset), so it must clear the same refusal — not just an explicit false.
+    if ((record.enable === false || record.enable === null) && deps.providerActive() > 0) {
       throw agySwitchError('agy_busy', 'agy 有任务在运行，先停止再关闭')
     }
 

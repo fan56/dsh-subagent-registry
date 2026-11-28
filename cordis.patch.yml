@@ -68,6 +68,7 @@
       # block — all agy keys are volatile and apply immediately, no restart needed.
       #   agyEnabled: false            # master switch (volatile, applies immediately); true = register the registry-acp ACP provider
       #   agyBackground: true          # dispatch when use_agent omits `background`: true = background (returns task id at once, result via settlement notice), false = foreground (waits)
+      #   agyModel: ''                 # per-dispatch default model family (bare ACP family name, e.g. claude-sonnet-5-5); '' = agy decides (per-call agyModel overrides)
       #   agyThinking: ''              # default thinking tier; '' = agy decides; low | medium | high | xhigh (per-call agyThinking overrides)
       #   agyBackgroundTimeoutMs: 3600000  # background task deadline (ms, 60 min); foreground tasks use agyTimeoutMs
       #   agyPermission: reject        # 'allow' | 'reject': how registry answers agy's ACP permission requests; 'reject' = do not answer for the user (local agy's own settings decide what agy may do)

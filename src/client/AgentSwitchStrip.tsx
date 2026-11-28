@@ -1,6 +1,6 @@
 import { useState, type ReactNode } from 'react'
 import type { ModelCatalog } from '@deepseek-ai/dsh-api-session-controller/types'
-import type { Language, SwitchPatch } from '../preset-contract.ts'
+import type { BuiltinMemberRow, Language, SwitchPatch } from '../preset-contract.ts'
 import { switchDisableRules, type AgentSwitchView, type ClientSwitchKey } from './presets-state.ts'
 import { stringsFor } from './strings.ts'
 import styles from './AgentSwitchStrip.module.css'
@@ -10,26 +10,12 @@ export const EMPTY_AGENT_SWITCH_VIEW: AgentSwitchView = {
   values: {}, pending: [], saving: false, updatedElsewhere: false,
 }
 
-/**
- * Minimal local stand-in for line ①'s `BuiltinMemberRow`. Line ① owns that type
- * in preset-contract.ts; after merge replace this interface with a type alias
- * to it so the two shapes cannot drift.
- */
-export interface BuiltinMemberRowShape {
-  fixed?: Partial<Record<string, true>>
-  switches?: SwitchPatch
-  availability?: { ok: boolean; reason?: string }
-  displayName?: string
-  modelOptions?: readonly string[]
-  thinkingOptions?: readonly string[]
-}
-
 export interface AgentSwitchStripProps {
   row: { id: string; broken?: boolean; displayName?: string }
   view: AgentSwitchView
   catalog?: ModelCatalog
   catalogStatus?: 'idle' | 'loading' | 'ready' | 'error'
-  builtin?: BuiltinMemberRowShape
+  builtin?: BuiltinMemberRow
   onChange(patch: SwitchPatch): void
   /** In-flight patch count; defaults to `view.pending.length`. */
   pending?: number
@@ -114,9 +100,8 @@ export function AgentSwitchStrip({
   }
   const aria = (label: string) => `${name} · ${label}`
 
-  const modelOptions: readonly string[] = builtin?.modelOptions?.length
-    ? builtin.modelOptions
-    : (catalog?.groups ?? []).flatMap(group => group.models.map(model => `${group.id}/${model.id}`))
+  const catalogModelValues: readonly string[] = (catalog?.groups ?? []).flatMap(group => group.models.map(model => `${group.id}/${model.id}`))
+  const builtinModelValues: readonly string[] = (builtin?.modelOptions ?? []).map(option => option.value)
   const modelValue = stringValue('model')
   const modelSelect = (
     <select
@@ -130,16 +115,20 @@ export function AgentSwitchStrip({
     >
       <option value="">{t.switchFollow}</option>
       {builtin?.modelOptions?.length
-        ? builtin.modelOptions.map(value => <option key={value} value={value}>{value}</option>)
+        ? builtin.modelOptions.map(option => (
+          <option key={option.value} value={option.value}>{option.name ? `${option.name} (${option.value})` : option.value}</option>
+        ))
         : (catalog?.groups ?? []).map(group => (
           <optgroup key={group.id} label={group.name}>
             {group.models.map(model => <option key={`${group.id}/${model.id}`} value={`${group.id}/${model.id}`}>{model.name} ({group.id}/{model.id})</option>)}
           </optgroup>
         ))}
-      {modelValue !== '' && !modelOptions.includes(modelValue) && <option value={modelValue}>{modelValue}</option>}
+      {modelValue !== '' && !builtinModelValues.includes(modelValue) && !catalogModelValues.includes(modelValue) && <option value={modelValue}>{modelValue}</option>}
     </select>
   )
-  const modelControl = builtin && !builtin.modelOptions?.length && !customModel
+  // A built-in member's suggestions are advisory, never a whitelist (A2): the
+  // custom-input toggle stays available even when the server suggests models.
+  const modelControl = builtin && customModel
     ? <input
       type="text"
       data-switch-key="model"
@@ -180,7 +169,7 @@ export function AgentSwitchStrip({
         </label>
       ))}
       {field('model', t.switchModel, modelControl)}
-      {builtin && !builtin.modelOptions?.length && (
+      {builtin && (
         <button type="button" className={styles.customToggle} disabled={disabled('model')} onClick={() => setCustomModel(!customModel)}>
           {customModel ? t.selectFromList : t.customInputButton}
         </button>

@@ -49,6 +49,7 @@
     "rosterRefreshed": "Se ha actualizado la lista de herramientas.",
     "rosterRefreshFailed": "No se ha podido actualizar la lista: {error}. Se aplicará al volver a abrir la página de gestión o en el siguiente lanzamiento.",
     "persistFailed": "Error al escribir la configuración: {error}",
-    "settingsUnavailable": "El servicio de ajustes no está disponible; no se ha escrito ninguna configuración."
+    "settingsUnavailable": "El servicio de ajustes no está disponible; no se ha escrito ninguna configuración.",
+    "agyBusyRefuse": "agy tiene una tarea aún en ejecución: deténgala primero (la pestaña «Tareas externas» de la web) y después desactive agy."
   }
 }

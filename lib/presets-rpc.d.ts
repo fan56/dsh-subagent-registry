@@ -20,6 +20,8 @@ export interface PresetsRpcAgyDeps {
     readBuiltinMembers: () => readonly BuiltinMemberRow[];
     setAgySwitch: (patch: AgySwitchPatch) => Promise<BuiltinMemberRow>;
     getAgyBackgroundTimeoutMs: () => number;
+    /** false when `hidePresetsEntry` is set (the Subagents tab is hidden). */
+    isPresetsTabVisible: () => boolean;
     /** false when `hideAgyEntry` is set (the External tasks tab is hidden). */
     isAgyTabVisible: () => boolean;
 }
