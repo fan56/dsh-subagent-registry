@@ -190,7 +190,7 @@ function fakeActivation({ result, onDispose } = {}) {
   ]) {
     await assert.rejects(() => tool.execute(args, exec()), (error) => {
       assert.match(error.message, new RegExp(`\\[${ACP_CODES.FOREGROUND_ONLY}\\]`))
-      assert.match(error.message, /不支持追问、resume、fresh/)
+      assert.match(error.message, /Follow-up turns, resume and fresh are not supported/)
       return true
     }, `${Object.keys(args)[2]} rejected with ACP_FOREGROUND_ONLY`)
   }

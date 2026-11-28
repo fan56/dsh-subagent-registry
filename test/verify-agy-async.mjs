@@ -1,7 +1,14 @@
-// T0a+T0b verification harness (design v2 §7): real in-process host + fake ACP agent.
-// T0a: V1 idle dispatch, V2 hang does not hold the parent turn, volatile-update probe.
-// T0b: V3 catalog row + interrupt, V4a/V4b mid-turn cancel, V5 unload/remount
-// baseline, V6/V6b host slot capacity, V7 task-timeout baseline.
+// Post-implementation verification harness (design v2 §7, 0.26.0 behavior):
+// real in-process host + fake ACP agent.
+// Probes assert the SHIPPED behavior, not the v0.25.1 baseline:
+// - V1/V1b/V2 go through the `use_agent` tool (T4: background dispatch default);
+// - agyEnabled flips are volatile + hot-applied (T7b): loader/volatile-update,
+//   no remount, provider register/unregister in place;
+// - V5 unload cancels in-flight runs (§3.4): settlements aborted, abandoned
+//   stragglers parked in the process-level counter and reconciled on settle;
+// - V7 failure output carries the six-segment result header (T2);
+// - V1b steer, V3 stop, V4a/V4b caller-signal scope and V6/V6b slot capacity
+//   keep their original semantics with criteria re-checked against the new code.
 // Run: node test/verify-agy-async.mjs — exit code 0 = all PASS, 1 = at least one FAIL.
 import assert from 'node:assert/strict'
 import { readFileSync, rmSync } from 'node:fs'
@@ -25,6 +32,7 @@ import * as SubprocessLocal from '@deepseek-ai/dsh-subprocess-local'
 import { scopeOf } from '@deepseek-ai/dsh-scope'
 import SkillRegistry from '@deepseek-ai/dsh-skill'
 import * as Registry from '../lib/index.js'
+import { abandonedAgyRunCount } from '../lib/acp/provider.js'
 
 const results = []
 const check = (name, fn) => {
@@ -205,37 +213,51 @@ try {
     rosterReady = false
   }
 
-  const dispatch = async (label, scenario) => {
+  // End-to-end dispatch seam (T4): the `use_agent` tool with the built-in agy
+  // member. agyBackground defaults to true, so the call returns an agent-start
+  // payload right after the handshake and the result arrives as a settlement
+  // notice. `extra` carries per-call params (agyThinking, background, ...).
+  const useAgentTool = () => ctx.tools.get('use_agent', scope)
+  const callUseAgent = (prompt, scenario, extra = {}) => {
     process.env.FAKE_ACP_SCENARIO = scenario
-    return await ctx.subagents.startActivation({
-      provider: 'registry-acp',
-      label,
-      prompt: [{ type: 'text', text: `verify ${label}` }],
-      parent,
-      signal,
-      delivery: 'parent',
-    })
+    return useAgentTool().execute({ agent: 'agy', prompt, ...extra }, { agent: parent, signal })
   }
 
-  // ---------------- V1: dispatch while the parent is idle ----------------
-  const v1 = await dispatch('verify-ok', 'ok')
-  let v1Result
-  await checkAsync('V1 startActivation resolves after handshake (childId returned)', async () => {
-    assert(v1?.childId, 'activation carries a childId')
-    v1Result = await v1.result
-    assert.equal(v1Result.stopReason, 'completed')
+  // ---------------- V1: dispatch through use_agent while the parent is idle ----------------
+  let v1
+  await checkAsync('V1 use_agent (background default): the tool returns agent-start with a subagent id after the handshake', async () => {
+    // The builtin routing behind use_agent settles asynchronously
+    // (resolveExecutable → roster refresh), so an immediate first call can be
+    // refused before the member is routable; retry until the gate is live.
+    const startAt = Date.now()
+    for (;;) {
+      try {
+        v1 = await callUseAgent('verify-ok via use_agent (end-to-end, agyThinking=high)', 'ok', { agyThinking: 'high' })
+        break
+      } catch (error) {
+        const message = error instanceof Error ? error.message : String(error)
+        if (Date.now() - startAt > 10000 || !/built-in agy member|unknown agent "agy"/.test(message)) throw error
+        await sleep(250)
+      }
+    }
+    assert.equal(v1?.kind, 'agent-start', `kind=${v1?.kind}`)
+    assert(v1?.subagentId, 'the start reply carries the subagent id')
+    console.log(`      evidence: subagentId=${v1.subagentId}; guidance=${JSON.stringify(String(v1.output?.[0]?.text ?? '').slice(0, 120))}`)
   })
-  await checkAsync('V1 exactly one settlement user message with senderSessionId === childId', async () => {
-    await waitFor(() => parentLog.settlements.length === 1, 10000, 'the settlement user message')
+  await checkAsync('V1 exactly one settlement user message with senderSessionId === subagentId and stopReason completed', async () => {
+    await waitFor(
+      () => parentLog.settlements.some(row => String(row.senderSessionId) === String(v1.subagentId)),
+      15000,
+      'the settlement user message',
+    )
+    const matching = parentLog.settlements.filter(row => String(row.senderSessionId) === String(v1.subagentId))
+    assert.equal(matching.length, 1, `settlement count for the child ${matching.length}`)
+    assert.equal(matching[0].stopReason, 'completed')
     await waitFor(
       () => parentLog.assistantTexts.some(text => text.includes('settlement received')),
-      10000,
+      15000,
       'the parent wake turn (idle settlement goes through the queue)',
     )
-    assert.equal(parentLog.settlements.length, 1, `settlement count ${parentLog.settlements.length}`)
-    const settlement = parentLog.settlements[0]
-    assert.equal(String(settlement.senderSessionId), String(v1.childId), 'senderSessionId matches the returned childId')
-    assert.equal(settlement.stopReason, 'completed')
     await parent.whenIdle()
     assert.equal(parent.status, 'idle', 'the wake turn finished')
   })
@@ -245,7 +267,7 @@ try {
     console.log(`      evidence: settlements=${JSON.stringify(parentLog.settlements)}; user/message events=${userMessages.length}`)
   })
 
-  // ---------------- V1b: dispatch while the parent is busy (design §7 steer branch) ----------------
+  // ---------------- V1b: dispatch through use_agent while the parent is busy (design §7 steer branch) ----------------
   // A real parent turn with a long tool stays open while the agy run settles;
   // the manager must deliver that settlement through steer, not the idle queue.
   const v1bGate = Promise.withResolvers()
@@ -266,18 +288,19 @@ try {
   adapter.pendingToolCall = { id: 'v1b-call-1', name: 'verify_long_tool', args: '{}' }
   adapter.onParentStream = async () => {
     adapter.onParentStream = null
-    v1b = await dispatch('verify-v1b', 'ok')
+    v1b = await callUseAgent('verify-v1b via use_agent mid-turn', 'ok')
   }
   const settlementsBeforeV1b = parentLog.settlements.length
-  await checkAsync('V1b busy parent: settlement is steered into the open turn, exactly one with matching childId', async () => {
+  await checkAsync('V1b busy parent: settlement is steered into the open turn, exactly one with matching subagentId', async () => {
     parent.followup(createUserMessage({ content: [{ type: 'text', text: 'start the verify-v1b turn' }], source: { kind: 'user' } }))
-    await waitFor(() => v1b !== undefined, 20000, 'the in-turn V1b dispatch')
-    assert(v1b?.childId, 'the busy dispatch carries a childId')
+    await waitFor(() => v1b !== undefined, 20000, 'the in-turn V1b use_agent call')
+    assert.equal(v1b?.kind, 'agent-start', `kind=${v1b?.kind}`)
+    assert(v1b?.subagentId, 'the busy dispatch carries a subagent id')
     assert.notEqual(parent.status, 'idle', `parent status=${parent.status} (the long tool must hold the turn open)`)
     // The manager records the wake-up mode at delivery time (design §7's
     // manager.ts:1134 branch): mid-turn must be "steer", not the idle "queue".
     const deliveryOf = () => (globalThis.__PROBE__?.notifyDelivered ?? [])
-      .find(entry => String(entry.child) === String(v1b.childId))
+      .find(row => String(row.child) === String(v1b.subagentId))
     await waitFor(() => deliveryOf() !== undefined, 20000, 'the steered settlement delivery')
     const delivery = deliveryOf()
     assert.equal(delivery.mode, 'steer', `delivery mode=${delivery.mode}`)
@@ -287,42 +310,43 @@ try {
     v1bGate.resolve()
     await waitFor(() => parentLog.settlements.length === settlementsBeforeV1b + 1, 20000, 'the steered settlement user message')
     const settlement = parentLog.settlements.at(-1)
-    assert.equal(String(settlement.senderSessionId), String(v1b.childId), 'senderSessionId matches the returned childId')
+    assert.equal(String(settlement.senderSessionId), String(v1b.subagentId), 'senderSessionId matches the returned subagentId')
     assert.equal(settlement.stopReason, 'completed')
     assert.equal(parentLog.settlements.length, settlementsBeforeV1b + 1, 'exactly one settlement for the busy dispatch')
-    console.log(`      evidence: childId=${v1b.childId}; delivery mode=${delivery.mode}; settlement=${JSON.stringify(settlement)}`)
+    console.log(`      evidence: subagentId=${v1b.subagentId}; delivery mode=${delivery.mode}; settlement=${JSON.stringify(settlement)}`)
   })
   v1bGate.resolve()
   removeLongTool()
   await parent.whenIdle()
   await waitFor(() => ctx.subagents.getProvider('registry-acp')?.active === 0, 10000, 'the V1b run releasing its slot')
 
-  // ---------------- V2: an in-flight hang run must not hold the turn ----------------
+  // ---------------- V2: an in-flight hang run (via use_agent) must not hold the turn ----------------
   let v2
   let v2HandshakeAt = 0
   adapter.onParentStream = async () => {
-    v2 = await dispatch('verify-hang', 'hang')
+    v2 = await callUseAgent('verify-hang via use_agent (background default)', 'hang')
     v2HandshakeAt = Date.now()
   }
   let v2IdleDelta = Number.POSITIVE_INFINITY
-  await checkAsync('V2 parent turn ends within 1s of the hang dispatch returning', async () => {
+  await checkAsync('V2 parent turn ends within 1s of the background use_agent call returning', async () => {
     parent.followup(createUserMessage({ content: [{ type: 'text', text: 'start the verify-hang turn' }], source: { kind: 'user' } }))
     await parent.whenIdle()
-    assert(v2HandshakeAt > 0, 'dispatch happened inside the turn (handshake completed)')
+    assert(v2HandshakeAt > 0, 'the use_agent call happened inside the turn (handshake completed)')
+    assert.equal(v2?.kind, 'agent-start', `kind=${v2?.kind} (T4: background is the agy default)`)
     v2IdleDelta = Date.now() - v2HandshakeAt
-    assert(v2IdleDelta < 1000, `parent went idle ${v2IdleDelta}ms after the dispatch returned (criterion: <1000ms)`)
+    assert(v2IdleDelta < 1000, `parent went idle ${v2IdleDelta}ms after the call returned (criterion: <1000ms)`)
     const provider = ctx.subagents.getProvider('registry-acp')
     assert.equal(provider?.active, 1, 'the hang run is still in flight while the parent is idle')
     assert.equal(parentLog.settlements.length, settlementsBeforeV1b + 1, 'no settlement while the hang run is in flight')
   })
   adapter.onParentStream = null
-  console.log(`      evidence: idle ${v2IdleDelta}ms after handshake; hang childId=${v2?.childId}`)
+  console.log(`      evidence: idle ${v2IdleDelta}ms after handshake; hang subagentId=${v2?.subagentId}`)
 
   // ---------------- volatile-update probe ----------------
   // The loader dispatches on a context derived from the plugin fiber
   // (`parent.extend({ fiber })`) filtered to `owner.fiber === fiber`, so the
   // listener must sit on the plugin fiber's root context — the same place the
-  // production `syncAgyProvider` listener (design §3.4) will register.
+  // production `syncAgyProvider` listener (design §3.4) registers.
   const volatileEvents = []
   entry.fiber.ctx.on('loader/volatile-update', paths => volatileEvents.push({ paths, at: Date.now() }))
   await checkAsync('volatile-update: flipping a volatile key (jevTimeoutMs) reaches the plugin root scope synchronously', async () => {
@@ -333,28 +357,41 @@ try {
     assert.deepEqual(paths, [['jevTimeoutMs']], `paths=${JSON.stringify(paths)}`)
     console.log(`      evidence: loader/volatile-update paths=${JSON.stringify(volatileEvents.at(-1).paths)}`)
   })
-  // The v0.25.1 baseline: `agyEnabled` is NOT volatile, so flipping it must go
-  // through a remount (partial-dispose + re-apply) instead of the volatile
-  // event. This documents the baseline T7b (volatile agyEnabled + sync) builds on.
-  let agyEnabledFlip = { volatileEvent: false }
+
+  // ================= T0b: V3–V7 probes (design v2 §7, post-implementation) =================
+  // Slot accounting: this harness mounts SubagentRuntime with
+  // maxActiveSubagents = 1, so every probe cleans up its in-flight run before
+  // the next one starts. The probes above left the V2 hang holding the only
+  // slot — V3 prep reclaims it.
+
+  // ---------------- V3 prep: reclaim the slot held by the V2 hang ----------------
+  await checkAsync('V3 prep: interrupt the V2 hang (aborted settlement) to free the only host slot', async () => {
+    const before = parentLog.settlements.length
+    ctx.subagents.interruptByUser(v2.subagentId)
+    await waitFor(() => parentLog.settlements.length > before, 15000, 'the V2 hang interrupted settlement')
+    assert.equal(parentLog.settlements.at(-1).stopReason, 'aborted', `the V2 hang settled ${parentLog.settlements.at(-1).stopReason}`)
+    await waitFor(() => ctx.subagents.getProvider('registry-acp')?.active === 0, 15000, 'provider.active back to 0')
+    console.log('      evidence: V2 hang settled aborted; the next dispatch proves the host slot was released')
+  })
+  await parent.whenIdle()
+
+  // ---------------- agyEnabled flip: volatile + hot-applied (T7b), no remount ----------------
   const disposeCount = { count: 0 }
   ctx.on('loader/partial-dispose', () => { disposeCount.count += 1 })
-  await checkAsync('agyEnabled flip (non-volatile baseline): no volatile-update, remount instead', async () => {
+  await checkAsync('agyEnabled flip (T7b hot effect): volatile-update arrives, no remount, provider toggles in place', async () => {
     const volatileBefore = volatileEvents.length
     const disposeBefore = disposeCount.count
     await entry.update({ config: { ...entry.options.config, agyEnabled: false } })
-    agyEnabledFlip.volatileEvent = volatileEvents.length > volatileBefore
-    assert.equal(agyEnabledFlip.volatileEvent, false, 'a non-volatile flip must not dispatch loader/volatile-update')
-    assert(disposeCount.count > disposeBefore, 'the flip remounted the entry (loader/partial-dispose)')
-    console.log('      evidence: agyEnabled=false went through a remount; the design (§2.1) makes it volatile in 0.26.0')
+    assert.equal(volatileEvents.length, volatileBefore + 1, 'the flip dispatches loader/volatile-update (agyEnabled is volatile)')
+    assert.deepEqual(volatileEvents.at(-1).paths, [['agyEnabled']], `paths=${JSON.stringify(volatileEvents.at(-1).paths)}`)
+    assert.equal(disposeCount.count, disposeBefore, 'the flip must NOT remount the entry (no loader/partial-dispose)')
+    await waitFor(() => ctx.subagents.getProvider('registry-acp') === undefined, 10000, 'the hot provider unregister')
+    await entry.update({ config: { ...entry.options.config, agyEnabled: true } })
+    assert.equal(disposeCount.count, disposeBefore, 're-enabling must not remount either')
+    await waitFor(() => ctx.subagents.getProvider('registry-acp') !== undefined, 10000, 'the hot provider re-registration')
+    console.log(`      evidence: flip false→unregister, true→register; partial-dispose count stayed ${disposeBefore}; volatile paths=${JSON.stringify(volatileEvents.at(-1).paths)}`)
   })
 
-  // ================= T0b: V3–V7 baseline probes (design v2 §7) =================
-  // Slot accounting: this harness mounts SubagentRuntime with
-  // maxActiveSubagents = 1, so every probe cleans up its in-flight run before
-  // the next one starts. The T0a probes above left (a) agyEnabled = false from
-  // the remount baseline and (b) the V2 hang still holding the only slot —
-  // V3 prep reclaims both.
   const catalogRows = () => ctx.sessionProjections.snapshot(parent.session, ['subagentCatalog']).values.subagentCatalog ?? []
 
   // The fake agent reads FAKE_ACP_* at startup, so each dispatch sets the
@@ -398,17 +435,6 @@ try {
   }
 
   // ---------------- V3: external catalog row + user interrupt ----------------
-  await checkAsync('V3 prep: re-enable agyEnabled (the remount baseline above left it off) and reclaim the slot held by the V2 hang', async () => {
-    await entry.update({ config: { ...entry.options.config, agyEnabled: true } })
-    await waitFor(() => ctx.subagents.getProvider('registry-acp') !== undefined, 15000, 'registry-acp provider re-registration')
-    const before = parentLog.settlements.length
-    ctx.subagents.interruptByUser(v2.childId)
-    await waitFor(() => parentLog.settlements.length > before, 15000, 'the V2 hang interrupted settlement')
-    assert.equal(parentLog.settlements.at(-1).stopReason, 'aborted', `the V2 hang settled ${parentLog.settlements.at(-1).stopReason}`)
-    console.log('      evidence: V2 hang settled aborted; the next dispatch proves the host slot was released')
-  })
-  await parent.whenIdle()
-
   const v3 = await dispatchAgy('verify-v3', 'hang').promise
   const v3pid = readPid(agyPidFile('verify-v3'))
   await checkAsync('V3 catalog: the parent projection carries an external row for the dispatched id', async () => {
@@ -421,7 +447,7 @@ try {
     assert.equal(row.label, 'verify-v3')
     console.log(`      evidence: catalog row=${JSON.stringify(row)}`)
   })
-  await checkAsync('V3 stop: interruptByUser makes the fake agent exit within 9s, settles aborted, and drains provider.active', async () => {
+  await checkAsync('V3 stop: interruptByUser makes the fake agent exit promptly, settles aborted, and drains provider.active', async () => {
     const startedAt = Date.now()
     ctx.subagents.interruptByUser(v3.childId)
     await waitForPidExit(v3pid, 9000)
@@ -502,28 +528,33 @@ try {
     console.log(`      evidence: start rejected (code=${code}); handshake child pid ${pid} reaped by the startup rollback`)
   })
 
-  // ---------------- V5: unload + remount baseline ----------------
+  // ---------------- V5a: unload cancels the in-flight run (design §3.4) ----------------
   const v5 = await dispatchAgy('verify-v5', 'hang').promise
   const v5pid = readPid(agyPidFile('verify-v5'))
   const oldProvider = ctx.subagents.getProvider('registry-acp')
-  await checkAsync('V5 unload baseline: dispose waits ~9s for an idle that never comes, unregisters, and leaves the run running', async () => {
+  await checkAsync('V5 unload cancel: dispose cancels the in-flight run, settles aborted within the cancel window, no abandoned leak', async () => {
     const settlementsBefore = parentLog.settlements.length
     const startedAt = Date.now()
-    // Start the fiber disposal first and keep the real in-flight promise: a
-    // second dispose() call (group.remove makes one) returns undefined once
-    // the effect wrapper has consumed its epoch, so capture before removing.
     const disposal = entryRef.fiber.dispose()
     group.remove('dsh-subagent-registry-verify')
     await disposal
     const unloadMs = Date.now() - startedAt
-    assert(unloadMs >= 8000, `unload took ${unloadMs}ms (baseline expectation: ~9s waitForAgyIdle cap while a run is in flight)`)
+    assert(unloadMs < 9000, `unload took ${unloadMs}ms (new semantics: cancel + bounded wait, not ~9s for an idle that never comes)`)
     assert.equal(ctx.subagents.getProvider('registry-acp'), undefined, 'the provider is unregistered after unload')
-    assert.equal(oldProvider.active, 1, 'unload neither cancelled nor settled the in-flight run (old provider counter still 1)')
-    assert.equal(pidAlive(v5pid), true, 'the fake agent process keeps running after unload')
-    assert.equal(parentLog.settlements.length, settlementsBefore, 'no settlement during or after unload')
-    console.log(`      evidence: unload took ${unloadMs}ms; old provider active=1; pid ${v5pid} alive; no settlement`)
+    assert.equal(oldProvider.active, 0, 'the cancelled run drained the old provider counter')
+    await waitFor(() => String(parentLog.settlements.at(-1)?.senderSessionId ?? '') === String(v5.childId), 9000, 'the aborted settlement')
+    const settleMs = Date.now() - startedAt
+    const settlement = parentLog.settlements.at(-1)
+    assert.equal(settlement.stopReason, 'aborted', `stopReason=${settlement.stopReason}`)
+    assert(settleMs < 9000, `settled ${settleMs}ms after unload start (dispose EOF grace ~6s + settle margin)`)
+    await waitForPidExit(v5pid, 10000)
+    assert.equal(parentLog.settlements.length, settlementsBefore + 1, 'exactly the cancelled run settled')
+    assert.equal(abandonedAgyRunCount(), 0, 'no abandoned leak: the run settled within the cancel window')
+    console.log(`      evidence: unload ${unloadMs}ms; aborted settlement after ${settleMs}ms; pid ${v5pid} exited; abandoned=${abandonedAgyRunCount()}`)
   })
-  await checkAsync('V5 remount baseline: a fresh provider mounts with active=0 and no knowledge of the orphan run', async () => {
+
+  // ---------------- V5b: remount mounts a fresh provider ----------------
+  await checkAsync('V5 remount: a fresh provider mounts with active=0 and empty in-flight state', async () => {
     const remountGroup = new EntryGroup(ctx, ctx.loader)
     await remountGroup.create({
       id: 'dsh-subagent-registry-verify',
@@ -538,14 +569,42 @@ try {
     }, 15000, 'the remounted registry-acp provider')
     await waitFor(() => useAgentDescription().includes('agy'), 15000, 'agy back in the roster after remount')
     assert.equal(ctx.subagents.getProvider('registry-acp').active, 0, 'the remounted provider starts with active=0')
-    assert.equal(pidAlive(v5pid), true, 'the orphan run keeps running across the remount')
-    console.log('      evidence: remounted provider active=0 while the orphan run is still live (mount-time reconciliation is T7b/T10 work)')
+    console.log('      evidence: remounted provider active=0; roster refreshed')
   })
-  await checkAsync('V5 cleanup: interruptByUser still reaches the orphan run through the host manager', async () => {
-    const outcome = await interruptAndSettle(v5.childId)
-    assert.equal(outcome.settlement.stopReason, 'aborted', `stopReason=${outcome.settlement.stopReason}`)
-    await waitForPidExit(v5pid, 12000)
-    console.log(`      evidence: orphan run settled aborted ${outcome.elapsedMs}ms after interrupt; pid ${v5pid} exited`)
+  await parent.whenIdle()
+
+  // ---------------- V5c: abandoned straggler + concurrency reconciliation (§3.4) ----------------
+  // The fixture settles or dies within ~6s of dispose (EOF grace), so the
+  // default 9s cancel grace never straggles with it. cancelInFlight is called
+  // with a tiny cap here to exercise the abandoned path deterministically —
+  // the exact seam the unload effect uses (provider.cancelInFlight()).
+  await checkAsync('V5 abandoned counting: a run that outlives the cancel window parks in the abandoned counter (+1) and counts against capacity', async () => {
+    await dispatchAgy('verify-v5-straggler', 'slow', { env: { FAKE_ACP_SLOW_MS: '8000' } }).promise
+    const provider = ctx.subagents.getProvider('registry-acp')
+    assert(provider, 'the provider is mounted before the straggler cancel')
+    const counts = await provider.cancelInFlight(50)
+    assert.equal(counts.cancelled, 0, `cancelled=${counts.cancelled} (the straggler cannot settle within 50ms)`)
+    assert.equal(counts.abandoned, 1, `abandoned=${counts.abandoned}`)
+    assert.equal(abandonedAgyRunCount(), 1, `process-level abandoned=${abandonedAgyRunCount()}`)
+    const rowsBefore = catalogRows().length
+    const attempt = await dispatchAgy('verify-v5-reconcile', 'ok').promise.then(
+      value => ({ ok: true, value }),
+      error => ({ ok: false, error }),
+    )
+    assert.equal(attempt.ok, false, 'the dispatch must be refused while an abandoned run is unaccounted')
+    const code = attempt.error?.code ?? ''
+    const message = attempt.error instanceof Error ? attempt.error.message : String(attempt.error)
+    assert.match(`${code} ${message}`, /ACP_BUSY|ACTIVATION_LIMIT_REACHED/, `unexpected refusal: ${message.slice(0, 160)}`)
+    assert.equal(catalogRows().length, rowsBefore, 'the refused attempt wrote no catalog row')
+    console.log(`      evidence: refused with code=${code}; abandoned=${abandonedAgyRunCount()}; counts=${JSON.stringify(counts)}`)
+  })
+  await checkAsync('V5 abandoned reconciliation: the straggler settle decrements the counter and dispatch recovers', async () => {
+    await waitFor(() => abandonedAgyRunCount() === 0, 25000, 'the abandoned counter returning to 0 on settle')
+    const retry = await dispatchAgy('verify-v5-reconcile-2', 'ok').promise
+    const result = await retry.result
+    assert.equal(result.stopReason, 'completed', `stopReason=${result.stopReason}`)
+    await waitFor(() => (ctx.subagents.getProvider('registry-acp')?.active ?? 0) === 0, 10000, 'the retry run draining its slot')
+    console.log(`      evidence: abandoned back to 0; retry dispatch completed`)
   })
   await parent.whenIdle()
 
@@ -619,11 +678,8 @@ try {
   })
   await parent.whenIdle()
 
-  // ---------------- V7: task timeout baseline (foreground agyTimeoutMs key) ----------------
-  // Baseline scope note: the §2.2 "failure output carries the result header"
-  // behavior is T2 work — the baseline failureOutput() emits partial text and
-  // tool trace only, so the header is recorded as absent here, not asserted.
-  await checkAsync('V7 timeout baseline: slow scenario + agyTimeoutMs=2000 settles error with ACP_TIMEOUT, partial output, process exit', async () => {
+  // ---------------- V7: task timeout with the six-segment result header (T2) ----------------
+  await checkAsync('V7 timeout: slow scenario + agyTimeoutMs=2000 settles error with ACP_TIMEOUT and a result header on the failure output', async () => {
     await entryRef.update({ config: { ...entryRef.options.config, agyTimeoutMs: 2000 } })
     const dispatched = await dispatchAgy('verify-v7', 'slow', { env: { FAKE_ACP_SLOW_MS: '5000' } }).promise
     const v7pid = readPid(agyPidFile('verify-v7'))
@@ -631,17 +687,22 @@ try {
     const result = await dispatched.result
     const settleMs = Date.now() - startedAt
     assert.equal(result.stopReason, 'error', `stopReason=${result.stopReason}`)
-    const outputText = (result.output ?? []).filter(block => block?.type === 'text').map(block => block.text).join('\n')
+    const outputBlocks = result.output ?? []
+    const headerBlock = outputBlocks[0]
+    assert.equal(headerBlock?.type, 'text', 'the failure output starts with the result header block')
+    assert.match(String(headerBlock?.text ?? ''), /^\[agy · /, `missing result header: ${JSON.stringify(String(headerBlock?.text ?? '').slice(0, 120))}`)
+    const headerText = String(headerBlock?.text ?? '')
+    assert(headerText.split('·').length >= 3, `header segment count ${headerText.split('·').length} (six-segment grammar: [agy · model · elapsed · …])`)
+    const outputText = outputBlocks.filter(block => block?.type === 'text').map(block => block.text).join('\n')
     assert.match(outputText, /slow-1/, 'partial output missing from the error result')
     assert.match(String(result.diagnostic ?? ''), /ACP_TIMEOUT/, `diagnostic missing ACP_TIMEOUT: ${JSON.stringify(String(result.diagnostic ?? '').slice(0, 160))}`)
     await waitFor(() => String(parentLog.settlements.at(-1)?.senderSessionId ?? '') === String(dispatched.childId), 10000, 'the error settlement user message')
     const settlementText = parentLog.settlementTexts.at(-1) ?? ''
+    assert.match(settlementText, /\[agy · [^\]]*\]/, 'the settlement message carries the result header')
     assert.match(settlementText, /slow-1/, 'the settlement message carries the partial output')
     assert.match(settlementText, /ACP_TIMEOUT/, 'the settlement message carries the ACP_TIMEOUT diagnostic')
     await waitForPidExit(v7pid, 15000)
-    const headerInBaseline = /\[agy ·/.test(settlementText)
-    console.log(`      evidence: result settled error (task timer) then resolved ${settleMs}ms after handshake (the disposal's bounded exit wait joins the agent's natural exit); pid ${v7pid} exited; diagnostic=${JSON.stringify(String(result.diagnostic).slice(0, 110))}`)
-    console.log(`      baseline note: result header in failure output=${headerInBaseline} (design §2.2 makes it unconditional; T2 delivers it)`)
+    console.log(`      evidence: settled error ${settleMs}ms after handshake; header=${JSON.stringify(headerText.slice(0, 110))}; pid ${v7pid} exited`)
   })
   await parent.whenIdle()
 
