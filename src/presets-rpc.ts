@@ -1,7 +1,239 @@
 import type { Context } from '@deepseek-ai/cordis'
 import type {} from '@deepseek-ai/dsh-client-connection'
-import { PRESETS_CHANNEL, PRESETS_ENDPOINT_PREFIX, type Language, type PresetReply } from './preset-contract.ts'
+import {
+  PRESETS_CHANNEL, PRESETS_ENDPOINT_PREFIX,
+  type Language, type PresetReply, type SwitchPatch, type SwitchSetEffective, type SwitchSetReply,
+} from './preset-contract.ts'
 import { createPresetStore } from './preset-store.ts'
+import { listAgentFiles, THINKING_LEVELS } from './agents-dir.ts'
+import { resolveAgentSwitches, type AgentResumeMode, type AgentSwitchFrontmatter } from './agent-switches.ts'
+import type { RegistryConfigPlan, SettingsPathOpLike } from './subagents-command.ts'
+
+const AGY_AGENT = 'agy'
+const AGY_MISSING_MESSAGE = 'agy switching requires the registry agy data layer (line ①)'
+const SWITCH_FIELDS = ['enable', 'model', 'thinking', 'dispatch', 'resume', 'maxRounds'] as const
+const VALUE_FIELDS = ['model', 'thinking', 'dispatch', 'resume', 'maxRounds'] as const
+const AGY_FIXED_FIELDS = ['dispatch', 'resume', 'maxRounds'] as const
+const AGY_VALUE_FIELDS = ['enable', 'model', 'thinking'] as const
+const AGY_THINKING_LEVELS = ['default', 'low', 'medium', 'high', 'xhigh'] as const
+
+/**
+ * Root-ctx seams for the agy branch. Structurally mirrors line ①'s
+ * `PresetsRpcAgyDeps` (readBuiltinMembers / setAgySwitch /
+ * getAgyBackgroundTimeoutMs / isAgyTabVisible) under a distinct name so a merge
+ * keeps both declarations instead of raising a duplicate-identifier error.
+ * The row/patch shapes are deliberately loose: line ①'s richer types are
+ * assignable to them, so its injected object drops in unchanged post-merge.
+ */
+export interface AgySwitchDelegate {
+  readBuiltinMembers: () => readonly { id: string; enabled: boolean; effective: SwitchSetEffective }[]
+  setAgySwitch: (patch: SwitchPatch) => Promise<{ id: string; enabled: boolean; effective: SwitchSetEffective }>
+  getAgyBackgroundTimeoutMs: () => number
+  isAgyTabVisible: () => boolean
+}
+
+/** Root-ctx config seams for file agents (the handler runs on a web sub-ctx). */
+export interface SwitchSetDeps {
+  /** `writeRegistryConfig(ctx, plan)` bound to the plugin root ctx. */
+  writeConfig: (plan: RegistryConfigPlan) => Promise<string | undefined>
+  /** Latest committed config snapshot (value + revision) from the root ctx. */
+  readConfig: () => { current: Record<string, unknown>; revision?: number }
+}
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return value !== null && typeof value === 'object' && !Array.isArray(value)
+}
+
+function switchError(code: string, message: string, field?: string): never {
+  throw Object.assign(new Error(message), { code, ...(field === undefined ? {} : { field }) })
+}
+
+/** Strict field validation — the config schema stays wide on purpose. */
+function validatePatch(agent: string, patch: SwitchPatch): void {
+  if (!isRecord(patch)) switchError('invalid_input', 'patch 必须是对象')
+  for (const key of Object.keys(patch)) {
+    if (!(SWITCH_FIELDS as readonly string[]).includes(key)) {
+      switchError('invalid_input', `不支持的开关字段：${key}`, key)
+    }
+  }
+  const record = patch as Record<string, unknown>
+  const isAgy = agent === AGY_AGENT
+  if (isAgy) {
+    for (const key of AGY_FIXED_FIELDS) {
+      if (record[key] !== undefined) switchError('fixed_switch', `agy 的「${key}」由配置固定，不可修改`, key)
+    }
+  }
+
+  if (record.enable !== undefined && record.enable !== null && typeof record.enable !== 'boolean') {
+    switchError('invalid_input', 'enable 必须是布尔或 null', 'enable')
+  }
+  if (record.model !== undefined && record.model !== null) {
+    if (typeof record.model !== 'string') switchError('invalid_input', 'model 必须是字符串或 null', 'model')
+    const [provider, model, ...rest] = record.model.split('/')
+    if (provider === '' || model === undefined || model === '' || rest.length > 0) {
+      switchError('invalid_input', 'model 必须是完整的 provider/model 路由', 'model')
+    }
+  }
+  if (record.thinking !== undefined && record.thinking !== null) {
+    const allowed: readonly string[] = isAgy ? AGY_THINKING_LEVELS : THINKING_LEVELS
+    if (typeof record.thinking !== 'string' || !allowed.includes(record.thinking)) {
+      switchError('invalid_input', `thinking 必须是 ${allowed.join('/')} 或 null`, 'thinking')
+    }
+  }
+  if (record.dispatch !== undefined && record.dispatch !== null
+    && record.dispatch !== 'foreground' && record.dispatch !== 'background') {
+    switchError('invalid_input', 'dispatch 必须是 foreground、background 或 null', 'dispatch')
+  }
+  if (record.resume !== undefined && record.resume !== null && record.resume !== 'on' && record.resume !== 'off') {
+    switchError('invalid_input', 'resume 必须是 on、off 或 null', 'resume')
+  }
+  if (record.maxRounds !== undefined && record.maxRounds !== null
+    && (!Number.isInteger(record.maxRounds) || (record.maxRounds as number) < 1)) {
+    switchError('invalid_input', 'maxRounds 必须是正整数或 null', 'maxRounds')
+  }
+}
+
+/**
+ * Plan that re-reads the newest config on every attempt (including T7's
+ * conflict retry): only the addressed agent's dictionary entry is touched, so
+ * another agent's switches survive a concurrent write. `null` drops the key
+ * ("follow"); an empty entry drops the whole name.
+ */
+function switchPlan(agent: string, patch: SwitchPatch, current: Record<string, unknown>): readonly SettingsPathOpLike[] {
+  const ops: SettingsPathOpLike[] = []
+  const dict = isRecord(current.agentSwitches) ? current.agentSwitches : {}
+  const entry = isRecord(dict[agent]) ? { ...dict[agent] } : {}
+  for (const key of VALUE_FIELDS) {
+    if (patch[key] === undefined) continue
+    if (patch[key] === null) delete entry[key]
+    else entry[key] = patch[key]
+  }
+  const nextDict = { ...dict }
+  if (Object.keys(entry).length === 0) delete nextDict[agent]
+  else nextDict[agent] = entry
+  ops.push({ op: 'set', path: ['agentSwitches'], value: nextDict })
+
+  if (patch.enable !== undefined) {
+    const disabled = Array.isArray(current.disabledAgents)
+      ? current.disabledAgents.filter((name): name is string => typeof name === 'string')
+      : []
+    const next = new Set(disabled)
+    if (patch.enable === true) next.delete(agent)
+    else next.add(agent)
+    const merged = [...next]
+    const changed = merged.length !== disabled.length || merged.some((name, index) => name !== disabled[index])
+    if (changed) ops.push({ op: 'set', path: ['disabledAgents'], value: merged })
+  }
+  return ops
+}
+
+function storedValue(current: Record<string, unknown>, agent: string, key: keyof SwitchPatch): unknown {
+  const isAgy = agent === AGY_AGENT
+  if (isAgy) {
+    if (key === 'enable') return current.agyEnabled === true
+    if (key === 'model') return typeof current.agyModel === 'string' && current.agyModel !== '' ? current.agyModel : null
+    if (key === 'thinking') {
+      return typeof current.agyThinking === 'string' && current.agyThinking !== '' ? current.agyThinking : 'default'
+    }
+    return undefined
+  }
+  if (key === 'enable') {
+    return !(Array.isArray(current.disabledAgents) && current.disabledAgents.includes(agent))
+  }
+  const dict = current.agentSwitches
+  const entry = isRecord(dict) && isRecord(dict[agent]) ? dict[agent] as Record<string, unknown> : {}
+  return entry[key] ?? null
+}
+
+/** Normalize a patch value and a stored value to the same comparison basis. */
+function canonicalValue(key: keyof SwitchPatch, value: unknown, isAgy: boolean): unknown {
+  if (value === undefined) return undefined
+  if (value === null) return key === 'thinking' && isAgy ? 'default' : key === 'enable' ? false : null
+  if (key === 'thinking' && isAgy && value === '') return 'default'
+  return value
+}
+
+function fileEffective(
+  agent: string,
+  current: Record<string, unknown>,
+  frontmatter: AgentSwitchFrontmatter | undefined,
+): SwitchSetEffective {
+  const configuredResume = current.resume
+  const defaults: { resume?: AgentResumeMode } = {}
+  if (configuredResume === 'auto' || configuredResume === 'opt-in' || configuredResume === 'off') {
+    defaults.resume = configuredResume
+  }
+  const switches = current.agentSwitches
+  const resolved = resolveAgentSwitches(agent, {
+    switches: isRecord(switches) ? switches : undefined,
+    modelProfile: undefined,
+    frontmatter,
+    defaults,
+  })
+  return {
+    ...(resolved.model === undefined ? {} : { model: resolved.model }),
+    ...(resolved.thinking === undefined ? {} : { thinking: resolved.thinking }),
+    dispatch: resolved.dispatch,
+    resume: resolved.resume,
+    ...(resolved.cap === null ? {} : { maxRounds: resolved.cap }),
+  }
+}
+
+function agyEffective(current: Record<string, unknown>, row?: SwitchSetEffective): SwitchSetEffective {
+  if (row !== undefined) return { ...row }
+  return {
+    ...(typeof current.agyModel === 'string' && current.agyModel !== '' ? { model: current.agyModel } : {}),
+    ...(typeof current.agyThinking === 'string' && current.agyThinking !== '' ? { thinking: current.agyThinking } : {}),
+    dispatch: 'foreground',
+    resume: 'off',
+  }
+}
+
+function buildReply(
+  agent: string,
+  patch: SwitchPatch,
+  snapshot: { current: Record<string, unknown>; revision?: number },
+  row?: SwitchSetEffective,
+  frontmatter?: AgentSwitchFrontmatter,
+): SwitchSetReply {
+  const isAgy = agent === AGY_AGENT
+  const current = snapshot.current
+  const updatedElsewhere = SWITCH_FIELDS.some((key) => {
+    const wanted = canonicalValue(key, patch[key], isAgy)
+    if (wanted === undefined) return false
+    return canonicalValue(key, storedValue(current, agent, key), isAgy) !== wanted
+  })
+  return {
+    agent,
+    effective: isAgy ? agyEffective(current, row) : fileEffective(agent, current, frontmatter),
+    // Echo the caller's patch; null means "now following" on the authoritative side.
+    applied: { ...patch },
+    serverRevision: snapshot.revision ?? 0,
+    updatedElsewhere,
+  }
+}
+
+async function handleSwitchSet(
+  agent: string,
+  patch: SwitchPatch,
+  deps: SwitchSetDeps,
+  agyDeps: AgySwitchDelegate | undefined,
+  frontmatter: AgentSwitchFrontmatter | undefined,
+): Promise<SwitchSetReply> {
+  if (Object.keys(patch as Record<string, unknown>).length === 0) return buildReply(agent, patch, deps.readConfig(), undefined, frontmatter)
+  if (agent === AGY_AGENT) {
+    if (agyDeps === undefined) switchError('invalid_input', AGY_MISSING_MESSAGE)
+    const agyPatch: SwitchPatch = {}
+    for (const key of AGY_VALUE_FIELDS) {
+      if (patch[key] !== undefined) (agyPatch as Record<string, unknown>)[key] = patch[key]
+    }
+    const row = await agyDeps.setAgySwitch(agyPatch)
+    return buildReply(agent, patch, deps.readConfig(), row.effective)
+  }
+  const failure = await deps.writeConfig((current) => switchPlan(agent, patch, current))
+  if (failure !== undefined) switchError('write_failed', `开关写入失败：${failure}`)
+  return buildReply(agent, patch, deps.readConfig(), undefined, frontmatter)
+}
 
 /** Public exact Connection routes inherit the /api authentication and Host/Origin fence. */
 export async function registerPresetsRpc(
@@ -9,10 +241,26 @@ export async function registerPresetsRpc(
   directory: string,
   refreshRoster: () => Promise<void>,
   getLanguage: () => Language,
+  agyDeps?: AgySwitchDelegate,
+  switchDeps?: SwitchSetDeps,
 ): Promise<void> {
   const store = createPresetStore(directory)
   const { clientRequestSchema } = await import('@deepseek-ai/dsh-client-connection')
-  for (const endpoint of ['list', 'save', 'remove']) {
+  // Per-agent memory queue: same-agent writes serialize, different agents run in
+  // parallel. Every queued write re-reads the config through the plan, so a
+  // conflict retry merges into the latest snapshot (design §3.3(c), agy-H-4).
+  const queues = new Map<string, Promise<void>>()
+  const withAgentLock = async <T>(agent: string, work: () => Promise<T>): Promise<T> => {
+    const previous = queues.get(agent) ?? Promise.resolve()
+    const running = previous.then(work, work)
+    const tail = running.then(() => {}, () => {})
+    queues.set(agent, tail)
+    try { return await running } finally {
+      if (queues.get(agent) === tail) queues.delete(agent)
+    }
+  }
+
+  for (const endpoint of ['list', 'save', 'remove', 'switch-set']) {
     const method = `${PRESETS_ENDPOINT_PREFIX}${endpoint}`
     // rpc.handle captures the provider's shadow context, which cannot read webServer
     // on either supported SDK. Exact Connection routes use the existing authenticated bridge.
@@ -33,10 +281,39 @@ export async function registerPresetsRpc(
             if (payload !== null && payload !== undefined) throw Object.assign(new Error('列表请求不接受参数'), { code: 'invalid_input' })
             value = { ...(await store.list()), language: getLanguage() }
           } else if (endpoint === 'save') value = await store.save(payload)
-          else { await store.remove(payload); value = null }
+          else if (endpoint === 'remove') { await store.remove(payload); value = null }
+          else {
+            // switch-set: validate the envelope-shaped payload first, then run
+            // the write inside the addressed agent's queue.
+            if (!isRecord(payload)) switchError('invalid_input', 'payload 必须是对象')
+            if (!isRecord(payload.patch)) switchError('invalid_input', 'patch 必须是对象', 'patch')
+            const agent = payload.agent
+            if (typeof agent !== 'string' || agent.trim() === '') switchError('invalid_input', 'agent 必填', 'agent')
+            const roster = listAgentFiles(directory).agents
+            const known = agent === AGY_AGENT || roster.some((file) => file.meta.name === agent)
+            if (!known) switchError('unknown_agent', `未知的 agent：${agent}`, 'agent')
+            const patch = (payload.patch ?? {}) as SwitchPatch
+            validatePatch(agent, patch)
+            const frontmatter = roster.find((file) => file.meta.name === agent)?.meta as AgentSwitchFrontmatter | undefined
+            if (switchDeps === undefined) switchError('invalid_input', 'switch-set config seams are not injected')
+            const enableWritten = (patch as Record<string, unknown>).enable !== undefined
+            value = await withAgentLock(agent, async () => {
+              const written = await handleSwitchSet(agent, patch, switchDeps, agyDeps, frontmatter)
+              if (enableWritten) {
+                // Only the enable switch changes the roster; the other five are
+                // read live by the dispatch tools and need no re-registration.
+                try { await refreshRoster() } catch (error) {
+                  throw Object.assign(new Error(`开关已写入，但名册刷新失败，请刷新重试：${error instanceof Error ? error.message : String(error)}`), { code: 'roster_refresh_failed' })
+                }
+              }
+              return written
+            })
+          }
           // A completed file operation stays committed even if the request is then cancelled.
-          try { await refreshRoster() } catch (error) {
-            throw Object.assign(new Error(`文件操作已完成，但名册刷新失败，请刷新重试：${error instanceof Error ? error.message : String(error)}`), { code: 'roster_refresh_failed' })
+          if (endpoint === 'save' || endpoint === 'remove') {
+            try { await refreshRoster() } catch (error) {
+              throw Object.assign(new Error(`文件操作已完成，但名册刷新失败，请刷新重试：${error instanceof Error ? error.message : String(error)}`), { code: 'roster_refresh_failed' })
+            }
           }
           reply = { ok: true, value }
         } catch (error) {

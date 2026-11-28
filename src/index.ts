@@ -36,7 +36,7 @@ import { createCodemodeTool, type CodemodeDeps } from './ptc/runner.ts'
 import { createUsageLog } from './ptc/usage.ts'
 import { ptcConfigOf } from './ptc/config.ts'
 import { resolveUsageDir } from './ptc/paths.ts'
-import { makePtcEnabledReader, registerSubagentsCommand } from './subagents-command.ts'
+import { makePtcEnabledReader, registerSubagentsCommand, writeRegistryConfig, SUBAGENTS_SETTINGS_NAMESPACE } from './subagents-command.ts'
 
 /** Mirrors dsh-skill's bundled-skill rank (a non-load-bearing ordering hint;
  *  the constant is hardcoded there too). Local copy — see the type-import
@@ -392,8 +392,36 @@ export function apply(ctx: Context, config: RunAgentConfig): void {
   // before registering. The tool's execute always re-resolves the provider at
   // call time through ctx.subagents.startActivation, so no further check is needed.
   let refreshRoster = async (): Promise<void> => {}
+  // switch-set's file-agent writer runs on the web sub-ctx, so the config seams
+  // are bound here to the root ctx (settings.mutate/describe live there).
+  const readSwitchConfig = (): { current: Record<string, unknown>; revision?: number } => {
+    const settings = (ctx as unknown as { get?(name: string): unknown }).get?.('settings') as
+      | { describe(): Array<{ ns: string; revision?: number; value?: unknown }> } | undefined
+    try {
+      const descriptor = settings?.describe().find((row) => row.ns === SUBAGENTS_SETTINGS_NAMESPACE)
+      return { current: (descriptor?.value ?? {}) as Record<string, unknown>, revision: descriptor?.revision }
+    } catch {
+      return { current: {} }
+    }
+  }
+  // TODO(post-merge): line ①'s agy-switches.ts supplies the PresetsRpcAgyDeps
+  // seam (readBuiltinMembers / setAgySwitch / getAgyBackgroundTimeoutMs /
+  // isAgyTabVisible). Pass it as the 5th argument when line ① lands; this
+  // isolated worktree has no agy data layer, so switch-set's agy branch returns
+  // invalid_input until then. Hot sync (syncAgyProvider) stays entirely in line ①.
+  const switchSetAgyDeps = undefined
   // Web is optional: CLI/TUI mounts must keep their dispatch tools without Connection.
-  ctx.inject?.(['connection', 'webServer'], web => registerPresetsRpc(web, dir, () => refreshRoster(), () => runConfig.language))
+  ctx.inject?.(['connection', 'webServer'], web => registerPresetsRpc(
+    web,
+    dir,
+    () => refreshRoster(),
+    () => runConfig.language,
+    switchSetAgyDeps,
+    {
+      writeConfig: (plan) => writeRegistryConfig(ctx, plan),
+      readConfig: readSwitchConfig,
+    },
+  ))
   // The /registry-config management command (roster toggle + opt-in installs + the
   // codemode switch). Guarded on the host's commands service: a host without
   // it keeps the manual config recipe as the only surface. The command shares

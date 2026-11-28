@@ -1,0 +1,357 @@
+// Run from the package: node --experimental-strip-types test/switches-rpc.test.mjs
+import assert from 'node:assert/strict'
+import { mkdtemp, mkdir, writeFile, rm } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { randomUUID } from 'node:crypto'
+import { registerPresetsRpc } from '../src/presets-rpc.ts'
+import { writeRegistryConfig } from '../src/subagents-command.ts'
+
+const METHOD = 'subagent-presets/switch-set'
+const PATH = `/api/${METHOD}`
+const URL_BASE = 'http://localhost'
+
+/**
+ * Fake host: the real writeRegistryConfig against an in-memory settings service,
+ * so T7's plan-based conflict retry is exercised (not a stubbed writer).
+ * `setAgySwitch` is a stub that records calls and mimics line ①'s two-key write.
+ */
+async function harness(options = {}) {
+  const root = await mkdtemp(join(tmpdir(), 'switches-rpc-'))
+  const directory = join(root, 'agents')
+  await mkdir(directory)
+  await writeFile(join(directory, 'worker.md'), '---\nname: worker\nmodel: smoke/worker\nthinking: medium\n---\nworker\n')
+  await writeFile(join(directory, 'scribe.md'), '---\nname: scribe\nmodel: smoke/scribe\n---\nscribe\n')
+  const config = {
+    value: { agentSwitches: {}, disabledAgents: [], ...(options.initial ?? {}) },
+    revision: 1,
+  }
+  let conflictOnce = options.conflict === true
+  const writes = []
+  let activeWrites = 0
+  let peakWrites = 0
+  const settings = {
+    describe() {
+      return [{ ns: 'dsh-subagent-registry', revision: config.revision, value: config.value }]
+    },
+    async mutate(ns, ops, expectedRevision) {
+      assert.equal(ns, 'dsh-subagent-registry')
+      activeWrites += 1
+      peakWrites = Math.max(peakWrites, activeWrites)
+      try {
+        if (options.delayMs !== undefined) await new Promise((resolve) => setTimeout(resolve, options.delayMs))
+        else await new Promise((resolve) => setImmediate(resolve))
+        // Check the revision at COMMIT time, like the host: a writer overtaken
+        // while waiting is refused, and T7's plan writer re-reads/retries.
+        if (options.enforceRevision !== false && expectedRevision !== undefined && expectedRevision !== config.revision) {
+          throw Object.assign(new Error('conflict'), { code: 'SETTINGS_CONFLICT' })
+        }
+        if (conflictOnce) {
+          conflictOnce = false
+          if (options.onConflict !== undefined) options.onConflict(config)
+          throw Object.assign(new Error('conflict'), { code: 'SETTINGS_CONFLICT' })
+        }
+      } finally { activeWrites -= 1 }
+      writes.push(ops.map((op) => ({ ...op })))
+      for (const op of ops) {
+        if (op.path.length !== 1) continue
+        if (op.op === 'set') config.value[op.path[0]] = structuredClone(op.value)
+        else delete config.value[op.path[0]]
+      }
+      config.revision += 1
+    },
+  }
+  const rootCtx = { get: (name) => name === 'settings' ? settings : undefined }
+  let refreshes = 0
+  const handlers = new Map()
+  const ctx = { connection: { fetch: { register(spec) { handlers.set(spec.path, spec) } } } }
+
+  const agyRow = () => ({
+    id: 'agy',
+    displayName: 'agy',
+    enabled: config.value.agyEnabled === true,
+    switches: {
+      ...(config.value.agyModel ? { model: config.value.agyModel } : {}),
+      ...(config.value.agyThinking ? { thinking: config.value.agyThinking } : {}),
+    },
+    effective: {
+      ...(config.value.agyModel ? { model: config.value.agyModel } : {}),
+      ...(config.value.agyThinking ? { thinking: config.value.agyThinking } : {}),
+      dispatch: 'background',
+      resume: 'off',
+    },
+    fixed: { dispatch: true, resume: true, maxRounds: true },
+  })
+  const agyCalls = []
+  let agyBusy = false
+  const defaultAgyDeps = {
+    readBuiltinMembers: () => [agyRow()],
+    setAgySwitch: async (patch) => {
+      agyCalls.push({ ...patch })
+      if (agyBusy && patch.enable === false) throw Object.assign(new Error('agy 有任务在运行'), { code: 'agy_busy' })
+      const ops = []
+      if (patch.enable !== undefined) {
+        const enabled = patch.enable === true
+        ops.push({ op: 'set', path: ['agyEnabled'], value: enabled })
+        const before = config.value.disabledAgents ?? []
+        const disabled = [...before]
+        if (enabled) {
+          const index = disabled.indexOf('agy')
+          if (index >= 0) disabled.splice(index, 1)
+        } else if (!disabled.includes('agy')) disabled.push('agy')
+        if (disabled.length !== before.length || !enabled) {
+          ops.push({ op: 'set', path: ['disabledAgents'], value: disabled })
+        }
+      }
+      if (patch.model !== undefined) ops.push({ op: 'set', path: ['agyModel'], value: patch.model ?? '' })
+      if (patch.thinking !== undefined) ops.push({ op: 'set', path: ['agyThinking'], value: patch.thinking === 'default' ? '' : patch.thinking })
+      for (const op of ops) config.value[op.path[0]] = structuredClone(op.value)
+      config.revision += 1
+      return agyRow()
+    },
+    getAgyBackgroundTimeoutMs: () => 600000,
+    isAgyTabVisible: () => true,
+  }
+  const switchDeps = {
+    writeConfig: (plan) => writeRegistryConfig(rootCtx, plan),
+    readConfig: () => ({ current: config.value, revision: config.revision }),
+  }
+  await registerPresetsRpc(
+    ctx,
+    directory,
+    async () => { refreshes += 1 },
+    () => 'zh',
+    options.agyDeps === null ? undefined : (options.agyDeps ?? defaultAgyDeps),
+    switchDeps,
+  )
+  const handler = handlers.get(PATH)
+  assert(handler, 'switch-set endpoint must be registered')
+  const call = async (payload, { contentType, body } = {}) => {
+    const request = new Request(URL_BASE + PATH, {
+      method: 'POST',
+      headers: { 'content-type': contentType ?? 'application/json' },
+      body: body ?? JSON.stringify({ type: 'client-request', rpcId: randomUUID(), method: METHOD, payload }),
+    })
+    const response = await handler.fetch(request)
+    assert.equal(response.status, 200)
+    const envelope = await response.json()
+    assert.equal(envelope.type, 'server-response')
+    assert.equal(envelope.result.ok, true)
+    const reply = envelope.result.value
+    // Flatten the success envelope so payload fields (effective/applied/…)
+    // sit beside ok; failures keep their PresetReply code/field/error shape.
+    return reply.ok ? { ok: true, ...reply.value } : reply
+  }
+  return {
+    config, writes, agyCalls, handler, call,
+    get refreshes() { return refreshes },
+    get peakWrites() { return peakWrites },
+    setBusy(value) { agyBusy = value },
+    async dispose() { await rm(root, { recursive: true, force: true }) },
+  }
+}
+
+// ---------------------------------------------------------------------------
+// Envelope validation: content-type / JSON / method are HTTP-level refusals.
+// ---------------------------------------------------------------------------
+{
+  const h = await harness()
+  try {
+    const badType = await h.handler.fetch(new Request(URL_BASE + PATH, {
+      method: 'POST', headers: { 'content-type': 'text/plain' }, body: '{}',
+    }))
+    assert.equal(badType.status, 415)
+    const badJson = await h.handler.fetch(new Request(URL_BASE + PATH, {
+      method: 'POST', headers: { 'content-type': 'application/json' }, body: '{',
+    }))
+    assert.equal(badJson.status, 400)
+    const wrongMethod = await h.handler.fetch(new Request(URL_BASE + PATH, {
+      method: 'POST', headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ type: 'client-request', rpcId: randomUUID(), method: 'subagent-presets/list', payload: null }),
+    }))
+    assert.equal(wrongMethod.status, 400)
+    for (const payload of [null, 7, [], {}, { agent: 'worker' }, { agent: 'worker', patch: null }]) {
+      const reply = await h.call(payload)
+      assert.equal(reply.ok, false, `payload ${JSON.stringify(payload)}`)
+      assert.equal(reply.code, 'invalid_input', `payload ${JSON.stringify(payload)}`)
+    }
+    console.log('PASS envelope: content-type, JSON, method, payload shape and agent required')
+  } finally { await h.dispose() }
+}
+
+// ---------------------------------------------------------------------------
+// Field-level errors: invalid / fixed / unknown agent; provider-only model.
+// ---------------------------------------------------------------------------
+{
+  const h = await harness()
+  try {
+    const unknown = await h.call({ agent: 'ghost', patch: { model: 'p/m' } })
+    assert.equal(unknown.code, 'unknown_agent')
+    assert.equal(unknown.field, 'agent')
+    const cases = [
+      [{ model: 'provider-only' }, 'model'],
+      [{ model: '' }, 'model'],
+      [{ model: 5 }, 'model'],
+      [{ thinking: 'bogus' }, 'thinking'],
+      [{ dispatch: 'sideways' }, 'dispatch'],
+      [{ resume: 'maybe' }, 'resume'],
+      [{ maxRounds: 0 }, 'maxRounds'],
+      [{ maxRounds: 1.5 }, 'maxRounds'],
+      [{ enable: 'yes' }, 'enable'],
+      [{ futureField: 1 }, 'futureField'],
+    ]
+    for (const [patch, field] of cases) {
+      const reply = await h.call({ agent: 'worker', patch })
+      assert.equal(reply.ok, false, JSON.stringify(patch))
+      assert.equal(reply.code, 'invalid_input', JSON.stringify(patch))
+      assert.equal(reply.field, field, JSON.stringify(patch))
+    }
+    for (const field of ['dispatch', 'resume', 'maxRounds']) {
+      const value = field === 'maxRounds' ? 5 : field === 'resume' ? 'on' : 'background'
+      const reply = await h.call({ agent: 'agy', patch: { [field]: value } })
+      assert.equal(reply.code, 'fixed_switch')
+      assert.equal(reply.field, field)
+    }
+    assert.deepEqual(h.agyCalls, [], 'field errors must not reach the agy writer')
+    console.log('PASS field validation: invalid_input with field, fixed_switch, unknown_agent')
+  } finally { await h.dispose() }
+}
+
+// ---------------------------------------------------------------------------
+// File agent write: dictionary upsert, null clears the key, authoritative reply.
+// ---------------------------------------------------------------------------
+{
+  const h = await harness({ initial: { agentSwitches: { scribe: { model: 'smoke/kept' } } } })
+  try {
+    const reply = await h.call({ agent: 'worker', patch: { model: 'smoke/new', thinking: 'high', maxRounds: 9 } })
+    assert.equal(reply.ok, true, reply.error)
+    assert.deepEqual(reply.applied, { model: 'smoke/new', thinking: 'high', maxRounds: 9 })
+    assert.equal(reply.agent, 'worker')
+    assert.equal(reply.effective.model, 'smoke/new')
+    assert.equal(reply.effective.thinking, 'high')
+    assert.equal(reply.effective.maxRounds, 9)
+    assert.equal(reply.effective.dispatch, 'foreground')
+    assert.equal(reply.serverRevision, h.config.revision)
+    assert.equal(reply.updatedElsewhere, false)
+    assert.deepEqual(h.config.value.agentSwitches.worker, { model: 'smoke/new', thinking: 'high', maxRounds: 9 })
+    assert.equal(h.config.value.agentSwitches.scribe.model, 'smoke/kept', 'other agent untouched')
+    const cleared = await h.call({ agent: 'worker', patch: { model: null } })
+    assert.equal(cleared.ok, true, cleared.error)
+    assert.equal(h.config.value.agentSwitches.worker.model, undefined, 'null drops the dictionary key')
+    assert.equal(h.config.value.agentSwitches.worker.thinking, 'high', 'sibling keys survive')
+    const empty = await h.call({ agent: 'worker', patch: { thinking: null, maxRounds: null } })
+    assert.equal(empty.ok, true, empty.error)
+    assert.equal(h.config.value.agentSwitches.worker, undefined, 'empty entry drops the agent name')
+    assert.equal(h.config.value.agentSwitches.scribe.model, 'smoke/kept')
+    console.log('PASS file write: dict upsert, null=delete key, other agent preserved, authoritative snapshot')
+  } finally { await h.dispose() }
+}
+
+// ---------------------------------------------------------------------------
+// Conflict retry: plan re-reads the newest value and keeps another agent's key.
+// ---------------------------------------------------------------------------
+{
+  const h = await harness({
+    conflict: true,
+    onConflict: (config) => { config.value.agentSwitches.scribe = { thinking: 'low' } },
+  })
+  try {
+    const reply = await h.call({ agent: 'worker', patch: { model: 'smoke/writer' } })
+    assert.equal(reply.ok, true, reply.error)
+    assert.equal(h.config.value.agentSwitches.worker.model, 'smoke/writer')
+    assert.equal(h.config.value.agentSwitches.scribe.thinking, 'low', 'concurrent field must survive')
+    assert.equal(h.writes.length, 1, 'the conflicted attempt wrote nothing')
+    console.log('PASS conflict retry: re-read merge keeps the other agent field')
+  } finally { await h.dispose() }
+}
+
+// ---------------------------------------------------------------------------
+// Serial queue: two calls for the same agent must not overlap (peak === 1) and
+// both patches must land; a different agent overlaps with a worker call (peak 2).
+// ---------------------------------------------------------------------------
+{
+  const h = await harness({ delayMs: 15 })
+  try {
+    const [a, b] = await Promise.all([
+      h.call({ agent: 'worker', patch: { model: 'smoke/one' } }),
+      h.call({ agent: 'worker', patch: { thinking: 'high' } }),
+    ])
+    assert.equal(a.ok, true, a.error)
+    assert.equal(b.ok, true, b.error)
+    assert.equal(h.peakWrites, 1, 'same-agent writes must not overlap')
+    assert.equal(h.config.value.agentSwitches.worker.model, 'smoke/one')
+    assert.equal(h.config.value.agentSwitches.worker.thinking, 'high', 'queued write re-reads and merges')
+
+    const [c, d] = await Promise.all([
+      h.call({ agent: 'worker', patch: { maxRounds: 4 } }),
+      h.call({ agent: 'scribe', patch: { model: 'smoke/parallel' } }),
+    ])
+    assert.equal(c.ok, true, c.error)
+    assert.equal(d.ok, true, d.error)
+    assert.equal(h.peakWrites, 2, 'different agents run in parallel')
+    assert.equal(h.config.value.agentSwitches.worker.maxRounds, 4)
+    assert.equal(h.config.value.agentSwitches.scribe.model, 'smoke/parallel')
+    console.log('PASS serial queue: same-agent writes serialize and merge; cross-agent runs parallel')
+  } finally { await h.dispose() }
+}
+
+// ---------------------------------------------------------------------------
+// Only enable refreshes the roster.
+// ---------------------------------------------------------------------------
+{
+  const h = await harness()
+  try {
+    await h.call({ agent: 'worker', patch: { model: 'smoke/m', thinking: 'low', dispatch: 'background', resume: 'on', maxRounds: 3 } })
+    assert.equal(h.refreshes, 0)
+    const enabled = await h.call({ agent: 'worker', patch: { enable: true } })
+    assert.equal(enabled.ok, true, enabled.error)
+    assert.equal(h.refreshes, 1, 'enable is the only roster-affecting switch')
+    assert.deepEqual(h.config.value.disabledAgents, [])
+    const disabled = await h.call({ agent: 'worker', patch: { enable: false } })
+    assert.equal(disabled.ok, true, disabled.error)
+    assert.equal(h.refreshes, 2)
+    assert.deepEqual(h.config.value.disabledAgents, ['worker'])
+    console.log('PASS roster refresh: enable only; five value switches never re-register tools')
+  } finally { await h.dispose() }
+}
+
+// ---------------------------------------------------------------------------
+// agy branch: delegation seam, two-key enable, model/thinking mapping, busy.
+// ---------------------------------------------------------------------------
+{
+  const h = await harness({ initial: { disabledAgents: ['agy'] }, agyDeps: null })
+  try {
+    const missing = await h.call({ agent: 'agy', patch: { enable: true } })
+    assert.equal(missing.ok, false)
+    assert.equal(missing.code, 'invalid_input')
+    assert.match(missing.error, /requires the registry agy data layer \(line ①\)/)
+    console.log('PASS agy seam: no injected data layer degrades to invalid_input')
+  } finally { await h.dispose() }
+}
+{
+  const h = await harness({ initial: { disabledAgents: ['agy'] } })
+  try {
+    const enabled = await h.call({ agent: 'agy', patch: { enable: true } })
+    assert.equal(enabled.ok, true, enabled.error)
+    assert.deepEqual(h.agyCalls, [{ enable: true }])
+    assert.equal(h.config.value.agyEnabled, true)
+    assert.deepEqual(h.config.value.disabledAgents, [], 'enable removes agy from disabledAgents')
+    assert.equal(enabled.effective.model, undefined)
+    assert.equal(enabled.serverRevision, h.config.revision)
+    const chosen = await h.call({ agent: 'agy', patch: { model: 'google/gemini', thinking: 'high' } })
+    assert.equal(chosen.ok, true, chosen.error)
+    assert.deepEqual(h.agyCalls[1], { model: 'google/gemini', thinking: 'high' })
+    assert.equal(h.config.value.agyModel, 'google/gemini')
+    assert.equal(h.config.value.agyThinking, 'high')
+    assert.equal(chosen.effective.model, 'google/gemini')
+    assert.equal(chosen.effective.thinking, 'high')
+    h.setBusy(true)
+    const busy = await h.call({ agent: 'agy', patch: { enable: false } })
+    assert.equal(busy.ok, false)
+    assert.equal(busy.code, 'agy_busy', 'writer error code passes through unchanged')
+    assert.equal(h.config.value.agyEnabled, true, 'a refused disable writes nothing')
+    console.log('PASS agy branch: delegated enable/model/thinking writes and agy_busy passthrough')
+  } finally { await h.dispose() }
+}
+
+console.log('switches-rpc: PASS')
