@@ -30,6 +30,12 @@ const usageScenario = scenario.startsWith('usage-') ? scenario.slice('usage-'.le
 const usageMode = usageScenario ?? process.env.FAKE_ACP_USAGE_KEY ?? 'totalTokens'
 const configuredSlowMs = Number(process.env.FAKE_ACP_SLOW_MS ?? 260)
 const slowMs = Number.isFinite(configuredSlowMs) && configuredSlowMs >= 0 ? configuredSlowMs : 260
+// T0b V4b: stretch the initialize / session/new answers so the harness can
+// cancel the caller while the handshake is still in flight.
+const configuredHandshakeDelayMs = Number(process.env.FAKE_ACP_HANDSHAKE_DELAY_MS ?? 0)
+const handshakeDelayMs = Number.isFinite(configuredHandshakeDelayMs) && configuredHandshakeDelayMs >= 0
+  ? configuredHandshakeDelayMs
+  : 0
 const echo = {}
 let sessionId = 'fake-session'
 let promptDone = false
@@ -40,6 +46,11 @@ let nextId = 1
 const send = (obj) => { process.stdout.write(JSON.stringify(obj) + '\n') }
 const reply = (id, result) => send({ jsonrpc: '2.0', id, result })
 const rpcError = (id, code, message) => send({ jsonrpc: '2.0', id, error: { code, message } })
+// T0b probes identify the fake agent's OS process through this file so
+// "process exited" can be asserted directly; written at startup, before the
+// first handshake answer, so the pid is readable once a dispatch resolves.
+const pidFile = process.env.FAKE_ACP_PID_FILE
+if (pidFile) { try { writeFileSync(pidFile, String(process.pid)) } catch {} }
 const chunk = (text) => send({
   jsonrpc: '2.0',
   method: 'session/update',
@@ -179,12 +190,13 @@ function handleMessage(msg) {
       echo.initialize = msg.params
       if (scenario === 'exit-during-handshake') { process.exit(3); return }
       if (scenario === 'auth') { rpcError(msg.id, -32000, 'Authentication required'); return }
-      reply(msg.id, { protocolVersion: 1, capabilities: {} })
+      if (handshakeDelayMs > 0) setTimeout(() => reply(msg.id, { protocolVersion: 1, capabilities: {} }), handshakeDelayMs)
+      else reply(msg.id, { protocolVersion: 1, capabilities: {} })
       return
-    case 'session/new':
+    case 'session/new': {
       echo['session/new'] = msg.params
       sessionId = 'fake-session-1'
-      reply(msg.id, {
+      const sessionNewReply = () => reply(msg.id, {
         sessionId, models: [],
         ...(modelScenario || emptyOptionsScenario || thinkingScenario ? {
           configOptions: [
@@ -193,9 +205,12 @@ function handleMessage(msg) {
           ],
         } : {}),
       })
+      if (handshakeDelayMs > 0) setTimeout(sessionNewReply, handshakeDelayMs)
+      else sessionNewReply()
       if (scenario === 'early-exit') { exiting = true; setTimeout(() => process.exit(0), 20) }
       if (scenario === 'ePipe') { exiting = true; setTimeout(() => process.stdin.destroy(), 20) }
       return
+    }
     case 'session/set_config_option': {
       // Client → server request: echo the exact params, then answer the requested option.
       echo['session/set_config_option'] = msg.params
