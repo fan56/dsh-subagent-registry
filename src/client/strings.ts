@@ -814,3 +814,43 @@ const agyTables: Record<Language, AgyStrings> = { zh: agyZh, en: agyEn, ru: agyR
 export function agyStringsFor(lang: Language | undefined): AgyStrings {
   return lang && (LANGUAGES as readonly string[]).includes(lang) ? agyTables[lang] : agyZh
 }
+
+/** Copy of the Plugins-settings tab that toggles the two panel tabs. */
+export interface PanelVisibilityStrings {
+  tabLabel: string
+  hidePresetsTitle: string
+  hidePresetsDesc: string
+  hideAgyTitle: string
+  hideAgyDesc: string
+  disabledHint: string
+}
+
+const panelVisibilityZh: PanelVisibilityStrings = {
+  tabLabel: '子智能体面板',
+  hidePresetsTitle: '隐藏「子智能体」tab',
+  hidePresetsDesc: '即时生效；对应配置键 hidePresetsEntry（默认 false）。',
+  hideAgyTitle: '隐藏「外部任务」tab',
+  hideAgyDesc: '即时生效；对应配置键 hideAgyEntry（默认 false）。',
+  disabledHint: '配置尚未就绪或不可写，开关暂不可用。',
+}
+
+const panelVisibilityEn: PanelVisibilityStrings = {
+  tabLabel: 'Subagent panel',
+  hidePresetsTitle: 'Hide the "Subagents" tab',
+  hidePresetsDesc: 'Applies immediately; config key hidePresetsEntry (default false).',
+  hideAgyTitle: 'Hide the "External tasks" tab',
+  hideAgyDesc: 'Applies immediately; config key hideAgyEntry (default false).',
+  disabledHint: 'Settings are not ready or writable; the switches are disabled.',
+}
+
+/** New ru/es entries intentionally use English placeholders until translated. */
+const panelVisibilityRu: PanelVisibilityStrings = { ...panelVisibilityEn }
+const panelVisibilityEs: PanelVisibilityStrings = { ...panelVisibilityEn }
+const panelVisibilityTables: Record<Language, PanelVisibilityStrings> = {
+  zh: panelVisibilityZh, en: panelVisibilityEn, ru: panelVisibilityRu, es: panelVisibilityEs,
+}
+
+/** Unknown or missing languages fall back to Chinese; ru/es use their English placeholder tables. */
+export function panelVisibilityStringsFor(lang: Language | undefined): PanelVisibilityStrings {
+  return lang && (LANGUAGES as readonly string[]).includes(lang) ? panelVisibilityTables[lang] : panelVisibilityZh
+}

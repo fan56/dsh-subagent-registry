@@ -182,3 +182,14 @@ export interface AgyStrings {
 }
 /** Unknown or missing languages fall back to Chinese; ru/es use their English placeholder tables. */
 export declare function agyStringsFor(lang: Language | undefined): AgyStrings;
+/** Copy of the Plugins-settings tab that toggles the two panel tabs. */
+export interface PanelVisibilityStrings {
+    tabLabel: string;
+    hidePresetsTitle: string;
+    hidePresetsDesc: string;
+    hideAgyTitle: string;
+    hideAgyDesc: string;
+    disabledHint: string;
+}
+/** Unknown or missing languages fall back to Chinese; ru/es use their English placeholder tables. */
+export declare function panelVisibilityStringsFor(lang: Language | undefined): PanelVisibilityStrings;

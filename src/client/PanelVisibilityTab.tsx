@@ -1,0 +1,51 @@
+import { useSyncExternalStore, useState } from 'react'
+import type { PanelVisibilityField, PanelVisibilityTabFace } from './panel-visibility-state.ts'
+import { checkedOf, PANEL_VISIBILITY_FIELDS } from './panel-visibility-state.ts'
+import { panelVisibilityStringsFor } from './strings.ts'
+import styles from './PanelVisibilityTab.module.css'
+
+export type { PanelVisibilityTabFace } from './panel-visibility-state.ts'
+
+export function PanelVisibilityTab({ subscribe, getSnapshot, set, language }: PanelVisibilityTabFace) {
+  const t = panelVisibilityStringsFor(language)
+  const snapshot = useSyncExternalStore(subscribe, getSnapshot)
+  // Transient in-flight write count for aria-busy ONLY. It never carries a
+  // config value: `checked` is derived from the live snapshot on every render,
+  // so a refused write simply falls back to whatever the snapshot still says.
+  const [inFlight, setInFlight] = useState(0)
+  const unavailable = snapshot.status !== 'ready' || !snapshot.writable
+  const busy = inFlight > 0
+  const rows: readonly { field: PanelVisibilityField; title: string; desc: string }[] = [
+    { field: PANEL_VISIBILITY_FIELDS[0], title: t.hidePresetsTitle, desc: t.hidePresetsDesc },
+    { field: PANEL_VISIBILITY_FIELDS[1], title: t.hideAgyTitle, desc: t.hideAgyDesc },
+  ]
+  const toggle = (field: PanelVisibilityField, next: boolean): void => {
+    if (unavailable) return
+    setInFlight(count => count + 1)
+    void Promise.resolve(set(field, next))
+      .catch(() => false)
+      .finally(() => { setInFlight(count => Math.max(0, count - 1)) })
+  }
+  return (
+    <div className={styles.tab} data-panel-visibility="" aria-busy={busy}>
+      {rows.map(row => (
+        <div className={styles.row} key={row.field} data-field={row.field}>
+          <label className={styles.control}>
+            <input
+              type="checkbox"
+              data-visibility-field={row.field}
+              aria-label={row.title}
+              aria-busy={busy}
+              disabled={unavailable}
+              checked={checkedOf(snapshot, row.field)}
+              onChange={event => { toggle(row.field, event.target.checked) }}
+            />
+            <span className={styles.title}>{row.title}</span>
+          </label>
+          <p className={styles.desc}>{row.desc}</p>
+        </div>
+      ))}
+      {unavailable && <p className={styles.hint} role="status">{t.disabledHint}</p>}
+    </div>
+  )
+}

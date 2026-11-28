@@ -191,6 +191,11 @@ corresponding tab immediately, no refresh; with both `true` the sidebar entry is
 registered at all (decision record:
 `docs/adr/0001-external-tasks-default-background.md`).
 
+"Settings → Plugins → Subagent panel" adds a tab with one switch per key. The switches
+and the config keys are strictly the same source, mapped both ways: a manual edit of
+`hidePresetsEntry` / `hideAgyEntry` moves the switch, and flipping a switch writes that
+same key. There is no local cache or shadow state, and changes apply immediately.
+
 Each "External tasks" row shows a status badge (by text, not color alone), creation
 time and elapsed time, and a metric grid (tokens, tool-call count, model, tier;
 running rows show `—`); finished rows (completed / failed / cancelled) expand in

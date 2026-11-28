@@ -1,0 +1,25 @@
+/** Pure derivation shared by the settings tab and its tests — no React, no UI state. */
+import type { ConfigFormSnapshot } from '@deepseek-ai/dsh-client-ui-settings/client';
+import type { Language } from '../preset-contract.ts';
+/** Each switch maps to exactly one config key — the only source of its value. */
+export declare const PANEL_VISIBILITY_FIELDS: readonly ["hidePresetsEntry", "hideAgyEntry"];
+export type PanelVisibilityField = typeof PANEL_VISIBILITY_FIELDS[number];
+/** Section shape of our settings namespace. */
+export interface PanelVisibilityConfig {
+    hidePresetsEntry?: boolean;
+    hideAgyEntry?: boolean;
+}
+/** Bound face of the shared Host config form; no config value is cached here. */
+export interface PanelVisibilityTabFace {
+    subscribe(listener: () => void): () => void;
+    getSnapshot(): ConfigFormSnapshot<PanelVisibilityConfig>;
+    set(field: string, value: unknown): Promise<boolean>;
+    language: Language;
+}
+/**
+ * The one derivation of a switch value: an explicit user-layer value wins, then
+ * the schema-resolved value, then false. Recomputed on every render from the
+ * delivered snapshot, so a manual config edit and a snapshot refresh both show
+ * through without any local state to go stale.
+ */
+export declare function checkedOf(snapshot: ConfigFormSnapshot<PanelVisibilityConfig>, field: PanelVisibilityField): boolean;

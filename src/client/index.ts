@@ -6,22 +6,31 @@ import type {} from '@deepseek-ai/dsh-client-ui-renderer/client'
 import type { ConnectionHandle } from '@deepseek-ai/dsh-client-connection/client'
 import type {} from '@deepseek-ai/dsh-api-remotes/client'
 import type {} from '@deepseek-ai/dsh-api-session-controller/client'
+// Type-only: pulls the SlotMap entry for `settings.plugins.tab` and the
+// ctx.configForms Context merge (the form service is a cordis service, never a
+// value import from the settings plugin).
+import type {} from '@deepseek-ai/dsh-client-ui-settings/client'
 import { PRESETS_CHANNEL, PRESETS_ENDPOINT_PREFIX, type Language, type PresetReply, type SubagentList } from '../preset-contract.ts'
 import { PresetsPage } from './PresetsPage.tsx'
 import { PresetsController, type PresetsClient } from './presets-state.ts'
 import { AgyPage } from './AgyPage.tsx'
 import { AGY_LIST_TIMEOUT_FIELD, AgyController, type AgyClient, type AgySettlementPage } from './agy-state.ts'
 import { parseSettlement, type AgyCatalogRow, type AgySettlement } from './agy-status.ts'
-import { agyStringsFor, LANGUAGES } from './strings.ts'
+import { agyStringsFor, LANGUAGES, panelVisibilityStringsFor } from './strings.ts'
+import { PanelVisibilityTab } from './PanelVisibilityTab.tsx'
+import type { PanelVisibilityConfig, PanelVisibilityTabFace } from './panel-visibility-state.ts'
 
 // Supplied by build-client.mjs inside the ModuleLoader factory, never a global stylesheet.
 declare const __PRESETS_CSS__: string
 declare const __AGY_CSS__: string
+declare const __SETTINGS_CSS__: string
 export const PANEL_ID = 'subagent-presets' as MainPanelId
 export const PANEL_LABEL = '子智能体'
+/** Settings namespace, spelled here rather than imported: client code must not pull a Host module into the browser bundle. */
+const SETTINGS_NAMESPACE = 'dsh-subagent-registry'
 /** Visibility re-read rhythm, aligned with the agy controller's own background poll. */
 const RESYNC_MS = 3_000
-export const inject = ['slots', 'layout', 'connection', 'remote', 'remote.session', 'remote.subagents', 'sessions']
+export const inject = ['slots', 'layout', 'connection', 'remote', 'remote.session', 'remote.subagents', 'sessions', 'configForms']
 
 interface PanelVisibility {
   showPresets: boolean
@@ -227,6 +236,27 @@ export function apply(ctx: Context & { readonly connection: ConnectionHandle }):
   const fallbackLanguage: Language = browserLanguage?.toLowerCase().startsWith('en') ? 'en' : 'zh'
   let agyBackgroundTimeoutMs: number | undefined
   const agyController = new AgyController(agyClientOf(ctx, () => agyBackgroundTimeoutMs), fallbackLanguage)
+  // The shared config form is the single source for both panel-visibility
+  // switches. Bound accessors keep useSyncExternalStore identities stable.
+  const visibilityForm = ctx.configForms.get<PanelVisibilityConfig>(SETTINGS_NAMESPACE)
+
+  // Always registered: hiding both tabs only unregisters the sidebar entry,
+  // never the settings page that lets a person bring them back.
+  ctx.effect(() => {
+    const dispose = ctx.slots.inject('settings.plugins.tab', () => ctx.slots.register({
+      name: 'settings.plugins.tab',
+      id: SETTINGS_NAMESPACE,
+      order: 60,
+      label: panelVisibilityStringsFor(fallbackLanguage).tabLabel,
+      inject: (): PanelVisibilityTabFace => ({
+        subscribe: listener => visibilityForm.subscribe(listener),
+        getSnapshot: () => visibilityForm.getSnapshot(),
+        set: (field, value) => visibilityForm.set(field, value),
+        language: fallbackLanguage,
+      }),
+    }, PanelVisibilityTab))
+    return () => { dispose?.() }
+  }, 'subagent-registry: plugin settings tab')
 
   ctx.effect(() => {
     const style = document.createElement('style')
@@ -242,6 +272,13 @@ export function apply(ctx: Context & { readonly connection: ConnectionHandle }):
     document.head.append(style)
     return () => { style.remove(); agyController.dispose() }
   }, 'subagent-presets: agy style and controller')
+  ctx.effect(() => {
+    const style = document.createElement('style')
+    style.dataset.plugin = '@aiwayds/dsh-subagent-registry:settings'
+    style.textContent = __SETTINGS_CSS__
+    document.head.append(style)
+    return () => { style.remove() }
+  }, 'subagent-registry: settings tab style')
 
   ctx.effect(() => {
     let disposed = false
