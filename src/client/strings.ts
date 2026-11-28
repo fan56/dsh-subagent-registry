@@ -696,14 +696,30 @@ export function stringsFor(lang: Language | undefined): Strings {
   return lang && (LANGUAGES as readonly string[]).includes(lang) ? tables[lang] : tables.zh
 }
 
-/** Per-language UI strings for the agy (external subagent) panel. */
+/** Per-language UI strings for the external-task tab and its panel. */
 export interface AgyStrings {
+  tabPresets: string
+  tabAgy: string
   title: string
-  subtitle: string
+  description: string
   refresh: string
   refreshing: string
   emptyTitle: string
   emptyHint: string
+  tokens: string
+  toolCalls: string
+  model: string
+  thinking: string
+  elapsed: string
+  defaultValue: string
+  fallback: string
+  viewResult: string
+  viewDetails: string
+  collapse: string
+  shownAfterSettlement: string
+  noSettlementDetails: string
+  unknownClosed: string
+  unknownOutsideHistory: string
   stop: string
   stopping: string
   stopAria: (label: string) => string
@@ -718,12 +734,28 @@ export interface AgyStrings {
 }
 
 const agyZh: AgyStrings = {
-  title: 'agy 外部任务',
-  subtitle: '当前会话的外部成员；状态由目录与父会话结算消息推断，停止直接作用于外部进程。',
+  tabPresets: '子智能体',
+  tabAgy: '外部任务',
+  title: '外部任务',
+  description: '当前会话的外部成员；状态由目录与父会话结算消息推断，停止直接作用于外部进程。',
   refresh: '刷新',
   refreshing: '刷新中…',
   emptyTitle: '当前会话没有 agy 外部任务',
   emptyHint: '调用 agy 后这里会出现对应的一行。',
+  tokens: 'tokens 总数',
+  toolCalls: '工具调用',
+  model: '模型',
+  thinking: '档位',
+  elapsed: '耗时',
+  defaultValue: '缺省',
+  fallback: '—',
+  viewResult: '查看结果',
+  viewDetails: '查看详情',
+  collapse: '收起',
+  shownAfterSettlement: '结算后显示',
+  noSettlementDetails: '无详情内容',
+  unknownClosed: '未收到结算，父会话可能已关闭。',
+  unknownOutsideHistory: '结算记录不在已加载的历史里，状态未知。',
   stop: '停止',
   stopping: '停止中…',
   stopAria: label => `停止 ${label}`,
@@ -738,12 +770,28 @@ const agyZh: AgyStrings = {
 }
 
 const agyEn: AgyStrings = {
-  title: 'agy external tasks',
-  subtitle: 'External members of the current Session; status is inferred from the catalog and parent settlement notices, and stop reaches the external process.',
+  tabPresets: 'Subagents',
+  tabAgy: 'External tasks',
+  title: 'External tasks',
+  description: 'External members of the current Session; status is inferred from the catalog and parent settlement notices, and stop reaches the external process.',
   refresh: 'Refresh',
   refreshing: 'Refreshing…',
   emptyTitle: 'No agy external tasks in this Session',
   emptyHint: 'A row appears here after you dispatch agy.',
+  tokens: 'Tokens',
+  toolCalls: 'Tool calls',
+  model: 'Model',
+  thinking: 'Thinking',
+  elapsed: 'Elapsed',
+  defaultValue: 'Default',
+  fallback: '—',
+  viewResult: 'View result',
+  viewDetails: 'View details',
+  collapse: 'Collapse',
+  shownAfterSettlement: 'Shown after settlement',
+  noSettlementDetails: 'No settlement details',
+  unknownClosed: 'No settlement was received; the parent Session may be closed.',
+  unknownOutsideHistory: 'The settlement is outside the loaded history, so the status is unknown.',
   stop: 'Stop',
   stopping: 'Stopping…',
   stopAria: label => `Stop ${label}`,
@@ -757,7 +805,12 @@ const agyEn: AgyStrings = {
   settlementFailed: error => `Could not read settlement notices: ${error}`,
 }
 
-/** Only zh/en are authored for this panel; other locales fall back to Chinese. */
+/** New ru/es entries intentionally use English placeholders until translated. */
+const agyRu: AgyStrings = { ...agyEn }
+const agyEs: AgyStrings = { ...agyEn }
+const agyTables: Record<Language, AgyStrings> = { zh: agyZh, en: agyEn, ru: agyRu, es: agyEs }
+
+/** Unknown or missing languages fall back to Chinese; ru/es use their English placeholder tables. */
 export function agyStringsFor(lang: Language | undefined): AgyStrings {
-  return lang === 'en' ? agyEn : agyZh
+  return lang && (LANGUAGES as readonly string[]).includes(lang) ? agyTables[lang] : agyZh
 }

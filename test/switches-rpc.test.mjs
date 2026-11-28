@@ -6,6 +6,7 @@ import { join } from 'node:path'
 import { randomUUID } from 'node:crypto'
 import { registerPresetsRpc } from '../src/presets-rpc.ts'
 import { writeRegistryConfig } from '../src/subagents-command.ts'
+import { createAgyMemberReader, createAgySwitchWriter } from '../src/agy-switches.ts'
 
 const METHOD = 'subagent-presets/switch-set'
 const PATH = `/api/${METHOD}`
@@ -352,6 +353,106 @@ async function harness(options = {}) {
     assert.equal(h.config.value.agyEnabled, true, 'a refused disable writes nothing')
     console.log('PASS agy branch: delegated enable/model/thinking writes and agy_busy passthrough')
   } finally { await h.dispose() }
+}
+
+// ---------------------------------------------------------------------------
+// Cross-line wiring (post-merge T17a): the REAL line ① writer/reader
+// (agy-switches.ts) behind the switch-set agy branch. The write must land in
+// the config store and fire the T7b hot-sync hook — index.ts wires
+// onSwitchWritten -> syncAgyProvider, so a fired hook is the convergence
+// trigger — and the member row must converge to the new enabled state.
+// ---------------------------------------------------------------------------
+{
+  const syncCalls = []
+  const realDeps = {
+    language: 'zh',
+    readLive: () => ({
+      enabled: config.value.agyEnabled === true,
+      background: config.value.agyBackground !== false,
+      model: config.value.agyModel ?? '',
+      thinking: config.value.agyThinking ?? '',
+      disabledAgents: config.value.disabledAgents ?? [],
+      backgroundTimeoutMs: 3600000,
+      resume: 'off',
+    }),
+    resolveAgyCommand: () => '/fake/agy',
+    resolveAgyCommandFailureReason: () => undefined,
+    hasSubprocessService: () => true,
+    hasUserAgyFile: () => false,
+    observedModelOptions: () => [],
+    providerActive: () => 0,
+    // Mirror writeRegistryConfig's commit: apply the ops to the store
+    // (same shape settings.mutate commits) and bump the revision.
+    persistOps: async (ops) => {
+      for (const op of ops) {
+        if (op.op === 'set') config.value[op.path[0]] = structuredClone(op.value)
+        else delete config.value[op.path[0]]
+      }
+      config.revision += 1
+      return undefined
+    },
+    refreshRoster: async () => {},
+    onSwitchWritten: () => { syncCalls.push(1) },
+  }
+  const realAgyDeps = {
+    readBuiltinMembers: createAgyMemberReader(realDeps),
+    setAgySwitch: createAgySwitchWriter(realDeps),
+    getAgyBackgroundTimeoutMs: () => 3600000,
+    isAgyTabVisible: () => true,
+  }
+  // A direct registerPresetsRpc call over an in-memory store: the agyDeps
+  // argument is the REAL line ① delegate pair, switchDeps the real
+  // writeRegistryConfig against a fake settings service.
+  const root = await mkdtemp(join(tmpdir(), 'switches-rpc-real-'))
+  const directory = join(root, 'agents')
+  await mkdir(directory)
+  const config = { value: { agentSwitches: {}, disabledAgents: ['agy'] }, revision: 1 }
+  const settings = {
+    describe() { return [{ ns: 'dsh-subagent-registry', revision: config.revision, value: config.value }] },
+    async mutate(ns, ops) {
+      for (const op of ops) {
+        if (op.path.length !== 1) continue
+        if (op.op === 'set') config.value[op.path[0]] = structuredClone(op.value)
+        else delete config.value[op.path[0]]
+      }
+      config.revision += 1
+    },
+  }
+  const rootCtx = { get: (name) => name === 'settings' ? settings : undefined }
+  const captured = []
+  const fakeCtx = {
+    connection: { fetch: { register: (route) => captured.push(route) } },
+  }
+  await registerPresetsRpc(
+    fakeCtx, directory, async () => {}, () => 'zh', realAgyDeps,
+    { writeConfig: (plan) => writeRegistryConfig(rootCtx, plan), readConfig: () => ({ current: config.value, revision: config.revision }) },
+  )
+  const route = captured.find((entry) => entry.path.endsWith('switch-set'))
+  assert(route, 'the switch-set route must be registered')
+  const post = async (payload) => {
+    const response = await route.fetch(new Request('http://localhost' + route.path, {
+      method: 'POST', headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ type: 'client-request', rpcId: randomUUID(), method: 'subagent-presets/switch-set', payload }),
+    }))
+    const envelope = await response.json()
+    return envelope.result.ok ? envelope.result.value : envelope.result
+  }
+  try {
+    const enabled = await post({ agent: 'agy', patch: { enable: true } })
+    assert.equal(enabled.ok, true, enabled.error)
+    assert.equal(config.value.agyEnabled, true, 'the real writer persisted agyEnabled=true')
+    assert.deepEqual(config.value.disabledAgents, [], 'the real writer unparked agy')
+    assert.equal(syncCalls.length, 1, 'the write fired the hot-sync hook (syncAgyProvider trigger)')
+    assert.equal(createAgyMemberReader(realDeps)()[0].enabled, true, 'member row converged to enabled')
+    const disabled = await post({ agent: 'agy', patch: { enable: false } })
+    assert.equal(disabled.ok, true, disabled.error)
+    assert.equal(config.value.agyEnabled, false, 'the real writer persisted agyEnabled=false')
+    assert.equal(syncCalls.length, 2, 'the disable write fired the hot-sync hook again')
+    assert.equal(createAgyMemberReader(realDeps)()[0].enabled, false, 'member row converged to disabled')
+    console.log('PASS cross-line wiring: real agy writer persists, fires the sync hook, row converges')
+  } finally {
+    await rm(root, { recursive: true, force: true })
+  }
 }
 
 console.log('switches-rpc: PASS')

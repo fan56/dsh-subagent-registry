@@ -429,6 +429,64 @@ try {
     console.log('PASS ask_agent one-shot target hint')
   }
 
+  // External task ids are rejected before sendMessage; they settle by notice.
+  {
+    let sent = 0
+    const ctx = {
+      subagents: {
+        waitForTreeWork() {},
+        async listDescendants() {
+          return [{ kind: 'child', depth: 1, id: 'agy-external', mode: 'external' }]
+        },
+        async sendMessage() { sent++; return 'must-not-send' },
+      },
+      get: () => undefined,
+    }
+    const tool = askAgentTool(ctx, { agentsDir: AGENTS_DIR, toolName: 'ask_agent' })
+    await assert.rejects(
+      tool.execute({ agent_id: 'agy-external', message: 'continue' }, EXEC),
+      /external task; it cannot receive follow-ups[\s\S]*Wait for its settlement notice/,
+      'external id gets the explicit no-follow-up error',
+    )
+    assert.equal(sent, 0, 'external task is never delivered a follow-up')
+    console.log('PASS ask_agent external id rejection before sendMessage')
+  }
+
+  // A catalog read failure falls through to the original host delivery path.
+  {
+    const ctx = {
+      subagents: {
+        async listChildren() { throw new Error('catalog unavailable') },
+        async sendMessage() {
+          throw new SubagentError('subagent "c1" has no supported continuation state and cannot be resumed; choose a different target', 'NOT_RESUMABLE')
+        },
+      },
+      get: () => undefined,
+    }
+    const tool = askAgentTool(ctx, { agentsDir: AGENTS_DIR, toolName: 'ask_agent' })
+    await assert.rejects(
+      tool.execute({ agent_id: 'c1', message: 'x' }, EXEC),
+      /only background dispatches/,
+      'catalog failure does not misclassify the target as external',
+    )
+    console.log('PASS ask_agent catalog read failure falls through')
+  }
+
+  // Naming the built-in agy member keeps the stable ACP foreground-only error.
+  {
+    const tool = askAgentTool({}, {
+      agentsDir: AGENTS_DIR,
+      toolName: 'ask_agent',
+      agy: { enabled: true, resolveExecutable: () => '/usr/local/bin/agy' },
+    })
+    await assert.rejects(
+      tool.execute({ agent: 'agy', message: 'continue' }, EXEC),
+      /ACP_FOREGROUND_ONLY.*Follow-up turns, resume and fresh are not supported/,
+      'agy by name is still not a follow-up target',
+    )
+    console.log('PASS ask_agent agy by name keeps ACP_FOREGROUND_ONLY')
+  }
+
   // No candidate: the error names the background dispatch remedy.
   {
     const ctx = {

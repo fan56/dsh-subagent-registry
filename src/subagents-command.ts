@@ -17,7 +17,7 @@
  *    `ptcEnabled: true` (the codemode tool registers on the next plugin
  *    mount); unselecting flips it back to false and parks the installed
  *    `ptc-subagent` in `disabledAgents` (file kept, roster excluded).
- * 3. **The agy switch** (`agyEnabled`, non-volatile, only when agy is wired):
+ * 3. **The agy switch** (`agyEnabled`, volatile, only when agy is wired):
  *    a separate single-select question with two locale-labeled options
  *    ("on" / "off"). Because an empty selection means "not answered" (T20),
  *    the off path needs its own option; skipping leaves the switch untouched.
@@ -27,11 +27,13 @@
  * Persistence goes through `settings.mutate` against the plugin's own entry
  * config (namespace = the entry id `dsh-subagent-registry`), the same
  * describe → mutate(with revision) → one-conflict-retry spell
- * dsh-tui's preference writer uses. Non-volatile switches (`ptcEnabled` /
- * `agyEnabled`) are refused by that volatile-only form on rc hosts, so those
- * writes go through `ctx.configEditor.edit` instead (full profile row). The
- * texts follow the configured `language` via the packaged
- * `locale/<language>.json`.
+ * dsh-tui's preference writer uses. `agyEnabled` is a volatile key since the
+ * async-panel line (T3), so its write hot-swaps the live value and the T7b
+ * hot sync (`onAgySwitchWritten` / the loader volatile-update event) flips the
+ * provider without a remount; the truly non-volatile `ptcEnabled` is still
+ * refused by that volatile-only form on rc hosts, so its write goes through
+ * `ctx.configEditor.edit` instead (full profile row). The texts follow the
+ * configured `language` via the packaged `locale/<language>.json`.
  *
  * Degradation: on a headless deployment no answerer accepts the ask (the
  * service rejects with `NO_PROVIDER`) — the handler catches any ask failure
@@ -140,7 +142,7 @@ interface ConfigEditorLike {
 }
 
 /** Non-volatile switches the settings form refuses to write (host rc.2+). */
-const NON_VOLATILE_SWITCHES = new Set(['ptcEnabled', 'agyEnabled'])
+const NON_VOLATILE_SWITCHES = new Set(['ptcEnabled'])
 
 /** The plugin's settings namespace = the profile patch entry id. */
 export const SUBAGENTS_SETTINGS_NAMESPACE = 'dsh-subagent-registry'
@@ -220,10 +222,10 @@ const EN_STRINGS: SubagentsStrings = {
   qOptInDetail: 'Experimental — disabled by default. Installing copies the template into the agents dir (an existing file is never overwritten; unchecking never deletes a copied file).',
   qAgyHeader: 'agy switch',
   qAgyQuestion: 'Choose "Enable agy (Experimental)" or "Disable agy". Skip this question to leave the switch unchanged.',
-  qAgyDetail: 'Current: {agyState} · {agyCommand}. Foreground one-shot only (no background/resume). Concurrency is capped by agyMaxConcurrent (default 1); an extra call fails fast with ACP_BUSY. Permission prompts are decided by the local agy\'s own settings — the registry does not answer for you.',
+  qAgyDetail: 'Current: {agyState} · {agyCommand}. Background is the default (agyBackground); pass background=false to wait for the result. Use agyThinking (low, medium, high, xhigh) for a per-call tier; omission uses the configured/default agy tier. External tasks cannot be followed up; results arrive as settlement notices. Concurrency is capped by agyMaxConcurrent (default 1); an extra call fails fast with ACP_BUSY. Permission prompts are decided by the local agy\'s own settings — the registry does not answer for you.',
   qAgyEnableLabel: 'Enable agy (Experimental)',
   qAgyDisableLabel: 'Disable agy',
-  qAgyEnableDesc: 'Billed to the Gemini plan · foreground only · concurrency capped by agyMaxConcurrent',
+  qAgyEnableDesc: 'Billed to the Gemini plan · background by default · agyThinking selects the tier · concurrency capped by agyMaxConcurrent',
   qAgyDisableDesc: 'Removed from the use_agent roster; nothing is dispatched to agy',
   ptcBlurb: 'Experimental. Batch decision-work specialist; links ptcEnabled (the codemode toolchain).',
   minimalBlurb: 'Experimental. Minimal terminal-only executor (leaf); no config linkage.',
@@ -240,14 +242,14 @@ const EN_STRINGS: SubagentsStrings = {
   installFailedLine: 'Install failed: {id} ({error})',
   ptcEnabledLine: 'ptcEnabled → true: the codemode tool registers on the next plugin mount (dsh restart).',
   ptcDisabledLine: 'ptcEnabled → false: the codemode tool will not register (applied on the next mount); an installed ptc-subagent.md is kept but excluded from the roster.',
-  agyBlurb: 'Experimental. agy (Google Antigravity CLI) via ACP, billed to the Google AI plan; foreground one-shot only — dispatch one task at a time.',
+  agyBlurb: 'Experimental. agy (Google Antigravity CLI) via ACP, billed to the Google AI plan; background by default — dispatch one task at a time.',
   agyOnNow: 'agy enabled',
   agyOffNow: 'agy disabled',
   agyFound: 'command found',
   agyNotFound: 'command not found: {reason}',
-  agyEnabledLine: 'agyEnabled → true: the registry-acp provider registers and "agy" joins the roster on the next plugin mount (dsh restart).',
-  agyDisabledLine: 'agyEnabled → false: the registry-acp provider is removed and "agy" leaves the roster on the next plugin mount (dsh restart).',
-  agyStatusLine: 'Experimental: agy dispatches through Google Antigravity CLI over ACP, billed to the Google AI plan (not the dsh model quota). It reads/writes files and runs commands in the current working directory, and the hooks in that directory WILL RUN; permission prompts are auto-answered per agyPermission (default reject). Foreground one-shot only; each call waits for agy to exit (task time plus up to ~9s teardown). With parent delivery, each call also posts one settlement notice (with the agy output) back into the parent session, so the main model may take one extra turn.',
+  agyEnabledLine: 'agyEnabled → true: enables the registry-acp provider and adds "agy" to the roster.',
+  agyDisabledLine: 'agyEnabled → false: disables the registry-acp provider and removes "agy" from the roster.',
+  agyStatusLine: 'Experimental: agy dispatches through Google Antigravity CLI over ACP, billed to the Google AI plan (not the dsh model quota). It reads/writes files and runs commands in the current working directory, and the hooks in that directory WILL RUN; permission prompts are auto-answered per agyPermission (default reject). Background is the default (agyBackground): use_agent returns a subagent id after the handshake, and the host posts the result back as a settlement notice; pass background=false to wait for the result. Use agyThinking (low, medium, high, xhigh) for a per-call tier; omission uses the configured/default agy tier. External tasks cannot be followed up. Stop them from the web "子智能体" page\'s "外部任务" tab; other faces wait for settlement or timeout. Dispatch one agy task at a time, and do not send it to modify a directory where the main agent is working.',
   rosterRefreshed: 'Tool roster refreshed.',
   rosterRefreshFailed: 'Roster refresh failed: {error} — it applies when the management page is reopened or on the next dispatch.',
   persistFailed: 'Config write failed: {error}',
@@ -307,8 +309,10 @@ function isSettingsConflict(error: unknown): boolean {
  * `() => ops`). The plan is re-evaluated against a fresh snapshot on every
  * attempt — including the SETTINGS_CONFLICT retry — so a retry merges into the
  * newest value instead of replaying a stale batch and clobbering a concurrent
- * writer's fields. Volatile-only commits hot-swap the running references;
- * non-volatile ones (ptcEnabled / agyEnabled) go through the config editor.
+ * writer's fields. Volatile-only commits hot-swap the running references
+ * without remounting (disabledAgents, and agyEnabled since T3 — its provider
+ * flips via the T7b hot sync); a non-volatile change (ptcEnabled) remounts the
+ * plugin, which is exactly the codemode register/unregister act.
  * Best-effort: a deployment without the settings service reports the failure.
  * @returns undefined on success, the failure message otherwise.
  */
@@ -343,9 +347,9 @@ export async function writeRegistryConfig(
     : plan(first.current)
 
   // `settings.mutate` is volatile-only on rc hosts: a non-volatile switch
-  // (`ptcEnabled` / `agyEnabled`) is rejected before the edit is applied. The
-  // config editor owns the whole profile row, so route those writes there.
-  // Hosts without it (tests / bare deployments) keep the settings path.
+  // (`ptcEnabled`) is rejected before the edit is applied. The config editor
+  // owns the whole profile row, so route that write there. Hosts without it
+  // (tests / bare deployments) keep the settings path.
   if (routeOps.some((op) => op.path.length === 1 && NON_VOLATILE_SWITCHES.has(op.path[0]))) {
     const editor = host.get?.('configEditor') as ConfigEditorLike | undefined
     if (editor !== undefined && typeof editor.edit === 'function' && typeof editor.entries === 'function') {
@@ -425,11 +429,18 @@ export interface SubagentsCommandDeps {
    * on/off + found/not-found marks; Q2 never carries an agy row.
    */
   agy?: () => AgyCommandState
+  /**
+   * Hot-sync hook for the wizard's own agyEnabled write (T7b): called right
+   * after the volatile write persisted, before the roster refresh. The loader
+   * volatile-update event also fires for this write; the direct call is the
+   * plugin-own-write belt-and-braces of design §3.4.
+   */
+  onAgySwitchWritten?: () => void
 }
 
 /** The agy state the wizard needs for its option rows and status line. */
 export interface AgyCommandState {
-  /** Master switch (`agyEnabled`, non-volatile). */
+  /** Master switch (`agyEnabled`, volatile live value). */
   enabled: boolean
   /** Whether `resolveExecutable('agy')` found the command. */
   resolved: boolean
@@ -748,6 +759,10 @@ export async function handleSubagentsCommand(
         text: `${format(strings.persistFailed, { error: persistMessage })}\n\n${strings.manualHint}`,
       }
     }
+    // The wizard's own agyEnabled write persisted: trigger the T7b hot sync
+    // directly (design §3.4 plugin-own-write rule). The loader volatile-update
+    // event for this write is idempotent against it.
+    if (agyChanged) deps.onAgySwitchWritten?.()
   }
 
   // Report. The desired-vs-current diff drives the summary lines; an answer

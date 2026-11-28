@@ -78,11 +78,12 @@ writeFileSync(
     ['use_agent', 'ask_agent'],
     'tools carry the configured names',
   )
-  // Both registrations wrap in named effects: the out-of-band child-composition
-  // seam (a no-op disposer while the mock lacks startActivation) and the tool.
+  // All registrations wrap in named effects: the out-of-band child-composition
+  // seam (a no-op disposer while the mock lacks startActivation), the tool and
+  // the agy ACP provider (its disposer cancels in-flight runs on unload).
   assert.deepEqual(
     ctx.effects,
-    ['dsh-subagent-registry:child-composition', 'dsh-subagent-registry:use_agent'],
+    ['dsh-subagent-registry:acp-provider', 'dsh-subagent-registry:child-composition', 'dsh-subagent-registry:use_agent'],
     'registrations wrapped in named effects',
   )
 
@@ -90,11 +91,12 @@ writeFileSync(
   assert.equal(ctx.registeredSkillProviders.length, 1, 'one bundled-skill provider registered')
   assert.equal(ctx.registeredSkillProviders[0].name, 'dsh-subagent-registry-config')
 
-  // Three added listeners: round-cap end bookkeeping, hard-stop parent cleanup,
-  // and delegation guidance. Nothing else leaks onto the event bus.
+  // Four added listeners: round-cap end bookkeeping, hard-stop parent cleanup,
+  // loader/volatile-update (T7b hot sync of the agy switches), and delegation
+  // guidance. Nothing else leaks onto the event bus.
   assert.deepEqual(
     ctx.listeners.map(listener => listener.name),
-    ['subagent/end', 'agent/disposed', 'system-prompt/assemble'],
+    ['subagent/end', 'agent/disposed', 'loader/volatile-update', 'system-prompt/assemble'],
   )
   console.log('PASS apply(): tools registered synchronously when the provider exists')
 }

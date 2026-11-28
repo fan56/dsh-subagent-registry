@@ -121,7 +121,8 @@ const js = bundled.outputFiles.find(file => file.path.endsWith('.js')).text
 assert.match(css, /--dsw-alias-label-primary/)
 const mountedEffects = []
 const element = (type, props) => ({ type, props })
-const react = { createElement: element, useEffect: effect => { mountedEffects.push(effect) }, useSyncExternalStore: (_subscribe, snapshot) => snapshot(), useId: () => 'test-field', useRef: () => ({ current: null }), useState: initial => [typeof initial === 'function' ? initial() : initial, () => {}] }
+const createElement = (type, props, ...children) => ({ type, props: children.length > 0 ? { ...props, children: children.length === 1 ? children[0] : children } : props })
+const react = { createElement, useEffect: effect => { mountedEffects.push(effect) }, useSyncExternalStore: (_subscribe, snapshot) => snapshot(), useId: () => 'test-field', useRef: () => ({ current: null }), useState: initial => [typeof initial === 'function' ? initial() : initial, () => {}] }
 const module = { exports: {} }
 const styleNodes = []
 const document = { createElement: () => ({ dataset: {}, remove() { styleNodes.splice(styleNodes.indexOf(this), 1) } }), head: { append(node) { styleNodes.push(node) } } }
@@ -202,6 +203,9 @@ module.exports.apply({
     subagents: { async interruptByUser() { return { ok: true, value: { accepted: true } } } },
   },
 })
+// Registration now waits for the one-shot presets-list bootstrap; missing
+// sidebar fields deliberately keep both tabs visible.
+await new Promise(resolve => setImmediate(resolve))
 assert.equal(styleNodes.length, 2)
 assert.equal(styleNodes[0].textContent, css)
 assert.equal(styleNodes[1].textContent, '')
@@ -213,25 +217,24 @@ assert.equal(main.options.key, 'subagent-presets')
 assert.equal(sidebar.options.id, 'subagent-presets')
 assert.equal(sidebar.options.label, '子智能体')
 assert.equal(sidebar.options.order, 50)
-assert.equal(agyMain.options.key, 'subagent-agy')
-assert.equal(agySidebar.options.id, 'subagent-agy')
-assert.equal(agySidebar.options.label, 'agy')
-assert.equal(agySidebar.options.order, 60)
-const agyIcon = agySidebar.component({ size: 16 })
-assert.equal(agyIcon.type, 'svg')
-assert.equal(agyIcon.props.width, 16)
+assert.equal(agyMain, undefined, 'A7 removes the independent agy main-panel entry')
+assert.equal(agySidebar, undefined, 'A7 keeps only one sidebar entry')
 const icon = sidebar.component({ size: 16 })
 assert.equal(icon.type, 'svg')
 assert.equal(icon.props.width, 16)
 assert.equal(icon.props.height, 16)
-const pageController = main.options.inject().controller
+const pageProps = main.options.inject()
+assert.equal(pageProps.showPresets, true, 'missing sidebar.presets falls back to showing the presets tab')
+assert.equal(pageProps.showAgy, true, 'missing sidebar.agy falls back to showing the external-tasks tab')
+const pageController = pageProps.controller
 await pageController.load()
 await pageController.loadModels()
 pageController.start('edit', original)
-const tree = main.component({ controller: pageController })
+const tree = main.component(pageProps)
 const nodes = []
-function collect(node) { if (!node || typeof node !== 'object') return; if (Array.isArray(node)) { node.forEach(collect); return } nodes.push(node); collect(node.props?.children) }
+function collect(node) { if (!node || typeof node !== 'object') return; if (Array.isArray(node)) { node.forEach(collect); return } if (typeof node.type === 'function') { collect(node.type(node.props)); return } nodes.push(node); collect(node.props?.children) }
 collect(tree)
+assert.deepEqual(nodes.filter(node => node.props?.role === 'tab').map(node => node.props.children), ['子智能体', '外部任务'])
 const byId = id => nodes.find(node => node.props?.id === `test-field-${id}`)
 assert.equal(byId('name').props.readOnly, true)
 assert.equal(byId('model').props.value, 'custom/unlisted')
@@ -246,21 +249,21 @@ for (const id of ['name', 'display_name', 'description', 'model', 'thinking', 'b
 // Verify dynamic model selection and reasoning efforts
 pageController.field('model', 'openai/gpt-6.1-sol')
 nodes.length = 0
-collect(main.component({ controller: pageController }))
+collect(main.component(pageProps))
 const solThinking = Array.from(byId('thinking').props.children.map(opt => opt.props.value))
 assert.deepEqual(solThinking, ['', 'off', 'low', 'medium', 'high', 'xhigh', 'max'])
 assert.equal(byId('thinking').props.disabled, false)
 
 pageController.field('model', 'deepseek/deepseek-flash')
 nodes.length = 0
-collect(main.component({ controller: pageController }))
+collect(main.component(pageProps))
 const flashThinking = Array.from(byId('thinking').props.children.map(opt => opt.props.value))
 assert.deepEqual(flashThinking, ['', 'off', 'low', 'high', 'max'])
 assert.equal(byId('thinking').props.disabled, false)
 
 pageController.field('model', 'openai/gpt-4o')
 nodes.length = 0
-collect(main.component({ controller: pageController }))
+collect(main.component(pageProps))
 assert.equal(byId('thinking').props.disabled, true)
 assert.equal(byId('thinking').props.children[0].props.children, '不支持思考强度（继承/关闭）')
 
@@ -269,7 +272,7 @@ if (pageController.getSnapshot().confirmation) await pageController.confirm()
 
 // Verify card presentation and thinking intensity in list view
 nodes.length = 0
-collect(main.component({ controller: pageController }))
+collect(main.component(pageProps))
 const card = nodes.find(node => node.type === 'article')
 assert.ok(card, 'Card article must be rendered for preset entries')
 const thinkingChip = nodes.find(node => node.props?.['data-kind'] === 'thinking')
@@ -286,7 +289,7 @@ pageController.start('create')
 pageController.field('name', '../unsafe')
 await pageController.save()
 nodes.length = 0
-collect(main.component({ controller: pageController }))
+collect(main.component(pageProps))
 assert.equal(byId('name').props['aria-invalid'], true, 'backend file id errors must target the internal-name input')
 assert.ok(nodes.some(node => node.props?.id === 'test-field-name-error' && node.props.children === 'Unsafe name'))
 
@@ -296,7 +299,7 @@ if (pageController.getSnapshot().confirmation) await pageController.confirm()
 listLanguage = 'ru'
 await pageController.load()
 nodes.length = 0
-collect(main.component({ controller: pageController }))
+collect(main.component(pageProps))
 assert.equal(pageController.getSnapshot().language, 'ru')
 assert.ok(nodes.some(node => node.props?.children === 'Модель: '), 'list reply language=ru must render the Russian model chip label')
 assert.ok(!nodes.some(node => node.props?.children === '模型：'), 'Chinese chip label must be replaced under language=ru')
@@ -304,4 +307,317 @@ assert.ok(!nodes.some(node => node.props?.children === '模型：'), 'Chinese ch
 for (const cleanup of cleanups.reverse()) cleanup()
 assert.equal(styleNodes.length, 0)
 assert.equal(registrations.size, 0)
+// H3: bootstrap must synchronize the server language into the agy controller and
+// must no longer expose the torn-read session/history side channels.
+{
+  const seamCleanups = []
+  const seamRegistrations = new Map()
+  listLanguage = 'es'
+  module.exports.apply({
+    effect(effect) { seamCleanups.push(effect()) },
+    slots: { inject(_slot, callback) { seamCleanups.push(callback()) }, register(options, component) { const key = `${options.name}:${options.key ?? options.id ?? ''}`; seamRegistrations.set(key, { options, component }); return () => seamRegistrations.delete(key) } },
+    sessions: { list: { getSnapshot: () => ({ ids: [], byId: {}, projectionsBySession: {} }), subscribe: () => () => {} }, async refreshProjections() {} },
+    connection: { rpc: { async call(_channel, endpoint) { assert.equal(endpoint, 'subagent-presets/list'); return { ok: true, value: { ok: true, value: { ...list, language: listLanguage, sidebar: { presets: false, agy: true } } } } } } },
+    remote: {},
+  })
+  await new Promise(resolve => setImmediate(resolve))
+  const injected = seamRegistrations.get('main:subagent-presets').options.inject()
+  assert.equal(injected.language, 'es')
+  assert.equal(injected.agyController.getSnapshot().language, 'es', 'list.language must reach the agy controller')
+  assert.equal(injected.showPresets, false)
+  assert.equal(injected.showAgy, true)
+  assert.equal('currentSessionId' in injected, false, 'snapshot owns the row session id')
+  assert.equal('historyWindow' in injected, false, 'snapshot owns the history window')
+  for (const cleanup of seamCleanups.reverse()) cleanup()
+}
+
+function mountTabPage(showPresets = true, showAgy = true) {
+  let hookIndex = 0
+  const states = []
+  const refs = []
+  const reactStub = {
+    createElement,
+    useState(initial) {
+      const index = hookIndex++
+      if (!(index in states)) states[index] = typeof initial === 'function' ? initial() : initial
+      return [states[index], value => { states[index] = typeof value === 'function' ? value(states[index]) : value }]
+    },
+    useEffect() {},
+    useRef(initial) {
+      const index = hookIndex++
+      if (!(index in refs)) refs[index] = { current: initial }
+      return refs[index]
+    },
+    useSyncExternalStore: (_subscribe, snapshot) => snapshot(),
+    useId: () => 'tab-smoke',
+  }
+  const tabModule = { exports: {} }
+  runInNewContext(js, { module: tabModule, exports: tabModule.exports, __PRESETS_CSS__: css, __AGY_CSS__: '', require(id) {
+    if (id === 'react') return reactStub
+    if (id === 'react/jsx-runtime') return { jsx: element, jsxs: element, Fragment: 'Fragment' }
+    if (id === '@deepseek-ai/dsh-client-ui-primitives') return { Button: 'HostButton', Input: 'HostInput', Modal: 'HostModal' }
+    throw new Error(`Unexpected bundled dependency ${id}`)
+  } })
+  const render = () => {
+    hookIndex = 0
+    return tabModule.exports.SubagentPage({ controller: {}, agyController: {}, showPresets, showAgy, language: 'en' })
+  }
+  return { render, exports: tabModule.exports }
+}
+
+function shallowNodes(tree) {
+  const found = []
+  function visit(node) {
+    if (!node || typeof node !== 'object') return
+    if (Array.isArray(node)) { node.forEach(visit); return }
+    found.push(node)
+    visit(node.props?.children)
+  }
+  visit(tree)
+  return found
+}
+
+// M5: roving tabindex supports arrows/Home/End, moves focus, and renders one live panel.
+{
+  const mounted = mountTabPage()
+  const focusCalls = []
+  let tabs = shallowNodes(mounted.render()).filter(node => node.props?.role === 'tab')
+  assert.deepEqual(tabs.map(tab => tab.props.tabIndex), [0, -1])
+  for (const tab of tabs) tab.props.ref({ focus() { focusCalls.push(tab.props.id) } })
+  const press = (key, index) => {
+    let prevented = false
+    tabs[index].props.onKeyDown({ key, preventDefault() { prevented = true } })
+    assert.equal(prevented, true)
+    tabs = shallowNodes(mounted.render()).filter(node => node.props?.role === 'tab')
+  }
+  press('ArrowRight', 0)
+  assert.deepEqual(tabs.map(tab => tab.props['aria-selected']), [false, true])
+  assert.deepEqual(tabs.map(tab => tab.props.tabIndex), [-1, 0])
+  assert.equal(focusCalls.at(-1), 'subagent-presets-agy-tab')
+  press('Home', 1)
+  assert.deepEqual(tabs.map(tab => tab.props['aria-selected']), [true, false])
+  press('End', 0)
+  assert.deepEqual(tabs.map(tab => tab.props['aria-selected']), [false, true])
+  press('ArrowLeft', 1)
+  assert.deepEqual(tabs.map(tab => tab.props['aria-selected']), [true, false])
+  press('ArrowRight', 0)
+  assert.deepEqual(tabs.map(tab => tab.props['aria-selected']), [false, true])
+  let panels = shallowNodes(mounted.render()).filter(node => node.props?.role === 'tabpanel')
+  assert.equal(panels.length, 1, 'inactive tab panel must not be rendered')
+  assert.equal(panels[0].props['aria-labelledby'], tabs[1].props.id)
+  tabs[1].props.onFocus()
+  tabs = shallowNodes(mounted.render()).filter(node => node.props?.role === 'tab')
+  assert.match(tabs[1].props.style.outline, /dsw-focus-ring-color/)
+  tabs[1].props.onBlur()
+  tabs = shallowNodes(mounted.render()).filter(node => node.props?.role === 'tab')
+  assert.equal(tabs[1].props.style.outline, undefined)
+
+  for (const [showPresets, showAgy, expected] of [[false, true, 'agy'], [true, false, 'presets']]) {
+    const visible = mountTabPage(showPresets, showAgy)
+    const visibleNodes = shallowNodes(visible.render())
+    const visibleTabs = visibleNodes.filter(node => node.props?.role === 'tab')
+    const visiblePanels = visibleNodes.filter(node => node.props?.role === 'tabpanel')
+    assert.equal(visibleTabs.length, 1)
+    assert.equal(visiblePanels.length, 1, 'hidden tabs must not leave dangling panel references')
+    assert.equal(visiblePanels[0].props['aria-labelledby'], visibleTabs[0].props.id)
+    assert.equal(visiblePanels[0].props.id, `subagent-presets-${expected}-panel`)
+  }
+  assert.equal(mountTabPage(false, false).render(), null)
+}
+
+// Low-cost AgyPage smoke: result metrics, one-decimal duration, expansion and empty details.
+{
+  const mounted = mountTabPage(false, true)
+  const top = shallowNodes(mounted.render())
+  const agyElement = top.find(node => typeof node.type === 'function')
+  assert.deepEqual(Object.keys(agyElement.props), ['controller'])
+  const smokeNow = 1_800_000_000_000
+  const expanded = new Set(['empty'])
+  const snapshot = {
+    status: 'ready',
+    rows: [
+      { id: 'measured', label: 'Measured', createdAt: smokeNow - 1_000, outcome: 'completed' },
+      { id: 'empty', label: 'Empty', createdAt: smokeNow - 1_000, outcome: 'completed' },
+    ],
+    language: 'en', sessionId: 'parent', historyWindow: { truncated: false, earliestTime: null }, observedAt: smokeNow,
+    busy: {}, backgroundTimeoutMs: 3_600_000, expanded: {},
+  }
+  const agyController = {
+    subscribe: () => () => {}, getSnapshot: () => snapshot, open() {}, close() {}, refresh() {},
+    isExpanded: (_sessionId, id) => expanded.has(id),
+    toggleExpanded: (_sessionId, id) => { if (expanded.has(id)) expanded.delete(id); else expanded.add(id) },
+    settlementBody: (_sessionId, id) => id === 'measured' ? ['[agy · smoke-model · 0.8s · high · 12 tokens · 2 tool calls]', 'answer body'] : [],
+  }
+  nodes.length = 0
+  collect(agyElement.type({ controller: agyController }))
+  assert.ok(nodes.some(node => node.type === 'dl', 'metric grid must render'))
+  assert.ok(nodes.some(node => node.type === 'dd' && node.props.children === '12'))
+  assert.ok(nodes.some(node => node.type === 'dd' && node.props.children === '2'))
+  assert.ok(nodes.some(node => node.type === 'p' && Array.isArray(node.props.children) && node.props.children.join('') === 'Elapsed: 0.8s'))
+  assert.ok(nodes.some(node => node.type === 'p' && node.props.children === 'No settlement details'))
+  assert.ok(!nodes.some(node => node.props?.children === 'answer body'))
+  const expand = nodes.find(node => node.type === 'HostButton' && node.props['aria-label'] === 'View result Measured')
+  expand.props.onClick()
+  nodes.length = 0
+  collect(agyElement.type({ controller: agyController }))
+  assert.ok(nodes.some(node => node.props?.children === 'answer body'), 'expansion must reveal the cached settlement body')
+}
+
 console.log('Client state and compiled slot/component checks passed (patches, draft lifetime, confirmations, failures, fields, launcher effect, scoped styles and disposal).')
+
+// --- Live sidebar visibility: conditional registration following `list.sidebar` (A6/A7). ---
+// The vm sandbox above has no timers, so this harness supplies a manually ticked
+// interval to drive the resync path deterministically without waiting 3 seconds.
+function mountLive({ sidebar = { presets: true, agy: true }, failBootstrap = false } = {}) {
+  const cleanups = []
+  const registrations = new Map()
+  const timers = new Map()
+  let timerSeq = 0
+  let listCalls = 0
+  let next = { ...list, language: 'zh', sidebar }
+  let hookIndex = 0
+  const states = []
+  const refs = []
+  const reactStub = {
+    createElement,
+    useState(initial) {
+      const index = hookIndex++
+      if (!(index in states)) states[index] = typeof initial === 'function' ? initial() : initial
+      return [states[index], value => { states[index] = typeof value === 'function' ? value(states[index]) : value }]
+    },
+    useEffect() {},
+    useRef(initial) {
+      const index = hookIndex++
+      if (!(index in refs)) refs[index] = { current: initial }
+      return refs[index]
+    },
+    useSyncExternalStore: (_subscribe, snapshot) => snapshot(),
+    useId: () => 'live-tab',
+  }
+  const ctx = {
+    effect(effect) { const dispose = effect(); if (typeof dispose === 'function') cleanups.push(dispose) },
+    slots: {
+      inject(_slot, callback) { const dispose = callback(); if (typeof dispose === 'function') cleanups.push(dispose); return dispose },
+      register(options, component) {
+        const key = `${options.name}:${options.key ?? options.id ?? ''}`
+        registrations.set(key, { options, component })
+        return () => registrations.delete(key)
+      },
+    },
+    layout: { selectPanel() {} },
+    sessions: { list: { getSnapshot: () => ({ ids: [], byId: {}, projectionsBySession: {} }), subscribe: () => () => {} }, async refreshProjections() {} },
+    connection: { rpc: { async call(_channel, endpoint) {
+      assert.equal(endpoint, 'subagent-presets/list')
+      listCalls++
+      if (failBootstrap && listCalls === 1) throw new Error('bootstrap offline')
+      return { ok: true, value: { ok: true, value: next } }
+    } } },
+    remote: {},
+  }
+  const sandbox = {
+    __PRESETS_CSS__: css, __AGY_CSS__: '', document,
+    setInterval(callback) { const id = ++timerSeq; timers.set(id, callback); return id },
+    clearInterval(id) { timers.delete(id) },
+    require(id) {
+      if (id === 'react') return reactStub
+      if (id === 'react/jsx-runtime') return { jsx: element, jsxs: element, Fragment: 'Fragment' }
+      if (id === '@deepseek-ai/dsh-client-ui-primitives') return { Button: 'HostButton', Input: 'HostInput', Modal: 'HostModal' }
+      throw new Error(`Unexpected bundled dependency ${id}`)
+    },
+  }
+  sandbox.module = { exports: {} }
+  sandbox.exports = sandbox.module.exports
+  runInNewContext(js, sandbox)
+  sandbox.module.exports.apply(ctx)
+  const main = () => registrations.get('main:subagent-presets')
+  const tabs = () => shallowNodes(main().component(main().options.inject())).filter(node => node.props?.role === 'tab').map(node => node.props.children)
+  return {
+    registrations,
+    async ready() { await new Promise(resolve => setImmediate(resolve)) },
+    tick() { for (const callback of [...timers.values()]) callback() },
+    setSidebar(value) { next = { ...next, sidebar: value } },
+    injected: () => main()?.options.inject(),
+    tabs,
+    activePanel() { return shallowNodes(main().component(main().options.inject())).find(node => node.props?.role === 'tabpanel')?.props.id },
+    listCalls: () => listCalls,
+    timerCount: () => timers.size,
+    dispose() { for (const cleanup of cleanups.reverse()) cleanup() },
+  }
+}
+
+{
+  const live = mountLive({ sidebar: { presets: true, agy: true } })
+  await live.ready()
+  assert.equal(live.registrations.has('main:subagent-presets'), true)
+  assert.equal(live.registrations.has('sidebar.panellist:subagent-presets'), true)
+  const firstMain = live.registrations.get('main:subagent-presets')
+
+  // agy=false: tab2 is dropped while the single entry stays.
+  live.setSidebar({ presets: true, agy: false })
+  live.tick()
+  await new Promise(resolve => setImmediate(resolve))
+  assert.notEqual(live.registrations.get('main:subagent-presets'), firstMain, 'a visibility change must rebuild the registration')
+  assert.equal(live.injected().showAgy, false)
+  assert.deepEqual(live.tabs(), ['子智能体'])
+
+  // agy=true: tab2 is registered again.
+  live.setSidebar({ presets: true, agy: true })
+  live.tick()
+  await new Promise(resolve => setImmediate(resolve))
+  assert.equal(live.injected().showAgy, true)
+  assert.deepEqual(live.tabs(), ['子智能体', '外部任务'])
+
+  // The active tab is remembered across a conditional re-registration.
+  live.injected().onActiveChange('agy')
+  live.setSidebar({ presets: false, agy: true })
+  live.tick()
+  await new Promise(resolve => setImmediate(resolve))
+  assert.equal(live.activePanel(), 'subagent-presets-agy-panel', 'active tab survives the tab-set change')
+
+  // Both false: even the sidebar entry is unregistered.
+  live.setSidebar({ presets: false, agy: false })
+  live.tick()
+  await new Promise(resolve => setImmediate(resolve))
+  assert.equal(live.registrations.has('main:subagent-presets'), false, 'both tabs hidden unregisters the main panel')
+  assert.equal(live.registrations.has('sidebar.panellist:subagent-presets'), false, 'both tabs hidden unregisters the sidebar entry')
+
+  // Any recovery rebuilds the whole entry.
+  live.setSidebar({ presets: true, agy: false })
+  live.tick()
+  await new Promise(resolve => setImmediate(resolve))
+  assert.equal(live.registrations.has('main:subagent-presets'), true)
+  assert.equal(live.registrations.has('sidebar.panellist:subagent-presets'), true)
+  assert.deepEqual(live.tabs(), ['子智能体'])
+  live.dispose()
+  assert.equal(live.registrations.size, 0)
+  assert.equal(live.timerCount(), 0)
+}
+
+// Bootstrap fail-open is unchanged, and live sync takes over on the next read.
+{
+  const live = mountLive({ failBootstrap: true })
+  await live.ready()
+  assert.equal(live.injected().showPresets, true, 'failed bootstrap keeps the presets tab')
+  assert.equal(live.injected().showAgy, true, 'failed bootstrap keeps the agy tab')
+  assert.equal(live.registrations.has('sidebar.panellist:subagent-presets'), true)
+  live.setSidebar({ presets: true, agy: false })
+  live.tick()
+  await new Promise(resolve => setImmediate(resolve))
+  assert.equal(live.injected().showAgy, false, 'live sync takes over after a fail-open bootstrap')
+  live.dispose()
+}
+
+// Disposing while a resync is in flight must not leave a registration or timer behind.
+{
+  const live = mountLive({ sidebar: { presets: true, agy: true } })
+  await live.ready()
+  live.setSidebar({ presets: false, agy: false })
+  live.tick()
+  live.dispose()
+  await new Promise(resolve => setImmediate(resolve))
+  assert.equal(live.registrations.size, 0, 'in-flight resync must not re-register after dispose')
+  assert.equal(live.timerCount(), 0, 'dispose clears the resync timer')
+  assert.equal(live.listCalls(), 2, 'no list read is issued after dispose')
+}
+
+console.log('Live conditional sidebar registration checks passed (tab toggling, recovery, fail-open and disposal).')

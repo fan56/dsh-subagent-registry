@@ -18,6 +18,70 @@ export interface PresetEntry {
   structured: boolean
 }
 export interface PresetList { directory: string; entries: PresetEntry[]; language?: Language }
+
+// --- Built-in member row (agy line of the subagents page; D2 §3.5 + A2) -------
+
+/** Switch keys a per-agent switch strip can address; `fixed` marks the inert ones. */
+export type SwitchKey = 'enable' | 'model' | 'thinking' | 'dispatch' | 'resume' | 'maxRounds'
+
+/** Configured switch values as the user set them (`undefined` = follow the default). */
+export interface AgentSwitchValues {
+  model?: string
+  thinking?: string
+  dispatch?: 'foreground' | 'background'
+  resume?: 'on' | 'off'
+  maxRounds?: number
+}
+
+/** Values actually in force at reply time (dispatch/resume always present). */
+// Unified with line ②'s SwitchSetEffective (identical shape): line ②'s name is
+// the kept declaration, this alias points at it so line ① usages stay unchanged.
+export type EffectiveSwitches = SwitchSetEffective
+
+/** One model suggestion. Advisory only, NOT a whitelist (arbitration A2). */
+export interface AgyModelOption { value: string; name?: string }
+
+/** Whether the member can actually dispatch; evaluated independently of the enable toggle. */
+export interface BuiltinMemberAvailability { ok: boolean; reason?: string }
+
+/** One built-in member row for the subagents page. Only `agy` today. */
+export interface BuiltinMemberRow {
+  id: string
+  displayName: string
+  enabled: boolean
+  switches: AgentSwitchValues
+  effective: EffectiveSwitches
+  fixed: Partial<Record<SwitchKey, true>>
+  availability: BuiltinMemberAvailability
+  modelOptions?: readonly AgyModelOption[]
+  thinkingOptions?: readonly string[]
+}
+
+/** `switch-set` agy-branch patch (A1); the write helper takes exactly these keys. */
+export interface AgySwitchPatch {
+  enable?: boolean | null
+  model?: string | null
+  thinking?: string | null
+}
+
+/** `list` reply extensions: the built-in member row(s), the background task
+ *  deadline for the panel's timeout inference, and tab visibility (A6/A7). */
+export interface PresetListReply extends PresetList {
+  builtinMembers?: readonly BuiltinMemberRow[]
+  /** `agyBackgroundTimeoutMs` live value; clients fall back to 3_600_000. */
+  agyBackgroundTimeoutMs?: number
+  /** Whether each tab of the merged subagents panel shows (true = visible). */
+  sidebar?: { presets: boolean; agy: boolean }
+}
+
+/** Client-side tolerant view of the `list` reply: new fields are read without
+ *  trusting the server shape, so the extensions stay `unknown` here. Lives in
+ *  the shared contract so the server and the client cannot drift apart. */
+export interface SubagentList extends PresetList {
+  agyBackgroundTimeoutMs?: unknown
+  sidebar?: { presets?: unknown; agy?: unknown }
+}
+
 export interface SavePreset {
   id: string
   /** null creates a file; a read revision updates that exact file. */
@@ -36,9 +100,8 @@ export type PresetReply<T> = { ok: true; value: T } | { ok: false; error: string
 // AgyModelOption / BuiltinMemberRow / AgySwitchPatch / PresetListReply /
 // SubagentList in this same file; do NOT redeclare any of those names here —
 // a second declaration would be a duplicate-identifier error after merge.
-// `effective` is deliberately typed as the structurally identical
-// SwitchSetEffective instead of line ①'s EffectiveSwitches, so this worktree
-// type-checks before line ① lands and needs no edit when it does.
+// `effective` is typed as SwitchSetEffective (line ②'s kept declaration); line
+// ①'s EffectiveSwitches is now a type alias pointing at it post-merge.
 
 /** One switch-set write. `null` clears the key, i.e. returns it to "follow". */
 export interface SwitchPatch {

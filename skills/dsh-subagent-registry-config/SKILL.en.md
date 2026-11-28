@@ -29,7 +29,7 @@ One markdown file is one agent: the `---` frontmatter holds metadata, and the bo
 | `model`        | no       | absent = inherit   | `provider/model` route; a value without a slash is treated as a provider name + that deployment's default model. |
 | `thinking`     | no       | absent = inherit   | `off`/`low`/`medium`/`high`/`max`, **case-sensitive**; any other value → whole file dropped.            |
 | `background`   | no       | absent = foreground | Strictly `true`/`false` (case-sensitive, no abbreviations); any other value → whole file dropped. `true` = dispatched to the background by default, can be followed up via ask_agent. |
-| `maxRounds`    | no       | absent = global    | Positive integer, per-agent round cap (overrides the global `dsh-tui.maxRounds`); non-positive-integer → whole file dropped. Consumed by the host TUI's hard-stop ladder. |
+| `maxRounds`    | no       | absent = global    | Positive integer, per-agent round cap (overrides the global `dsh-tui.maxRounds`); non-positive-integer → whole file dropped. Two executors consume it by child ownership: web profile = this plugin's round-cap ladder (tunable via inline switches); TUI = the tui-pi hard-stop ladder. |
 
 Minimal template:
 
@@ -89,11 +89,15 @@ The plugin has no settings namespace; its configuration hangs on the **patch mou
         # storageDir: ''           # usage-sink directory; empty = <dsh home>/storages/ptc-subagent
         # --- experimental agy member (disabled by default; see "Experimental: agy" below) ---
         # agyEnabled: false        # master switch (volatile, applies immediately): true = register the ACP provider; 'agy' in use_agent, not ask_agent
-        # agyModel: ''             # default agy model family; '' = agy's own default
         # agyPermission: reject    # 'allow' | 'reject': how registry answers agy's ACP permission requests; 'reject' = do not answer for the user
         # agyTimeoutMs: 600000     # foreground task deadline (ms); background tasks use agyBackgroundTimeoutMs
         # agyHandshakeTimeoutMs: 20000 # initialize + session/new handshake deadline (ms)
         # agyMaxConcurrent: 1      # concurrent agy runs per dsh process; the 2nd fails fast with ACP_BUSY (no queue)
+        # agyModel: ''             # default agy model family; empty uses agy's own default
+        # agyBackground: true      # default dispatch mode when an agy call omits background
+        # agyThinking: ''          # thinking tier low/medium/high/xhigh; empty leaves agy's default
+        # agyBackgroundTimeoutMs: 3600000 # task deadline (ms) for background agy runs
+        # hideAgyEntry: false      # hide the External tasks tab on the web Subagents page
         # agentSwitches: {}        # per-agent switch overrides (volatile), keyed by agent name; omitted fields inherit, unknown names ignored
         # roundCapGrace: 7         # wrap-up grace rounds after the maxRounds cap (volatile); 0 = remind only, never force-stop
         # hidePresetsEntry: false  # hide the "Subagents" tab on the web Subagents page (applies live, no refresh)
@@ -126,7 +130,7 @@ Since 0.18.0 this package carries the entire former `@aiwayds/dsh-ptc-subagent`:
 
 ### Concurrency and depth limits (dsh 0.1.7+, officially managed)
 
-The number of concurrently active subagents and the nesting depth are managed by the **official dsh-subagent service** (the plugin keeps no concurrency counter/queue of its own): `maxActiveSubagents` (default `8`) and `maxDepth` (default `1`), both volatile fields, hot-tunable without a restart. When the user wants "several parallel subagents / deeper nesting", write `subagent: { maxActiveSubagents: N, maxDepth: M }` in a profile patch, or call `settings.update('subagent', …)` at runtime; an agent file's `deep` only tightens within this official budget (`deep: 0` leaves have the dispatch tools removed outright). `maxRounds` (per-agent round cap) remains a frontmatter key of this plugin — the official seam has no round-budget capability, it is still consumed by the host TUI's hard-stop ladder.
+The number of concurrently active subagents and the nesting depth are managed by the **official dsh-subagent service** (the plugin keeps no concurrency counter/queue of its own): `maxActiveSubagents` (default `8`) and `maxDepth` (default `1`), both volatile fields, hot-tunable without a restart. When the user wants "several parallel subagents / deeper nesting", write `subagent: { maxActiveSubagents: N, maxDepth: M }` in a profile patch, or call `settings.update('subagent', …)` at runtime; an agent file's `deep` only tightens within this official budget (`deep: 0` leaves have the dispatch tools removed outright). `maxRounds` (per-agent round cap) remains a frontmatter key of this plugin — the official seam has no round-budget capability; two executors consume the key by child ownership — the web profile (this plugin's round-cap ladder, tunable via inline switches) and the TUI (the tui-pi hard-stop ladder).
 
 ## Experimental: `agy` on the Gemini plan quota (disabled by default)
 

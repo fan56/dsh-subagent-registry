@@ -31,7 +31,7 @@ description: "Руководство по плагину @aiwayds/dsh-subagent-r
 | `model`         | нет        | отсутствует = наследование | Маршрут `provider/model`; значение без слэша считается именем provider + наследование модели по умолчанию в этом развёртывании. |
 | `thinking`      | нет        | отсутствует = наследование | `off`/`low`/`medium`/`high`/`max`, **с учётом регистра**; другое значение → файл отбрасывается.                                   |
 | `background`    | нет        | отсутствует = передний план | Строго `true`/`false` (с учётом регистра, без сокращений); другое значение → файл отбрасывается. `true` = запуск в фоне по умолчанию, можно уточнять через ask_agent. |
-| `maxRounds`     | нет        | отсутствует = глобальный | Положительное целое, лимит числа раундов для агента (переопределяет глобальное `dsh-tui.maxRounds`); не положительное целое → файл отбрасывается. Потребляется жёстким стоп-механизмом TUI. |
+| `maxRounds`     | нет        | отсутствует = глобальный | Положительное целое, лимит числа раундов для агента (переопределяет глобальное `dsh-tui.maxRounds`); не положительное целое → файл отбрасывается. Потребляют два исполнителя по принадлежности суб-агента: web profile — лестница лимита раундов этого плагина (настраивается инлайн-переключателями); TUI — жёсткий стоп-механизм tui-pi. |
 
 Минимальный шаблон:
 
@@ -112,11 +112,15 @@ persona system prompt по описанию пользователя, **испо
         # storageDir: ''           # каталог лога использования; пусто = <dsh home>/storages/ptc-subagent
         # --- экспериментальный агент agy (по умолчанию выключен, см. раздел про agy ниже) ---
         # agyEnabled: false        # главный выключатель (volatile, применяется сразу): true = регистрация ACP-провайдера; 'agy' в use_agent, не в ask_agent
-        # agyModel: ''             # default agy model family; '' = agy's own default
         # agyPermission: reject    # 'allow' | 'reject': как отвечать на ACP-запросы разрешений agy; 'reject' = не отвечать за пользователя
         # agyTimeoutMs: 600000     # лимит времени на задачу на переднем плане (мс); для фоновых задач — agyBackgroundTimeoutMs
         # agyHandshakeTimeoutMs: 20000 # лимит initialize + session/new (мс)
         # agyMaxConcurrent: 1      # параллельные запуски agy в одном процессе dsh; 2-й сразу ACP_BUSY, без очереди
+        # agyModel: ''             # default agy model family; empty uses agy's own default
+        # agyBackground: true      # default dispatch mode when an agy call omits background
+        # agyThinking: ''          # thinking tier low/medium/high/xhigh; empty leaves agy's default
+        # agyBackgroundTimeoutMs: 3600000 # task deadline (ms) for background agy runs
+        # hideAgyEntry: false      # hide the External tasks tab on the web Subagents page
         # agentSwitches: {}        # per-agent switch overrides (volatile), keyed by agent name; omitted fields inherit, unknown names ignored
         # roundCapGrace: 7         # wrap-up grace rounds after the maxRounds cap (volatile); 0 = remind only, never force-stop
         # hidePresetsEntry: false  # hide the "Subagents" tab on the web Subagents page (applies live, no refresh)
@@ -197,8 +201,9 @@ include-дерево и только при отсутствии записи с
 `settings.update('subagent', …)`; `deep` в файле агента лишь ужесточает этот
 официальный бюджет (`deep: 0` — лист, инструменты запуска убираются).
 `maxRounds` (лимит раундов на агента) остаётся ключом frontmatter этого плагина:
-у официального механизма нет бюджета раундов, его продолжает потреблять жёсткий
-стоп-механизм TUI хоста.
+у официального механизма нет бюджета раундов; его потребляют два исполнителя по
+принадлежности суб-агента — web profile (лестница лимита раундов этого плагина,
+настраивается инлайн-переключателями) и TUI (жёсткий стоп-механизм tui-pi).
 
 ## Экспериментально: agy через тариф Gemini (по умолчанию выключено)
 

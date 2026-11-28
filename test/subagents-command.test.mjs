@@ -13,6 +13,7 @@ import {
   writeRegistryConfig,
   makePtcEnabledReader,
   loadSubagentsStrings,
+  buildAgyQuestion,
   DISABLE_QUESTION_ID,
   OPT_IN_QUESTION_ID,
   SUBAGENTS_SETTINGS_NAMESPACE,
@@ -439,6 +440,31 @@ const INVOCATION = { agent: { id: 'root-1' }, rawInput: '', signal: new AbortCon
   const brokenCtx = { get: () => { throw new Error('no') } }
   assert.equal(makePtcEnabledReader(brokenCtx, false)(), false, 'a throwing describe degrades to the fallback')
   console.log('PASS makePtcEnabledReader: live value, fallback, defensive')
+}
+
+// --- agy wizard copy: packaged four-language tables describe async dispatch --
+
+{
+  for (const language of ['zh', 'en', 'ru', 'es']) {
+    const strings = loadSubagentsStrings(language)
+    const question = buildAgyQuestion(strings, { enabled: true, resolved: true })
+    const copy = [strings.qAgyDetail, strings.qAgyEnableDesc, strings.agyBlurb, strings.agyEnabledLine, strings.agyDisabledLine, strings.agyStatusLine].join('\n')
+    assert.doesNotMatch(copy, /Foreground one-shot only|foreground only|no background\/resume|next plugin mount|dsh restart/, `${language} drops stale foreground/remount copy`)
+    assert.match(copy, /agyThinking/, `${language} names the thinking parameter`)
+    assert.match(strings.qAgyEnableDesc, /agyThinking/, `${language} enable option names the thinking parameter`)
+    assert.match(strings.agyStatusLine, /agyBackground/, `${language} status names the live background default`)
+    assert.match(strings.agyStatusLine, /background=false/, `${language} status explains foreground opt-in`)
+    assert.match(strings.agyStatusLine, /settlement notice|结算通知/, `${language} status explains result delivery`)
+    assert.match(strings.agyStatusLine, /外部任务/, `${language} status names the web stop tab`)
+    if (language === 'zh') {
+      assert.match(question.detail, /默认后台派活/)
+      assert.match(question.detail, /外部任务不能追问/)
+    } else {
+      assert.match(question.detail, /Background is the default/)
+      assert.match(question.detail, /External tasks cannot be followed up/)
+    }
+  }
+  console.log('PASS agy wizard copy: four locales describe background default, thinking and settlement')
 }
 
 console.log('\nAll subagents-command assertions passed.')

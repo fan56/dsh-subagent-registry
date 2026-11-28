@@ -11,6 +11,7 @@
  */
 import { type SubagentRun, type SubagentStartRequest, type SubagentStopReason } from '@deepseek-ai/dsh-subagent';
 import type { SubprocessHandle, SubprocessSpawnSpec } from '@deepseek-ai/dsh-subprocess';
+import type { AgyModelOption } from '../preset-contract.ts';
 /** How to answer the child's `session/request_permission` prompts. */
 export type AgyPermissionPolicy = 'allow' | 'reject';
 /** Resolved configuration for one agy child. Timeouts/graces are in ms. */
@@ -23,16 +24,24 @@ export interface AgyRunSpec {
     args?: readonly string[];
     /** Permission auto-answer; default `reject` (`agyPermission`). */
     permission?: AgyPermissionPolicy;
-    /** Deadline for initialize + session/new from `agyHandshakeTimeoutMs`; default 20s. */
+    /** Whether this dispatch uses the background task deadline. */
+    background?: boolean;
+    /** Deadline for initialize + session/new + config from `agyHandshakeTimeoutMs`; default 20s. */
     handshakeTimeoutMs?: number;
-    /** Deadline for session/prompt from `agyTimeoutMs`; default 10min. */
+    /** Foreground task deadline from `agyTimeoutMs`; default 10min. */
+    agyTimeoutMs?: number;
+    /** Background task deadline from `agyBackgroundTimeoutMs`; default 60min. */
+    agyBackgroundTimeoutMs?: number;
+    /** Legacy task-deadline fallback for callers that have not adopted the split keys. */
     timeoutMs?: number;
     /** stdin EOF grace before escalating; default 6s. */
     eofGraceMs?: number;
     /** SIGTERM → SIGKILL grace; default 3s. */
     graceMs?: number;
-    /** Session model to show in the success source header when `session/new` has none. */
+    /** Session model to confirm through `session/set_config_option`. */
     model?: string;
+    /** Thinking tier to confirm through `session/set_config_option`. */
+    thinking?: string;
     env?: NodeJS.ProcessEnv;
     /** Subprocess seam — the host's managed-range spawn. */
     spawn: (spec: SubprocessSpawnSpec) => SubprocessHandle;
@@ -46,8 +55,23 @@ export interface AgyRunDeps {
 }
 export declare const DEFAULT_HANDSHAKE_TIMEOUT_MS = 20000;
 export declare const DEFAULT_TASK_TIMEOUT_MS = 600000;
+/** Background task deadline default (§2.1): 60 minutes, unlike the 10-minute foreground default. */
+export declare const DEFAULT_BACKGROUND_TASK_TIMEOUT_MS = 3600000;
 export declare const DEFAULT_EOF_GRACE_MS = 6000;
 export declare const DEFAULT_GRACE_MS = 3000;
+/** Transport deadlines derived from the two host-level deadlines. */
+export interface AgyTimeoutPlan {
+    readonly taskTimeoutMs: number;
+    readonly handshakeRequestTimeoutMs: number;
+    readonly promptRequestTimeoutMs: number;
+    readonly connectionTimeoutMs: number;
+}
+/**
+ * Keep every transport timer longer than its host-level counterpart. In
+ * particular, a short background task deadline must not replace the longer
+ * handshake deadline while initialize/session/new are still in flight.
+ */
+export declare function timeoutPlan(spec: Pick<AgyRunSpec, 'background' | 'handshakeTimeoutMs' | 'agyTimeoutMs' | 'agyBackgroundTimeoutMs' | 'timeoutMs'>): AgyTimeoutPlan;
 /** Last 4 KB of child stderr, for logs only (never a diagnostic). */
 export declare const STDERR_TAIL_BYTES = 4096;
 /** Cap on the tool-trace block appended to `output` on a failed/aborted run. */
@@ -56,6 +80,8 @@ export declare const MAX_TOOL_TRACE = 50;
 export declare const MODEL_OPTIONS_MAX_BYTES = 320;
 /** Guidance when agy reports no model families (observed on real `agy acp`). */
 export declare const EMPTY_MODEL_OPTIONS_HINT = "agy \u672A\u8FD4\u56DE\u53EF\u9009\u5217\u8868\uFF08\u672C\u673A agy \u7248\u672C\u884C\u4E3A\uFF09\uFF0C\u8BF7\u7528 agy models \u6838\u5BF9\u6A21\u578B\u65CF\u540D";
+/** The most recent non-empty model options (session/new or set_config_option reply); empty until a run observes any. */
+export declare function lastSeenModelOptions(): readonly AgyModelOption[];
 /**
  * Start one agy child. Startup failures reject after process cleanup; after
  * publication all failures travel through `result` (which never rejects).

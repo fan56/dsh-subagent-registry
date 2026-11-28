@@ -29,7 +29,7 @@ Un archivo markdown es un agente: el frontmatter `---` contiene los metadatos y 
 | `model` | no | ausente = heredar | Ruta `provider/model`; un valor sin barra se trata como nombre de proveedor + el modelo predeterminado de ese despliegue. |
 | `thinking` | no | ausente = heredar | `off`/`low`/`medium`/`high`/`max`, **distingue mayúsculas y minúsculas**; cualquier otro valor → se descarta el archivo entero. |
 | `background` | no | ausente = primer plano | Estrictamente `true`/`false` (distingue mayúsculas y minúsculas, sin abreviaturas); cualquier otro valor → se descarta el archivo entero. `true` = se lanza en segundo plano por defecto y admite preguntas de seguimiento con ask_agent. |
-| `maxRounds` | no | ausente = global | Entero positivo, límite de rondas por agente (prevalece sobre el valor global `dsh-tui.maxRounds`); si no es un entero positivo → se descarta el archivo entero. Lo consume la escalera de parada forzosa de la TUI del host. |
+| `maxRounds` | no | ausente = global | Entero positivo, límite de rondas por agente (prevalece sobre el valor global `dsh-tui.maxRounds`); si no es un entero positivo → se descarta el archivo entero. Lo consumen dos ejecutores según la titularidad del subagente: perfil web — la escalera de límite de rondas de este plugin (ajustable con interruptores en línea); TUI — la escalera de parada forzosa de tui-pi. |
 
 Plantilla mínima:
 
@@ -89,11 +89,15 @@ El plugin no tiene espacio de nombres de ajustes; su configuración cuelga del *
         # storageDir: ''           # directorio del registro de uso (usage sink); vacío = <dsh home>/storages/ptc-subagent
         # --- miembro agy experimental (desactivado por defecto; véase "Experimental: agy" más abajo) ---
         # agyEnabled: false        # interruptor general (volátil, se aplica al instante): true = registrar el proveedor ACP; 'agy' en use_agent, no en ask_agent
-        # agyModel: ''             # default agy model family; '' = agy's own default
         # agyPermission: reject    # 'allow' | 'reject': cómo responder a las solicitudes de permiso ACP de agy; 'reject' = no responder por el usuario
         # agyTimeoutMs: 600000     # plazo máximo por tarea en primer plano (ms); las tareas en segundo plano usan agyBackgroundTimeoutMs
         # agyHandshakeTimeoutMs: 20000 # plazo de initialize + session/new (ms)
         # agyMaxConcurrent: 1      # ejecuciones agy simultáneas por proceso dsh; la 2.ª falla de inmediato con ACP_BUSY (sin cola)
+        # agyModel: ''             # default agy model family; empty uses agy's own default
+        # agyBackground: true      # default dispatch mode when an agy call omits background
+        # agyThinking: ''          # thinking tier low/medium/high/xhigh; empty leaves agy's default
+        # agyBackgroundTimeoutMs: 3600000 # task deadline (ms) for background agy runs
+        # hideAgyEntry: false      # hide the External tasks tab on the web Subagents page
         # agentSwitches: {}        # per-agent switch overrides (volatile), keyed by agent name; omitted fields inherit, unknown names ignored
         # roundCapGrace: 7         # wrap-up grace rounds after the maxRounds cap (volatile); 0 = remind only, never force-stop
         # hidePresetsEntry: false  # hide the "Subagents" tab on the web Subagents page (applies live, no refresh)
@@ -126,7 +130,7 @@ Desde la 0.18.0, este paquete incluye todo el antiguo `@aiwayds/dsh-ptc-subagent
 
 ### Límites de concurrencia y profundidad (dsh 0.1.7+, gestionados oficialmente)
 
-El número de subagentes activos a la vez y la profundidad de anidamiento los gestiona el **servicio oficial dsh-subagent** (el plugin no mantiene ningún contador ni cola de concurrencia propios): `maxActiveSubagents` (por defecto `8`) y `maxDepth` (por defecto `1`), ambos campos volátiles que se pueden ajustar en caliente sin reiniciar. Cuando el usuario quiera «varios subagentes en paralelo / más niveles de anidamiento», escribe `subagent: { maxActiveSubagents: N, maxDepth: M }` en un parche de perfil o llama a `settings.update('subagent', …)` en tiempo de ejecución; el `deep` de un archivo de agente solo restringe dentro de este presupuesto oficial (a las hojas `deep: 0` se les quitan directamente las herramientas de lanzamiento). `maxRounds` (límite de rondas por agente) sigue siendo una clave frontmatter de este plugin — la interfaz oficial no ofrece presupuesto de rondas, así que lo sigue consumiendo la escalera de parada forzosa de la TUI del host.
+El número de subagentes activos a la vez y la profundidad de anidamiento los gestiona el **servicio oficial dsh-subagent** (el plugin no mantiene ningún contador ni cola de concurrencia propios): `maxActiveSubagents` (por defecto `8`) y `maxDepth` (por defecto `1`), ambos campos volátiles que se pueden ajustar en caliente sin reiniciar. Cuando el usuario quiera «varios subagentes en paralelo / más niveles de anidamiento», escribe `subagent: { maxActiveSubagents: N, maxDepth: M }` en un parche de perfil o llama a `settings.update('subagent', …)` en tiempo de ejecución; el `deep` de un archivo de agente solo restringe dentro de este presupuesto oficial (a las hojas `deep: 0` se les quitan directamente las herramientas de lanzamiento). `maxRounds` (límite de rondas por agente) sigue siendo una clave frontmatter de este plugin — la interfaz oficial no ofrece presupuesto de rondas; lo consumen dos ejecutores según la titularidad del subagente — el perfil web (la escalera de límite de rondas de este plugin, ajustable con interruptores en línea) y la TUI (la escalera de parada forzosa de tui-pi).
 
 ## Experimental: `agy` con la cuota del plan Gemini (desactivado por defecto)
 

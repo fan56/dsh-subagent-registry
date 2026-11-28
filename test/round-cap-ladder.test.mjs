@@ -665,7 +665,9 @@ test('T5a ownership excludes TUI and unmounted callers, and never registers exte
     assert.equal(ledger.size, 1, 'web-owned local dispatch is registered')
 
     const result = await tool.execute({ agent: 'agy', prompt: 'external' }, { agent: t5aParent(false), signal })
-    assert.equal(result.kind, 'agent-result')
+    // Merged contract (line ①): agy dispatch defaults to background, so the
+    // call resolves at handshake acceptance with the task id, not a run result.
+    assert.equal(result.kind, 'agent-start')
     assert.equal(ledger.size, 1, 'external agy activation never enters the local ledger')
   } finally {
     fixture.cleanup()

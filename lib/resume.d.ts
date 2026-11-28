@@ -5,6 +5,7 @@ import type { Agent, AgentOptions } from '@deepseek-ai/dsh-agent';
 import type { SessionId } from '@deepseek-ai/dsh-session';
 import type { ToolRestriction } from '@deepseek-ai/dsh-tools';
 import { type DirectChildEntry } from './host-compat.ts';
+import { type RoundCapController } from './round-cap.ts';
 import { type SubagentStopReason } from '@deepseek-ai/dsh-subagent';
 /**
  * Durable attribution for the continuation notice this plugin injects into a
@@ -154,8 +155,14 @@ export interface ResumableRun {
     readonly mode?: 'one-shot' | 'continuable';
     readonly classification: PriorRunClassification;
 }
+export interface FindResumableRunOptions {
+    /** Explicit resume may continue a run stopped by the round-cap policy. */
+    readonly includeCapped?: boolean;
+    /** Live ledger evidence; persisted turn/end evidence remains the fallback. */
+    readonly roundCapController?: Pick<RoundCapController, 'ledger'>;
+}
 /** Select the latest foreground run; unreadable or busy candidates must not create duplicate work. */
-export declare function findResumableRun(ctx: Context, parent: Pick<Agent, 'id'>, label: string, signal?: AbortSignal): Promise<ResumableRun | undefined>;
+export declare function findResumableRun(ctx: Context, parent: Pick<Agent, 'id'>, label: string, signal?: AbortSignal, options?: FindResumableRunOptions): Promise<ResumableRun | undefined>;
 /** Inputs of the resume driver. */
 export interface ResumeDriveInput {
     /** Plugin context; used for `ctx.agents.resume`. */
@@ -176,6 +183,12 @@ export interface ResumeDriveInput {
     readonly noticeSummary: string;
     /** Caller cancellation, observed for the whole drive. */
     readonly signal: AbortSignal;
+    /**
+     * Called after `agents.resume` publishes the child and before the continuation
+     * follow-up. The boundary is the resumed session's current `seq`, so a fresh
+     * per-activation round budget never counts replayed work.
+     */
+    readonly onResumed?: (child: Agent, boundarySeq: number) => void;
 }
 /** Terminal outcome of one resumed continuation turn. */
 export interface ResumedRunResult {

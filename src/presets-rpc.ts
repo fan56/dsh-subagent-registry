@@ -2,7 +2,7 @@ import type { Context } from '@deepseek-ai/cordis'
 import type {} from '@deepseek-ai/dsh-client-connection'
 import {
   PRESETS_CHANNEL, PRESETS_ENDPOINT_PREFIX,
-  type Language, type PresetReply, type SwitchPatch, type SwitchSetEffective, type SwitchSetReply,
+  type AgySwitchPatch, type BuiltinMemberRow, type Language, type PresetReply, type SwitchPatch, type SwitchSetEffective, type SwitchSetReply,
 } from './preset-contract.ts'
 import { createPresetStore } from './preset-store.ts'
 import { listAgentFiles, THINKING_LEVELS } from './agents-dir.ts'
@@ -235,17 +235,38 @@ async function handleSwitchSet(
   return buildReply(agent, patch, deps.readConfig(), undefined, frontmatter)
 }
 
+/**
+ * Root-ctx closures for the agy member row (injected from index.ts's inject
+ * call site — the handler's shadow context cannot read them). `setAgySwitch`
+ * is the write seam for the line-2 `switch-set` agy branch, which the
+ * switch-set endpoint now calls (post-merge wiring).
+ */
+export interface PresetsRpcAgyDeps {
+  readBuiltinMembers: () => readonly BuiltinMemberRow[]
+  setAgySwitch: (patch: AgySwitchPatch) => Promise<BuiltinMemberRow>
+  getAgyBackgroundTimeoutMs: () => number
+  /** false when `hideAgyEntry` is set (the External tasks tab is hidden). */
+  isAgyTabVisible: () => boolean
+}
+
 /** Public exact Connection routes inherit the /api authentication and Host/Origin fence. */
 export async function registerPresetsRpc(
   ctx: Context,
   directory: string,
   refreshRoster: () => Promise<void>,
   getLanguage: () => Language,
-  agyDeps?: AgySwitchDelegate,
+  agyDeps?: PresetsRpcAgyDeps,
   switchDeps?: SwitchSetDeps,
 ): Promise<void> {
   const store = createPresetStore(directory)
   const { clientRequestSchema } = await import('@deepseek-ai/dsh-client-connection')
+  // A completed file operation stays committed even if the request is then
+  // cancelled. Only the write endpoints (save/remove) refresh; list never does.
+  const refreshAfterWrite = async (): Promise<void> => {
+    try { await refreshRoster() } catch (error) {
+      throw Object.assign(new Error(`文件操作已完成，但名册刷新失败，请刷新重试：${error instanceof Error ? error.message : String(error)}`), { code: 'roster_refresh_failed' })
+    }
+  }
   // Per-agent memory queue: same-agent writes serialize, different agents run in
   // parallel. Every queued write re-reads the config through the plan, so a
   // conflict retry merges into the latest snapshot (design §3.3(c), agy-H-4).
@@ -279,10 +300,26 @@ export async function registerPresetsRpc(
           let value: unknown
           if (endpoint === 'list') {
             if (payload !== null && payload !== undefined) throw Object.assign(new Error('列表请求不接受参数'), { code: 'invalid_input' })
-            value = { ...(await store.list()), language: getLanguage() }
-          } else if (endpoint === 'save') value = await store.save(payload)
-          else if (endpoint === 'remove') { await store.remove(payload); value = null }
-          else {
+            const stored = await store.list()
+            // Read endpoint: NO refreshRoster — a panel open must never swap
+            // tool descriptions. The agy fields travel with their own error
+            // codes (agy_busy/fixed_switch/invalid_input/…); the
+            // 「文件操作已完成…」 wrap below belongs to writes only.
+            value = agyDeps === undefined ? { ...stored, language: getLanguage() } : {
+              ...stored,
+              language: getLanguage(),
+              builtinMembers: agyDeps.readBuiltinMembers(),
+              agyBackgroundTimeoutMs: agyDeps.getAgyBackgroundTimeoutMs(),
+              sidebar: { presets: true, agy: agyDeps.isAgyTabVisible() },
+            }
+          } else if (endpoint === 'save') {
+            value = await store.save(payload)
+            await refreshAfterWrite()
+          } else if (endpoint === 'remove') {
+            await store.remove(payload)
+            value = null
+            await refreshAfterWrite()
+          } else {
             // switch-set: validate the envelope-shaped payload first, then run
             // the write inside the addressed agent's queue.
             if (!isRecord(payload)) switchError('invalid_input', 'payload 必须是对象')
@@ -308,12 +345,6 @@ export async function registerPresetsRpc(
               }
               return written
             })
-          }
-          // A completed file operation stays committed even if the request is then cancelled.
-          if (endpoint === 'save' || endpoint === 'remove') {
-            try { await refreshRoster() } catch (error) {
-              throw Object.assign(new Error(`文件操作已完成，但名册刷新失败，请刷新重试：${error instanceof Error ? error.message : String(error)}`), { code: 'roster_refresh_failed' })
-            }
           }
           reply = { ok: true, value }
         } catch (error) {

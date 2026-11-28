@@ -17,7 +17,7 @@
  *    `ptcEnabled: true` (the codemode tool registers on the next plugin
  *    mount); unselecting flips it back to false and parks the installed
  *    `ptc-subagent` in `disabledAgents` (file kept, roster excluded).
- * 3. **The agy switch** (`agyEnabled`, non-volatile, only when agy is wired):
+ * 3. **The agy switch** (`agyEnabled`, volatile, only when agy is wired):
  *    a separate single-select question with two locale-labeled options
  *    ("on" / "off"). Because an empty selection means "not answered" (T20),
  *    the off path needs its own option; skipping leaves the switch untouched.
@@ -27,11 +27,13 @@
  * Persistence goes through `settings.mutate` against the plugin's own entry
  * config (namespace = the entry id `dsh-subagent-registry`), the same
  * describe → mutate(with revision) → one-conflict-retry spell
- * dsh-tui's preference writer uses. Non-volatile switches (`ptcEnabled` /
- * `agyEnabled`) are refused by that volatile-only form on rc hosts, so those
- * writes go through `ctx.configEditor.edit` instead (full profile row). The
- * texts follow the configured `language` via the packaged
- * `locale/<language>.json`.
+ * dsh-tui's preference writer uses. `agyEnabled` is a volatile key since the
+ * async-panel line (T3), so its write hot-swaps the live value and the T7b
+ * hot sync (`onAgySwitchWritten` / the loader volatile-update event) flips the
+ * provider without a remount; the truly non-volatile `ptcEnabled` is still
+ * refused by that volatile-only form on rc hosts, so its write goes through
+ * `ctx.configEditor.edit` instead (full profile row). The texts follow the
+ * configured `language` via the packaged `locale/<language>.json`.
  *
  * Degradation: on a headless deployment no answerer accepts the ask (the
  * service rejects with `NO_PROVIDER`) — the handler catches any ask failure
@@ -149,8 +151,10 @@ export declare function loadSubagentsStrings(language: Language): SubagentsStrin
  * `() => ops`). The plan is re-evaluated against a fresh snapshot on every
  * attempt — including the SETTINGS_CONFLICT retry — so a retry merges into the
  * newest value instead of replaying a stale batch and clobbering a concurrent
- * writer's fields. Volatile-only commits hot-swap the running references;
- * non-volatile ones (ptcEnabled / agyEnabled) go through the config editor.
+ * writer's fields. Volatile-only commits hot-swap the running references
+ * without remounting (disabledAgents, and agyEnabled since T3 — its provider
+ * flips via the T7b hot sync); a non-volatile change (ptcEnabled) remounts the
+ * plugin, which is exactly the codemode register/unregister act.
  * Best-effort: a deployment without the settings service reports the failure.
  * @returns undefined on success, the failure message otherwise.
  */
@@ -180,10 +184,17 @@ export interface SubagentsCommandDeps {
      * on/off + found/not-found marks; Q2 never carries an agy row.
      */
     agy?: () => AgyCommandState;
+    /**
+     * Hot-sync hook for the wizard's own agyEnabled write (T7b): called right
+     * after the volatile write persisted, before the roster refresh. The loader
+     * volatile-update event also fires for this write; the direct call is the
+     * plugin-own-write belt-and-braces of design §3.4.
+     */
+    onAgySwitchWritten?: () => void;
 }
 /** The agy state the wizard needs for its option rows and status line. */
 export interface AgyCommandState {
-    /** Master switch (`agyEnabled`, non-volatile). */
+    /** Master switch (`agyEnabled`, volatile live value). */
     enabled: boolean;
     /** Whether `resolveExecutable('agy')` found the command. */
     resolved: boolean;

@@ -30,12 +30,14 @@ import type { Context } from '@deepseek-ai/cordis';
 import type { ContentBlock } from '@deepseek-ai/dsh-llm';
 import type { SessionId } from '@deepseek-ai/dsh-session';
 import { type ChildListEntry, type MinimalSessionEvent } from './resume.ts';
-import { type DisabledAgentsInput } from './tool-run-agent.ts';
+import { type AgentSwitchesInput, type DisabledAgentsInput, type RoundCapGraceInput } from './tool-run-agent.ts';
+import { type RoundCapController } from './round-cap.ts';
 import type { Language } from './preset-contract.ts';
 /**
  * Resolve the dispatch mode for one `use_agent` call: an explicit tool
- * parameter wins, the agent file's `background` frontmatter is the default,
- * and absence of both means the foreground one-shot behavior.
+ * parameter wins, then the caller's resolved inline-switch/frontmatter value,
+ * and absence of both means the foreground one-shot behavior. The signature is
+ * intentionally unchanged; switch composition happens in `tool-run-agent.ts`.
  */
 export declare function decideBackgroundMode(explicit: boolean | undefined, frontmatter: boolean | undefined): boolean;
 /**
@@ -127,6 +129,11 @@ export interface AskAgentConfig {
         resolveExecutable: (name: string) => string | undefined;
     };
     language?: Language;
+    /** Live switch/cap inputs used to give each accepted follow-up a fresh budget. */
+    agentSwitches?: AgentSwitchesInput;
+    roundCapGrace?: RoundCapGraceInput;
+    roundCapController?: RoundCapController;
+    isWebMounted?: () => boolean;
 }
 /**
  * The cordis `ctx.tools.register`-ready definition for the `ask_agent` tool.

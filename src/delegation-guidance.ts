@@ -37,9 +37,9 @@ export function registerDelegationGuidance(ctx: Context, dispatch: ToolDefinitio
     ))]
     const text = [
       `When delegating, use a matching role from the \`${dispatch.name}\` roster with a self-contained prompt.${nativeNames.includes('subagent_fork') ? ' Use `subagent_fork` only when inheriting the current conversation is necessary.' : ''}`,
-      'Start independent calls together; use `background=true` for custom agents and continue useful work. Wait in the foreground only when your next step depends on the result.',
+      'Start independent custom-agent calls together; use `background=true` and continue useful work. Wait in the foreground only when your next step depends on the result. Do not batch agy with other calls: dispatch only one agy task at a time.',
       ...(visible.has(askToolName) ? [
-        `Use \`${askToolName}\` to follow up with a background custom agent and wait for its reply.`,
+        `Use \`${askToolName}\` to follow up with a background custom agent and wait for its reply; external agy tasks cannot be followed up.`,
       ] : []),
     ].join('\n\n')
 

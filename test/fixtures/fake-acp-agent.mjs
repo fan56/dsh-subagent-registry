@@ -17,10 +17,25 @@ const MODEL_FAMILIES = [
 // T40: `model-empty*` scenarios expose an empty options array (real agy shape).
 const emptyOptionsScenario = scenario.startsWith('model-empty')
 const modelScenario = scenario.startsWith('model') && !emptyOptionsScenario
-const objectOptionsScenario = scenario.startsWith('model-object')
+const thinkingScenario = scenario.startsWith('thinking-')
+const objectOptionsScenario = scenario.startsWith('model-object') || scenario === 'thinking-object-options'
 const optionFamilies = emptyOptionsScenario ? [] : MODEL_FAMILIES
 // Real agy sends `{value,name}` entries; the 11-family default fixture stays strings.
 const wireOptions = objectOptionsScenario ? MODEL_FAMILIES.map((value) => ({ value, name: value })) : optionFamilies
+const THINKING_LEVELS = ['low', 'medium', 'high', 'xhigh']
+const thinkingOptions = scenario === 'thinking-empty-options' ? []
+  : scenario === 'thinking-object-options' ? THINKING_LEVELS.map((value) => ({ value, name: value }))
+    : THINKING_LEVELS
+const usageScenario = scenario.startsWith('usage-') ? scenario.slice('usage-'.length) : undefined
+const usageMode = usageScenario ?? process.env.FAKE_ACP_USAGE_KEY ?? 'totalTokens'
+const configuredSlowMs = Number(process.env.FAKE_ACP_SLOW_MS ?? 260)
+const slowMs = Number.isFinite(configuredSlowMs) && configuredSlowMs >= 0 ? configuredSlowMs : 260
+// T0b V4b: stretch the initialize / session/new answers so the harness can
+// cancel the caller while the handshake is still in flight.
+const configuredHandshakeDelayMs = Number(process.env.FAKE_ACP_HANDSHAKE_DELAY_MS ?? 0)
+const handshakeDelayMs = Number.isFinite(configuredHandshakeDelayMs) && configuredHandshakeDelayMs >= 0
+  ? configuredHandshakeDelayMs
+  : 0
 const echo = {}
 let sessionId = 'fake-session'
 let promptDone = false
@@ -31,12 +46,27 @@ let nextId = 1
 const send = (obj) => { process.stdout.write(JSON.stringify(obj) + '\n') }
 const reply = (id, result) => send({ jsonrpc: '2.0', id, result })
 const rpcError = (id, code, message) => send({ jsonrpc: '2.0', id, error: { code, message } })
+// T0b probes identify the fake agent's OS process through this file so
+// "process exited" can be asserted directly; written at startup, before the
+// first handshake answer, so the pid is readable once a dispatch resolves.
+const pidFile = process.env.FAKE_ACP_PID_FILE
+// The grandchild scenario writes its spawned process's pid to the same file
+// when the prompt arrives; do not overwrite that value with this agent's pid.
+if (pidFile && scenario !== 'grandchild') { try { writeFileSync(pidFile, String(process.pid)) } catch {} }
 const chunk = (text) => send({
   jsonrpc: '2.0',
   method: 'session/update',
   params: {
     sessionId,
     update: { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text } },
+  },
+})
+const toolCall = (toolCallId, name, title) => send({
+  jsonrpc: '2.0',
+  method: 'session/update',
+  params: {
+    sessionId,
+    update: { sessionUpdate: 'tool_call', toolCallId, name, title },
   },
 })
 const finalText = () => `ECHO ${JSON.stringify(echo)}`
@@ -49,11 +79,21 @@ function request(method, params) {
   })
 }
 
+function promptResult(stopReason) {
+  const result = { stopReason }
+  if (usageMode === 'missing') return result
+  if (usageMode === 'empty') { result.usage = {}; return result }
+  if (usageMode === 'total') { result.usage = { total: 42 }; return result }
+  if (usageMode === 'invalid') { result.usage = { totalTokens: 'not-a-number' }; return result }
+  result.usage = { totalTokens: 42 }
+  return result
+}
+
 function settlePrompt(stopReason = 'end_turn', extra = '') {
   if (promptDone) return
   promptDone = true
   chunk(finalText() + extra)
-  reply(promptParamsId, { stopReason, usage: { totalTokens: 42 } })
+  reply(promptParamsId, promptResult(stopReason))
 }
 
 let promptParamsId = null
@@ -101,7 +141,12 @@ async function handlePrompt(id, params) {
     case 'slow':
       chunk('slow-1')
       setTimeout(() => chunk('slow-2'), 120)
-      setTimeout(() => settlePrompt(), 260)
+      setTimeout(() => settlePrompt(), slowMs)
+      return
+    case 'tool-calls':
+      toolCall('tc-1', 'edit', 'edit a.ts')
+      toolCall('tc-2', 'bash', 'bash ls')
+      settlePrompt()
       return
     case 'grandchild': {
       const pidFile = process.env.FAKE_ACP_PID_FILE
@@ -147,37 +192,48 @@ function handleMessage(msg) {
       echo.initialize = msg.params
       if (scenario === 'exit-during-handshake') { process.exit(3); return }
       if (scenario === 'auth') { rpcError(msg.id, -32000, 'Authentication required'); return }
-      reply(msg.id, { protocolVersion: 1, capabilities: {} })
+      if (handshakeDelayMs > 0) setTimeout(() => reply(msg.id, { protocolVersion: 1, capabilities: {} }), handshakeDelayMs)
+      else reply(msg.id, { protocolVersion: 1, capabilities: {} })
       return
-    case 'session/new':
+    case 'session/new': {
       echo['session/new'] = msg.params
       sessionId = 'fake-session-1'
-      reply(msg.id, {
+      const sessionNewReply = () => reply(msg.id, {
         sessionId, models: [],
-        ...(modelScenario || emptyOptionsScenario ? {
+        ...(modelScenario || emptyOptionsScenario || thinkingScenario ? {
           configOptions: [
             { id: 'model', currentValue: 'gemini-4-neon', options: wireOptions },
-            { id: 'thought_level', currentValue: 'high', options: ['low', 'medium', 'high', 'xhigh'] },
+            { id: 'thought_level', currentValue: 'high', options: thinkingOptions },
           ],
         } : {}),
       })
+      if (handshakeDelayMs > 0) setTimeout(sessionNewReply, handshakeDelayMs)
+      else sessionNewReply()
       if (scenario === 'early-exit') { exiting = true; setTimeout(() => process.exit(0), 20) }
       if (scenario === 'ePipe') { exiting = true; setTimeout(() => process.stdin.destroy(), 20) }
       return
+    }
     case 'session/set_config_option': {
-      // Client → server request: echo the exact params, then answer by value.
+      // Client → server request: echo the exact params, then answer the requested option.
       echo['session/set_config_option'] = msg.params
-      if (scenario === 'model-rpc-error' || scenario === 'model-empty-rpc-error') {
-        rpcError(msg.id, -32602, 'SECRET_REMOTE_MODEL_MESSAGE: rejected')
+      const configId = msg.params?.configId ?? 'model'
+      if (scenario === 'model-rpc-error' || scenario === 'model-empty-rpc-error'
+        || (scenario === 'thinking-rpc-error' && configId === 'thought_level')) {
+        rpcError(msg.id, -32602, configId === 'thought_level'
+          ? 'SECRET_REMOTE_THINKING_MESSAGE: rejected'
+          : 'SECRET_REMOTE_MODEL_MESSAGE: rejected')
         return
       }
       const value = msg.params?.value
+      const currentValue = configId === 'model' && scenario === 'model-mismatch' ? 'gemini-4-neon'
+        : configId === 'thought_level' && scenario === 'thinking-mismatch' ? (value === 'high' ? 'low' : 'high')
+          : value
       reply(msg.id, {
         configOptions: [
           {
-            id: 'model',
-            currentValue: scenario === 'model-mismatch' ? 'gemini-4-neon' : value,
-            options: wireOptions,
+            id: configId,
+            currentValue,
+            options: configId === 'thought_level' ? thinkingOptions : wireOptions,
           },
         ],
       })
