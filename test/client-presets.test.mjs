@@ -121,7 +121,8 @@ const js = bundled.outputFiles.find(file => file.path.endsWith('.js')).text
 assert.match(css, /--dsw-alias-label-primary/)
 const mountedEffects = []
 const element = (type, props) => ({ type, props })
-const react = { createElement: element, useEffect: effect => { mountedEffects.push(effect) }, useSyncExternalStore: (_subscribe, snapshot) => snapshot(), useId: () => 'test-field', useRef: () => ({ current: null }), useState: initial => [typeof initial === 'function' ? initial() : initial, () => {}] }
+const createElement = (type, props, ...children) => ({ type, props: children.length > 0 ? { ...props, children: children.length === 1 ? children[0] : children } : props })
+const react = { createElement, useEffect: effect => { mountedEffects.push(effect) }, useSyncExternalStore: (_subscribe, snapshot) => snapshot(), useId: () => 'test-field', useRef: () => ({ current: null }), useState: initial => [typeof initial === 'function' ? initial() : initial, () => {}] }
 const module = { exports: {} }
 const styleNodes = []
 const document = { createElement: () => ({ dataset: {}, remove() { styleNodes.splice(styleNodes.indexOf(this), 1) } }), head: { append(node) { styleNodes.push(node) } } }
@@ -202,6 +203,9 @@ module.exports.apply({
     subagents: { async interruptByUser() { return { ok: true, value: { accepted: true } } } },
   },
 })
+// Registration now waits for the one-shot presets-list bootstrap; missing
+// sidebar fields deliberately keep both tabs visible.
+await new Promise(resolve => setImmediate(resolve))
 assert.equal(styleNodes.length, 2)
 assert.equal(styleNodes[0].textContent, css)
 assert.equal(styleNodes[1].textContent, '')
@@ -213,25 +217,24 @@ assert.equal(main.options.key, 'subagent-presets')
 assert.equal(sidebar.options.id, 'subagent-presets')
 assert.equal(sidebar.options.label, '子智能体')
 assert.equal(sidebar.options.order, 50)
-assert.equal(agyMain.options.key, 'subagent-agy')
-assert.equal(agySidebar.options.id, 'subagent-agy')
-assert.equal(agySidebar.options.label, 'agy')
-assert.equal(agySidebar.options.order, 60)
-const agyIcon = agySidebar.component({ size: 16 })
-assert.equal(agyIcon.type, 'svg')
-assert.equal(agyIcon.props.width, 16)
+assert.equal(agyMain, undefined, 'A7 removes the independent agy main-panel entry')
+assert.equal(agySidebar, undefined, 'A7 keeps only one sidebar entry')
 const icon = sidebar.component({ size: 16 })
 assert.equal(icon.type, 'svg')
 assert.equal(icon.props.width, 16)
 assert.equal(icon.props.height, 16)
-const pageController = main.options.inject().controller
+const pageProps = main.options.inject()
+assert.equal(pageProps.showPresets, true, 'missing sidebar.presets falls back to showing the presets tab')
+assert.equal(pageProps.showAgy, true, 'missing sidebar.agy falls back to showing the external-tasks tab')
+const pageController = pageProps.controller
 await pageController.load()
 await pageController.loadModels()
 pageController.start('edit', original)
-const tree = main.component({ controller: pageController })
+const tree = main.component(pageProps)
 const nodes = []
-function collect(node) { if (!node || typeof node !== 'object') return; if (Array.isArray(node)) { node.forEach(collect); return } nodes.push(node); collect(node.props?.children) }
+function collect(node) { if (!node || typeof node !== 'object') return; if (Array.isArray(node)) { node.forEach(collect); return } if (typeof node.type === 'function') { collect(node.type(node.props)); return } nodes.push(node); collect(node.props?.children) }
 collect(tree)
+assert.deepEqual(nodes.filter(node => node.props?.role === 'tab').map(node => node.props.children), ['子智能体', '外部任务'])
 const byId = id => nodes.find(node => node.props?.id === `test-field-${id}`)
 assert.equal(byId('name').props.readOnly, true)
 assert.equal(byId('model').props.value, 'custom/unlisted')
@@ -246,21 +249,21 @@ for (const id of ['name', 'display_name', 'description', 'model', 'thinking', 'b
 // Verify dynamic model selection and reasoning efforts
 pageController.field('model', 'openai/gpt-6.1-sol')
 nodes.length = 0
-collect(main.component({ controller: pageController }))
+collect(main.component(pageProps))
 const solThinking = Array.from(byId('thinking').props.children.map(opt => opt.props.value))
 assert.deepEqual(solThinking, ['', 'off', 'low', 'medium', 'high', 'xhigh', 'max'])
 assert.equal(byId('thinking').props.disabled, false)
 
 pageController.field('model', 'deepseek/deepseek-flash')
 nodes.length = 0
-collect(main.component({ controller: pageController }))
+collect(main.component(pageProps))
 const flashThinking = Array.from(byId('thinking').props.children.map(opt => opt.props.value))
 assert.deepEqual(flashThinking, ['', 'off', 'low', 'high', 'max'])
 assert.equal(byId('thinking').props.disabled, false)
 
 pageController.field('model', 'openai/gpt-4o')
 nodes.length = 0
-collect(main.component({ controller: pageController }))
+collect(main.component(pageProps))
 assert.equal(byId('thinking').props.disabled, true)
 assert.equal(byId('thinking').props.children[0].props.children, '不支持思考强度（继承/关闭）')
 
@@ -269,7 +272,7 @@ if (pageController.getSnapshot().confirmation) await pageController.confirm()
 
 // Verify card presentation and thinking intensity in list view
 nodes.length = 0
-collect(main.component({ controller: pageController }))
+collect(main.component(pageProps))
 const card = nodes.find(node => node.type === 'article')
 assert.ok(card, 'Card article must be rendered for preset entries')
 const thinkingChip = nodes.find(node => node.props?.['data-kind'] === 'thinking')
@@ -286,7 +289,7 @@ pageController.start('create')
 pageController.field('name', '../unsafe')
 await pageController.save()
 nodes.length = 0
-collect(main.component({ controller: pageController }))
+collect(main.component(pageProps))
 assert.equal(byId('name').props['aria-invalid'], true, 'backend file id errors must target the internal-name input')
 assert.ok(nodes.some(node => node.props?.id === 'test-field-name-error' && node.props.children === 'Unsafe name'))
 
@@ -296,7 +299,7 @@ if (pageController.getSnapshot().confirmation) await pageController.confirm()
 listLanguage = 'ru'
 await pageController.load()
 nodes.length = 0
-collect(main.component({ controller: pageController }))
+collect(main.component(pageProps))
 assert.equal(pageController.getSnapshot().language, 'ru')
 assert.ok(nodes.some(node => node.props?.children === 'Модель: '), 'list reply language=ru must render the Russian model chip label')
 assert.ok(!nodes.some(node => node.props?.children === '模型：'), 'Chinese chip label must be replaced under language=ru')
