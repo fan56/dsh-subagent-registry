@@ -183,6 +183,17 @@ for (const patch of [{ dispatch: 'background' }, { resume: 'on' }, { maxRounds: 
 }
 
 {
+  // enable=null also maps to off (the schema-default reset) — it must clear the
+  // same agy_busy refusal, not bypass it (agy review 补A).
+  const { deps, state } = makeDeps({ state: { active: 1 } })
+  await assert.rejects(createAgySwitchWriter(deps)({ enable: null }), (error) => {
+    assert.equal(error.code, 'agy_busy')
+    return true
+  })
+  assert.equal(state.persistOps.length, 0, 'the null-reset busy refusal must not touch the config')
+}
+
+{
   // model/thinking writes are allowed while busy (only the disable is gated)
   const { deps, state } = makeDeps({ state: { active: 1 } })
   await createAgySwitchWriter(deps)({ model: 'gemini-4-carbon' })
@@ -203,6 +214,7 @@ for (const patch of [{ dispatch: 'background' }, { resume: 'on' }, { maxRounds: 
     await registerPresetsRpc(mockCtx, dir, async () => { refreshes++ }, () => 'zh', {
       readBuiltinMembers, setAgySwitch,
       getAgyBackgroundTimeoutMs: () => 1_234_567,
+      isPresetsTabVisible: () => true,
       isAgyTabVisible: () => true,
     })
     const listPath = '/api/subagent-presets/list'
@@ -245,6 +257,20 @@ for (const patch of [{ dispatch: 'background' }, { resume: 'on' }, { maxRounds: 
     assert.equal(legacyReply.ok, true)
     assert.equal(legacyReply.value.builtinMembers, undefined)
     assert.equal(legacyReply.value.sidebar, undefined)
+
+    // hidePresetsEntry: the server must stop advertising the presets tab
+    // (oldfox P0-1 — the key used to be a server-side dead key).
+    const hiddenHandlers = {}
+    const hiddenCtx = { connection: { fetch: { register(handler) { hiddenHandlers[handler.path] = handler } } } }
+    await registerPresetsRpc(hiddenCtx, dir, async () => { refreshes++ }, () => 'zh', {
+      readBuiltinMembers, setAgySwitch,
+      getAgyBackgroundTimeoutMs: () => 1_234_567,
+      isPresetsTabVisible: () => false,
+      isAgyTabVisible: () => true,
+    })
+    const hiddenReply = await unwrap(await call(hiddenHandlers['/api/subagent-presets/list'], 'subagent-presets/list', null))
+    assert.equal(hiddenReply.ok, true)
+    assert.deepEqual(hiddenReply.value.sidebar, { presets: false, agy: true })
   } finally {
     rmSync(dir, { recursive: true, force: true })
   }

@@ -449,6 +449,11 @@ async function harness(options = {}) {
     assert.equal(config.value.agyEnabled, false, 'the real writer persisted agyEnabled=false')
     assert.equal(syncCalls.length, 2, 'the disable write fired the hot-sync hook again')
     assert.equal(createAgyMemberReader(realDeps)()[0].enabled, false, 'member row converged to disabled')
+    // Endpoint layer: agy model families are bare names (no provider/model
+    // routing), so a bare value must pass validation and land on agyModel.
+    const bareModel = await post({ agent: 'agy', patch: { model: 'gemini-4-neon' } })
+    assert.equal(bareModel.ok, true, bareModel.error)
+    assert.equal(config.value.agyModel, 'gemini-4-neon', 'the bare-family model was persisted, not rejected as invalid_input')
     console.log('PASS cross-line wiring: real agy writer persists, fires the sync hook, row converges')
   } finally {
     await rm(root, { recursive: true, force: true })

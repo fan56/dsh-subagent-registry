@@ -186,8 +186,9 @@ const GOLDEN_Q2 = [
     assert.match(result.text, /agyEnabled → false/)
     assert.doesNotMatch(result.text, /ptcEnabled/)
     assert.equal(ctx.recorded.edits.length, 0, 'no config editor write for the volatile switch')
-    assert.ok(!ctx.recorded.mutations[0].ops.some((op) => op.path[0] === 'disabledAgents'), 'no disabledAgents write')
-    console.log('PASS Q3 disable: agyEnabled=false from the on state, no cross-talk')
+    // P1-4: Q3 now writes both keys in one mutate so the roster hides agy too.
+    assert.ok(ctx.recorded.mutations[0].ops.some((op) => op.path[0] === 'disabledAgents' && op.value.includes('agy')), 'Q3 disable parks agy in disabledAgents')
+    console.log('PASS Q3 disable: agyEnabled=false + parked in disabledAgents from the on state')
   } finally {
     rmSync(dir, { recursive: true, force: true })
   }

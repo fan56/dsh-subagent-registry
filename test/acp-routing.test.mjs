@@ -125,7 +125,9 @@ function fakeActivation({ result, onDispose } = {}) {
   assert.match(tool.description, /- agy \(Gemini plan · Experimental\)/, 'built-in roster line present')
   assert.match(tool.description, /defaults to background dispatch/, 'default background is documented')
   assert.match(tool.description, /settlement notice/, 'background result delivery is documented')
-  assert.match(tool.description, /外部任务/, 'web stop location is documented')
+  // The web stop-tab hint now lives in agyStatusLine (terminal fix batch), not
+  // in the use_agent description; subagents-command.test.mjs covers that copy.
+  assert.doesNotMatch(tool.description, /外部任务/, 'no stale web stop-tab hint in the tool description')
   assert.match(tool.description, /same directory/, 'same-directory warning is documented')
   assert.match(tool.description, /agyThinking/, 'thinking parameter is documented')
   // T34: a stop is a user decision, not a transient failure. The description
@@ -144,7 +146,7 @@ function fakeActivation({ result, onDispose } = {}) {
   const startText = started.output.map((block) => block.text ?? '').join('')
   assert.match(startText, /ask_agent and send_message do not apply/, 'external follow-ups are refused')
   assert.match(startText, /settlement notice with the result/, 'host settlement returns the result')
-  assert.match(startText, /stop button.*子智能体.*外部任务/, 'web stop control is named')
+  assert.doesNotMatch(startText, /stop button/, 'no stale web stop-button hint in the start output')
   assert.match(startText, /other faces can only wait for settlement or timeout/, 'non-web stop limit is named')
   assert.match(startText, /do not dispatch agy to modify that same directory/, 'same-directory warning is present')
   assert.equal(count(), 0, 'background activation is not disposed by the dispatch tool')

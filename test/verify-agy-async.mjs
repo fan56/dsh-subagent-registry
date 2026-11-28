@@ -706,6 +706,46 @@ try {
   })
   await parent.whenIdle()
 
+  // ---------------- hot-flip roster probes (factory default agyEnabled=false ↔ true) ----------------
+  // The shipped default is agyEnabled=false (schema default in src/index.ts).
+  // Establish that baseline with a hot flip only (no remount), then assert both
+  // directions of the volatile key against the provider registry and the roster.
+  const rosterHasAgy = () => /^- agy \(/m.test(useAgentDescription())
+  const providerOn = () => ctx.subagents.getProvider?.('registry-acp') !== undefined
+  await entryRef.update({ config: { ...entryRef.options.config, agyEnabled: false, agyTimeoutMs: 120000 } })
+  await waitFor(() => !providerOn() && !rosterHasAgy(), 10000, 'factory-default agy off (provider unregistered, roster without agy)')
+
+  await checkAsync('hot-enable roster: factory default agyEnabled=false → true registers provider, adds agy to the roster, and use_agent({agent:"agy"}) is routable', async () => {
+    await entryRef.update({ config: { ...entryRef.options.config, agyEnabled: true } })
+    await waitFor(providerOn, 10000, 'hot provider registration')
+    await waitFor(rosterHasAgy, 10000, 'hot agy roster line')
+    // Routing settles asynchronously after the roster text (resolveExecutable →
+    // member refresh), so retry the transient unknown-member refusal as V1 does.
+    let start
+    const startAt = Date.now()
+    for (;;) {
+      try {
+        start = await callUseAgent('hot-enable roster probe', 'ok')
+        break
+      } catch (error) {
+        const message = error instanceof Error ? error.message : String(error)
+        if (Date.now() - startAt > 10000 || !/built-in agy member|unknown agent "agy"/.test(message)) throw error
+        await sleep(250)
+      }
+    }
+    assert.equal(start?.kind, 'agent-start', `kind=${start?.kind}`)
+    await waitFor(() => (ctx.subagents.getProvider('registry-acp')?.active ?? 0) === 0, 15000, 'the hot-enable dispatch draining its slot')
+    await parent.whenIdle()
+    console.log('      evidence: provider registered, roster line present, use_agent dispatched without a persistent unknown-agent error')
+  })
+
+  await checkAsync('hot-disable roster: agyEnabled=true → false unregisters provider and removes agy from the roster', async () => {
+    await entryRef.update({ config: { ...entryRef.options.config, agyEnabled: false } })
+    await waitFor(() => !providerOn(), 10000, 'hot provider unregister')
+    await waitFor(() => !rosterHasAgy(), 10000, 'hot agy roster removal')
+    console.log('      evidence: provider unregistered, roster line gone')
+  })
+
   if (!rosterReady) {
     console.log('WARN  roster readiness: "agy" never appeared in the use_agent roster description within 10s')
   }

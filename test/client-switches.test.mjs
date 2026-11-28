@@ -212,7 +212,7 @@ const uiList = {
   builtinMembers: [{
     id: 'agy', displayName: 'External', switches: { enable: true }, effective: effective(),
     fixed: { dispatch: true, maxRounds: true },
-    modelOptions: ['openai/gpt'], thinkingOptions: ['low', 'high'], availability: { ok: true },
+    modelOptions: [{ value: 'openai/gpt', name: 'GPT' }], thinkingOptions: ['low', 'high'], availability: { ok: true },
   }],
 }
 const uiCalls = []
