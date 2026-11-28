@@ -79,6 +79,28 @@ further round-trips, then a hard stop that returns the partial result marked as
 capped.
 _Avoid_: hard stop alone, timeout
 
+**Grace**:
+The wrap-up rounds granted after the round cap: the child keeps running past
+the cap to finish and return partial results, and at cap + grace the plugin
+force-stops it. Configured by `roundCapGrace` (default 7); `0` grants none —
+the reminder still fires but the run is never force-stopped.
+_Avoid_: timeout, buffer, tolerance
+
+**Round ledger**:
+The in-memory table frozen at dispatch time: one entry per plugin-dispatched
+child, pre-registering its round budget before `startActivation` (rolled back
+if the start fails), cleaned up on `subagent/end` and parent disposal, and
+bounded in size. Entries are lost on plugin remount — in-flight children then
+run uncapped.
+_Avoid_: counter map, budget table
+
+**Enforcement owner**:
+Which executor applies a child's round cap: this plugin when the child is
+web-mounted, plugin-dispatched (`use_agent`), and the caller is not a TUI
+session; the host TUI (tui-pi) for TUI-owned children; no one else enforces —
+a child woken through a non-plugin host path runs uncapped.
+_Avoid_: budget owner, cap responsibility
+
 **ptcEnabled**:
 The non-volatile gate for the codemode tool: false (default) registers
 nothing; true registers the tool at standing scope on the next plugin mount —

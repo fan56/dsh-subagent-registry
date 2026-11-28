@@ -33,8 +33,9 @@ this plugin recognizes:
 | `display_name` | string                            | absent                   | Optional UI label; this plugin stamps every child with the single label `display_name ?? name`, so `use_agent` resume and `ask_agent` follow-ups can both find a prior run (see *Resuming interrupted runs* below). |
 | `description`  | string                            | absent                   | One-line roster subtitle; rendered under the agent name in the `use_agent` tool description.                                                                                                                     |
 | `model`        | `provider/model` route            | absent (= inherit)       | Split at the first `/` into `agentOptions.{provider,model}`; a value with no slash is taken as a provider name with an inherited model. Absent → the child inherits the deployment's default model.                |
-| `thinking`     | `off` / `low` / `medium` / `high` / `max` | absent (= inherit) | Case-sensitive. **Any other value drops the whole file** at parse time: `` invalid `thinking`: expected one of off/low/medium/high/max, got "<value>" ``. See *Adapter support* under `thinking` semantics below.     |
+| `thinking`     | `off` / `low` / `medium` / `high` / `xhigh` / `max` | absent (= inherit) | Case-sensitive. **Any other value drops the whole file** at parse time: `` invalid `thinking`: expected one of off/low/medium/high/xhigh/max, got "<value>" ``. See *Adapter support* under `thinking` semantics below.     |
 | `background`   | strict `true` / `false`           | absent (= foreground)    | Case-sensitive, no abbreviations. **Any other value drops the whole file**: `` invalid `background`: expected true or false, got "<value>" ``. When `true`, `use_agent` dispatches as a durable background conversation. |
+| `maxRounds`    | positive integer                  | absent (= no web-side cap) | **Non-integer or `< 1` drops the whole file**: `` invalid `maxRounds`: expected a positive integer, got "<value>" ``. Per-child round budget. Enforced by whichever executor owns the child — see *Who enforces `maxRounds`* below. |
 
 The parser is deliberately tolerant: `key: value`, optional surrounding
 quotes, CRLF or LF, no template substitution. **Unknown frontmatter keys are
@@ -260,9 +261,23 @@ Tune them without a restart (both fields are `.volatile()`): put
 call `settings.update('subagent', …)` at runtime. `deep: 0` leaves stay
 tool-denied regardless of these values.
 
-The per-agent frontmatter `maxRounds` key is **unaffected**: the official
-subagent seam has no round-budget capability, so this plugin keeps parsing it
-and the host TUI's hard-stop ladder keeps consuming it.
+### Who enforces `maxRounds` (two executors)
+
+The per-agent frontmatter `maxRounds` key has **two executors**, decided by
+which side owns the child's turn loop:
+
+- **This plugin (web)** — when the child is dispatched by this plugin from a
+  web-mounted profile, is plugin-dispatched (`use_agent`), and the caller is
+  not a TUI session, this plugin's round-cap ladder enforces the cap: at the
+  cap it injects a wrap-up reminder (grace rounds follow, `roundCapGrace`,
+  default `7`; `0` = remind only, never force-stop), and at `cap + grace` it
+  force-stops the child via a hook.
+- **Host TUI (tui-pi)** — children owned by the TUI keep the host's
+  hard-stop ladder, which consumes the same key.
+
+The official subagent seam itself has no round-budget capability, so without
+one of these two owners the key is parsed but never enforced (e.g. children
+woken through non-plugin host paths get no cap).
 
 ## `thinking` semantics
 
@@ -271,12 +286,12 @@ the dispatched child's model calls:
 
 | Value                        | Meaning                                                                     |
 | ---------------------------- | --------------------------------------------------------------------------- |
-| `off` / `low` / `medium` / `high` / `max` | Reasoning effort stamped onto every model call of the child.                   |
+| `off` / `low` / `medium` / `high` / `xhigh` / `max` | Reasoning effort stamped onto every model call of the child.                   |
 | *(key absent)*               | Nothing is injected — the child runs at the model's default effort.         |
 
 Values outside this whitelist are **not** clamped: the agent file is marked
 **broken** at parse time (`invalid \`thinking\`: expected one of
-off/low/medium/high/max, got "…"`) and excluded from the roster until fixed.
+off/low/medium/high/xhigh/max, got "…"`) and excluded from the roster until fixed.
 
 Mechanically the effort travels natively: the declared level is stamped into
 the start request's `agentOptions.reasoningEffort` — identically across the

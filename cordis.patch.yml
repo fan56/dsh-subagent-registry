@@ -65,12 +65,15 @@
       # "Disable agy" (skipping leaves it unchanged); enabling adds 'agy' to the use_agent
       # roster only (not ask_agent); the opt-in install question never touches agy or codemode.
       # Manual fallback when the wizard is unavailable: set agyEnabled: true in this config:
-      # block and restart dsh.
-      #   agyEnabled: false            # master switch (non-volatile, flip remounts); true = register the registry-acp ACP provider
+      # block — all agy keys are volatile and apply immediately, no restart needed.
+      #   agyEnabled: false            # master switch (volatile, applies immediately); true = register the registry-acp ACP provider
       #   agyPermission: reject        # 'allow' | 'reject': how registry answers agy's ACP permission requests; 'reject' = do not answer for the user (local agy's own settings decide what agy may do)
       #   agyTimeoutMs: 600000         # post-handshake per-task deadline (ms)
       #   agyHandshakeTimeoutMs: 20000 # initialize + session/new handshake deadline (ms)
       #   agyMaxConcurrent: 1          # concurrent agy runs per dsh process; the 2nd fails fast with ACP_BUSY (no queue)
+      #   agentSwitches: {}            # per-agent switch overrides (volatile), keyed by agent name; omitted fields inherit, unknown names ignored
+      #   roundCapGrace: 7             # wrap-up grace rounds after the maxRounds cap (volatile); 0 = remind only, never force-stop
+      #   hidePresetsEntry: false      # hide the "Subagents" tab on the web Subagents page (applies live, no refresh)
     # The tui profile stack (and any profile without dsh-web-app) ships no
     # agent-preset layer, so the package mounts the registry itself. The two
     # service rows migrated from the @aiwayds/dsh-ptc-subagent patch are

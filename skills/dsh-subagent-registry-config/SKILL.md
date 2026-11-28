@@ -94,11 +94,15 @@ cordis.patch.yml `insert` 项的 `config:` 段，即 entry config）。九个注
         # jevSecretFile: ''        # 出站密钥闸的明文清单（一行一个）
         # storageDir: ''           # 用量落盘目录；空 = <dsh home>/storages/ptc-subagent
         # --- 实验性 agy 成员（默认关闭，见后文「实验性：经 agy 使用 Gemini 套餐」）---
-        # agyEnabled: false        # 总开关（非 volatile）：true = 注册 ACP provider，「agy」进 use_agent 名册，不在 ask_agent
+        # agyEnabled: false        # 总开关（volatile，改即生效）：true = 注册 ACP provider，「agy」进 use_agent 名册，不在 ask_agent
+        # agyModel: ''             # 默认 agy 模型族；空 = agy 自带默认
         # agyPermission: reject    # 'allow' | 'reject'：如何应答 agy 的 ACP 权限请求；reject = 不代替用户回答
-        # agyTimeoutMs: 600000     # 握手后单次任务总时限（ms）
+        # agyTimeoutMs: 600000     # 前台任务总时限（ms）；后台任务用 agyBackgroundTimeoutMs
         # agyHandshakeTimeoutMs: 20000 # initialize + session/new 握手时限（ms）
         # agyMaxConcurrent: 1      # 单个 dsh 进程并发 agy 上限；第二条立即 ACP_BUSY，不排队
+        # agentSwitches: {}        # 按 agent 名的开关覆盖（volatile）；未给字段继承，未知名字忽略
+        # roundCapGrace: 7         # maxRounds 到顶后的宽限轮数（volatile）；0 = 只提醒不强停
+        # hidePresetsEntry: false  # 隐藏 web「子智能体」页「子智能体」tab（即时生效，免刷新）
 ```
 
 | 键              | 默认           | 说明                                                                                             |
@@ -175,25 +179,29 @@ frontmatter 键，官方没有轮数预算能力，继续由宿主 TUI 硬停梯
 
 怎么开关：会话里输入 `/registry-config`，向导会多问一条 **agy 开关**问题：在其中选
 「开启 agy（实验性）」写入 `agyEnabled: true`，选「关闭 agy」写回 `false`，跳过
-该题则不改动；翻转在插件下次挂载（重启 dsh）时生效。opt-in 安装问题里没有 agy
+该题则不改动；`agyEnabled` 是 volatile 键，翻转**即改即生效**（无需重挂/重启）。
+opt-in 安装问题里没有 agy
 行，回答它不会碰 agy 或 codemode。打开后可在同一条开关里再选「关闭 agy」关掉；
 也可在「停用开关」里勾选 agy 只把它从名册隐藏（`disabledAgents`，热生效、不动
 文件；该名单只能手改，空选择不会清空）。向导打不开（无 ask 面板）时，
 手改 `~/.dsh/profiles/<profile>/cordis.patch.yml` 里 registry 行的 `config:`
-加 `agyEnabled: true`，再重启 dsh。配置键（同在该 `config:` 段）：`agyEnabled`
-（默认 `false`，非 volatile）、`agyPermission`（默认 `reject`）、`agyTimeoutMs`
+加 `agyEnabled: true`，保存即生效。配置键（同在该 `config:` 段）：`agyEnabled`
+（默认 `false`，volatile）、`agyPermission`（默认 `reject`）、`agyTimeoutMs`
 （`600000`）、`agyHandshakeTimeoutMs`（`20000`）、`agyMaxConcurrent`（`1`）；
-后四键 volatile、逐次调用读取，只有 `agyEnabled` 翻转要重启。
+各键均 volatile、即改即生效。
 
 限制（如实写，不是 TODO / 缺陷）：
 
-- **仅前台、不可续跑**：`background` / `resume` / `fresh` 会报
-  `ACP_FOREGROUND_ONLY`，失败后重新派活，不续跑。
+- **默认后台派发、不可续跑**：省略 `background` 时默认后台派发——握手后立即返回
+  任务 id，结果由结算通知送回父会话（不能 `ask_agent` 追问；Esc 取消不中止在途
+  任务）；要旧行为按次传 `background: false` 或配置 `agyBackground: false`。
+  `resume` / `fresh` 报 `ACP_FOREGROUND_ONLY`，失败后重新派活，不续跑。
 - **并发 1**：第二条立刻 `ACP_BUSY`、不排队，请逐条派。
-- **要等 agy 进程退出才出结果**：任务耗时 + 退出宽限最多约 9 秒；首次约 20–30 秒
-  （冷启动约 20 秒）。
-- **不在子 agent 面板里、也不能从面板单独中断**：外部运行没有本地 dsh Session；
-  按 Esc 取消当前工具调用。
+- **前台调用要等 agy 进程退出才出结果**：任务耗时 + 退出宽限最多约 9 秒；首次约
+  20–30 秒（冷启动约 20 秒）。
+- **web「子智能体」页「外部任务」tab 可查看/停止后台任务**：外部运行没有本地 dsh
+  Session，其他 face 等结算或超时；行状态可能是「状态未知」（父会话关闭或结算
+  滑出最近 200 条窗口）。
 - **依赖本机已安装并登录的 `agy`**：未装 / 未登录 → 名册不出现或
   `ACP_AUTH_REQUIRED` 诊断。
 - 平台：macOS / Linux（Windows 未验证）。

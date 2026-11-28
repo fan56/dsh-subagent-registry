@@ -88,11 +88,15 @@ The plugin has no settings namespace; its configuration hangs on the **patch mou
         # jevSecretFile: ''        # outbound secret-gate literal list (one per line)
         # storageDir: ''           # usage-sink directory; empty = <dsh home>/storages/ptc-subagent
         # --- experimental agy member (disabled by default; see "Experimental: agy" below) ---
-        # agyEnabled: false        # master switch (non-volatile): true = register the ACP provider; 'agy' in use_agent, not ask_agent
+        # agyEnabled: false        # master switch (volatile, applies immediately): true = register the ACP provider; 'agy' in use_agent, not ask_agent
+        # agyModel: ''             # default agy model family; '' = agy's own default
         # agyPermission: reject    # 'allow' | 'reject': how registry answers agy's ACP permission requests; 'reject' = do not answer for the user
-        # agyTimeoutMs: 600000     # post-handshake per-task deadline (ms)
+        # agyTimeoutMs: 600000     # foreground task deadline (ms); background tasks use agyBackgroundTimeoutMs
         # agyHandshakeTimeoutMs: 20000 # initialize + session/new handshake deadline (ms)
         # agyMaxConcurrent: 1      # concurrent agy runs per dsh process; the 2nd fails fast with ACP_BUSY (no queue)
+        # agentSwitches: {}        # per-agent switch overrides (volatile), keyed by agent name; omitted fields inherit, unknown names ignored
+        # roundCapGrace: 7         # wrap-up grace rounds after the maxRounds cap (volatile); 0 = remind only, never force-stop
+        # hidePresetsEntry: false  # hide the "Subagents" tab on the web Subagents page (applies live, no refresh)
 ```
 
 | Key             | Default        | Description                                                                                        |
@@ -140,28 +144,33 @@ instead of the built-in agy.
 How to toggle: in the session, type `/registry-config`; the wizard asks one extra
 **agy switch** question — choose "Enable agy (Experimental)" to write
 `agyEnabled: true`, or "Disable agy" to write `false`; skip to leave it unchanged;
-the flip takes effect on the next plugin mount (dsh restart). The opt-in install
+`agyEnabled` is a volatile key, the flip **applies immediately** (no remount or
+restart). The opt-in install
 question has no agy row; answering it never touches agy or codemode. Once on,
 you can also check `agy` in the disable question to drop it from the roster
 (`disabledAgents`, hot-applies, touches no files). When the wizard cannot open (no ask surface), edit the `config:` of the
 registry row in `~/.dsh/profiles/<profile>/cordis.patch.yml` by hand: add
-`agyEnabled: true`, then restart dsh. Config keys (same `config:` section):
-`agyEnabled` (default `false`, non-volatile), `agyPermission` (default `reject`),
+`agyEnabled: true`, and it applies on save. Config keys (same `config:` section):
+`agyEnabled` (default `false`, volatile), `agyPermission` (default `reject`),
 `agyTimeoutMs` (`600000`), `agyHandshakeTimeoutMs` (`20000`),
-`agyMaxConcurrent` (`1`); the last four are volatile and read per call, only
-`agyEnabled` needs a restart to flip.
+`agyMaxConcurrent` (`1`); every key is volatile and applies immediately.
 
 Limitations (as they are, not TODOs or defects):
 
-- **Foreground only, no resume**: `background` / `resume` / `fresh` fail with
-  `ACP_FOREGROUND_ONLY`; re-dispatch after a failure, do not resume.
+- **Background by default, no resume**: with `background` omitted, agy dispatches
+  to the background — the call returns a task id right after the handshake and the
+  result arrives with the settlement notification (no `ask_agent` follow-ups; Esc
+  does not abort an in-flight task); pass `background: false` per call or set
+  `agyBackground: false` for the old foreground behavior. `resume` / `fresh` fail
+  with `ACP_FOREGROUND_ONLY`; re-dispatch after a failure, do not resume.
 - **Concurrency 1**: the second call fails immediately with `ACP_BUSY` (no
   queue); dispatch one at a time.
-- **Returns only after the agy process exits**: task time plus exit grace, up to
-  ~9 s; the first call takes ~20–30 s (cold start ~20 s).
-- **Not in the subagent panel and not individually interruptible from it**: the
-  external run has no local dsh Session; press Esc to cancel the current tool
-  call.
+- **Foreground calls return only after the agy process exits**: task time plus
+  exit grace, up to ~9 s; the first call takes ~20–30 s (cold start ~20 s).
+- **The web "Subagents" page "External tasks" tab shows and stops background
+  tasks**: the external run has no local dsh Session; other faces wait for
+  settlement or timeout, and a row can be "status unknown" (parent session closed,
+  or the settlement slid out of the recent 200-message window).
 - **Requires a locally installed and logged-in `agy`**: absent / not logged in →
   no roster entry or an `ACP_AUTH_REQUIRED` diagnostic.
 - Platform: macOS / Linux (Windows unverified).
