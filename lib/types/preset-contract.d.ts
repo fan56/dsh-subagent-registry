@@ -120,8 +120,8 @@ export interface SwitchPatch {
     enable?: boolean | null;
 }
 /**
- * Effective snapshot carried by a switch-set reply. Structurally the same as
- * line ①'s `EffectiveSwitches` (dispatch/resume are always present).
+ * Effective snapshot carried by a switch-set reply. `EffectiveSwitches` is an
+ * alias of this type (dispatch/resume are always present).
  */
 export interface SwitchSetEffective {
     model?: string;

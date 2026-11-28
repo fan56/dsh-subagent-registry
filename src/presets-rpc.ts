@@ -17,21 +17,6 @@ const AGY_FIXED_FIELDS = ['dispatch', 'resume', 'maxRounds'] as const
 const AGY_VALUE_FIELDS = ['enable', 'model', 'thinking'] as const
 const AGY_THINKING_LEVELS = ['default', 'low', 'medium', 'high', 'xhigh'] as const
 
-/**
- * Root-ctx seams for the agy branch. Structurally mirrors line ①'s
- * `PresetsRpcAgyDeps` (readBuiltinMembers / setAgySwitch /
- * getAgyBackgroundTimeoutMs / isAgyTabVisible) under a distinct name so a merge
- * keeps both declarations instead of raising a duplicate-identifier error.
- * The row/patch shapes are deliberately loose: line ①'s richer types are
- * assignable to them, so its injected object drops in unchanged post-merge.
- */
-export interface AgySwitchDelegate {
-  readBuiltinMembers: () => readonly { id: string; enabled: boolean; effective: SwitchSetEffective }[]
-  setAgySwitch: (patch: SwitchPatch) => Promise<{ id: string; enabled: boolean; effective: SwitchSetEffective }>
-  getAgyBackgroundTimeoutMs: () => number
-  isAgyTabVisible: () => boolean
-}
-
 /** Root-ctx config seams for file agents (the handler runs on a web sub-ctx). */
 export interface SwitchSetDeps {
   /** `writeRegistryConfig(ctx, plan)` bound to the plugin root ctx. */
@@ -217,7 +202,7 @@ async function handleSwitchSet(
   agent: string,
   patch: SwitchPatch,
   deps: SwitchSetDeps,
-  agyDeps: AgySwitchDelegate | undefined,
+  agyDeps: PresetsRpcAgyDeps | undefined,
   frontmatter: AgentSwitchFrontmatter | undefined,
 ): Promise<SwitchSetReply> {
   if (Object.keys(patch as Record<string, unknown>).length === 0) return buildReply(agent, patch, deps.readConfig(), undefined, frontmatter)
@@ -238,8 +223,7 @@ async function handleSwitchSet(
 /**
  * Root-ctx closures for the agy member row (injected from index.ts's inject
  * call site — the handler's shadow context cannot read them). `setAgySwitch`
- * is the write seam for the line-2 `switch-set` agy branch, which the
- * switch-set endpoint now calls (post-merge wiring).
+ * is the write seam for the `switch-set` agy branch, which the endpoint calls.
  */
 export interface PresetsRpcAgyDeps {
   readBuiltinMembers: () => readonly BuiltinMemberRow[]

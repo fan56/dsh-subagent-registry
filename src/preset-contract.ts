@@ -34,8 +34,8 @@ export interface AgentSwitchValues {
 }
 
 /** Values actually in force at reply time (dispatch/resume always present). */
-// Unified with line ②'s SwitchSetEffective (identical shape): line ②'s name is
-// the kept declaration, this alias points at it so line ① usages stay unchanged.
+// SwitchSetEffective is the single declaration; this alias keeps the older name
+// for callers without introducing a second shape.
 export type EffectiveSwitches = SwitchSetEffective
 
 /** One model suggestion. Advisory only, NOT a whitelist (arbitration A2). */
@@ -95,13 +95,12 @@ export interface SavePreset {
 export interface DeletePreset { id: string; version: string }
 export type PresetReply<T> = { ok: true; value: T } | { ok: false; error: string; code: string; field?: string }
 
-// --- 线② switch-set contract -------------------------------------------------
-// Pure append. Line ① adds SwitchKey / AgentSwitchValues / EffectiveSwitches /
-// AgyModelOption / BuiltinMemberRow / AgySwitchPatch / PresetListReply /
-// SubagentList in this same file; do NOT redeclare any of those names here —
-// a second declaration would be a duplicate-identifier error after merge.
-// `effective` is typed as SwitchSetEffective (line ②'s kept declaration); line
-// ①'s EffectiveSwitches is now a type alias pointing at it post-merge.
+// --- switch-set contract ------------------------------------------------------
+// This file owns the authoritative declarations: SwitchKey / AgentSwitchValues /
+// EffectiveSwitches / AgyModelOption / BuiltinMemberRow / AgySwitchPatch /
+// PresetListReply / SubagentList. Do NOT redeclare any of those names elsewhere —
+// a second declaration is a duplicate-identifier error. `effective` is typed as
+// SwitchSetEffective; EffectiveSwitches is an alias pointing at it.
 
 /** One switch-set write. `null` clears the key, i.e. returns it to "follow". */
 export interface SwitchPatch {
@@ -119,8 +118,8 @@ export interface SwitchPatch {
 }
 
 /**
- * Effective snapshot carried by a switch-set reply. Structurally the same as
- * line ①'s `EffectiveSwitches` (dispatch/resume are always present).
+ * Effective snapshot carried by a switch-set reply. `EffectiveSwitches` is an
+ * alias of this type (dispatch/resume are always present).
  */
 export interface SwitchSetEffective {
   model?: string

@@ -217,9 +217,10 @@ export interface RunAgentConfig {
   isWebMounted?: () => boolean
   /**
    * Experimental built-in `agy` member wiring. Absent means the built-in is
-   * never visible (the default); the switch is non-volatile so a flip remounts
-   * the plugin, while the resolver cache is filled asynchronously at inject
-   * time. The host manager resolves `cwd`; this seam only decides visibility.
+   * never visible (the default); `enabled` is a volatile live value, so a flip
+   * registers/unregisters the provider without remounting the plugin, while the
+   * resolver cache is filled asynchronously at inject time. The host manager
+   * resolves `cwd`; this seam only decides visibility.
    */
   agy?: {
     enabled: boolean
