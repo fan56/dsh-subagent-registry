@@ -16,7 +16,8 @@ _Avoid_: worker, child process, bot
 **Agent file**:
 One `<agentsDir>/<name>.md` — a loose frontmatter block plus a markdown body
 used verbatim as the persona. The only user-owned artifact of this package:
-every feature filters, copies or reads it, none rewrites it.
+every runtime feature only reads it; the web 子智能体 editor is the one thing
+that rewrites it, and only on an explicit save.
 _Avoid_: preset (ambiguous with the host's agent presets), config
 
 **Roster**:
@@ -43,6 +44,40 @@ A pure roster filter — disable semantics live in this config key, never in
 frontmatter, and the files stay untouched. The `/registry-config` wizard writes it;
 a volatile write hot-applies through the roster refresh.
 _Avoid_: blocklist (implies more than roster visibility), enable flag (the list IS the toggle)
+
+**Agent switch**:
+One per-agent setting held in the profile's own plugin config and applied by the
+dispatcher in place of the agent file's value; unset means follow the agent file.
+The enable switch is the roster toggle; model, thinking, dispatch mode, resume
+and round cap are the others. A built-in member has switches but no agent file.
+_Avoid_: override (reads as a model-profile overlay), frontmatter edit (that is the 子智能体 editor)
+
+**Dispatch mode**:
+Whether a dispatched agent blocks its caller until it returns (foreground) or
+starts a durable session and returns an id at once (background). An agent switch
+here is the default; a call's explicit `background` still wins. External tasks
+are background by default: the run returns its id at once and the host's
+settlement notice carries the result back to the main agent.
+_Avoid_: runtime, sync/async
+
+**Resume**:
+Continuing a foreground run that ended abnormally (error, cancel, limit, crash)
+from its saved progress. A run that completed normally is never resumed, and a
+background dispatch always starts clean. An agent switch here is the default; a
+call's explicit `resume` or `fresh` still wins.
+_Avoid_: session reuse, continue conversation, warm start
+
+**Round cap**:
+The most model round-trips one dispatched agent may take (one round-trip = one
+model call). An agent switch stands in for the agent file's `maxRounds`, and the
+effective value is what the wrap-up ladder enforces on the web profile.
+_Avoid_: timeout, budget, max turns (a turn is a whole exchange)
+
+**Wrap-up ladder**:
+What crossing the round cap triggers: a wrap-up reminder, a grace number of
+further round-trips, then a hard stop that returns the partial result marked as
+capped.
+_Avoid_: hard stop alone, timeout
 
 **ptcEnabled**:
 The non-volatile gate for the codemode tool: false (default) registers
@@ -121,6 +156,24 @@ The registry-dispatched specialist (`templates/opt-in-agents/*/ptc-subagent.md`)
 joins the session composition, sees the codemode tool, runs the batch in its
 own session, returns only the aggregate.
 _Avoid_: codemode preset (that is the session-level artifact), worker
+
+**Built-in member**:
+A roster entry the plugin itself provides instead of an agent file — today only
+agy. It has no file to edit, so its switches (enable, model, thinking) are the
+only way to configure it.
+_Avoid_: built-in agent (that reads as the bundled trio), preset
+
+**External task**:
+One run of an external agent dispatched over ACP; it has no local child session,
+so its status, usage and result come from the ACP run and the settlement notice,
+and the web 外部任务 panel is its only face.
+_Avoid_: agy task (names the only member, not the concept), external member, ACP task
+
+**Profile**:
+One `~/.dsh/profiles/<name>` — the scope that owns this plugin's config, so roster
+toggles and agent switches are per profile ("the web profile" is the one serving
+the browser UI).
+_Avoid_: model profile (the workspace-pinned `model-profiles.json` entry that overlays an agent's model and thinking), workspace
 
 **Standing scope**:
 The profile's ambient composition every agent shares; where the plugin mounts

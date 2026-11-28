@@ -29,7 +29,7 @@ import type { Context } from '@deepseek-ai/cordis'
 import type { SkillCandidate, SkillDefinition, SkillProvider } from '@deepseek-ai/dsh-skill'
 import type { SubprocessHandle, SubprocessSpawnSpec } from '@deepseek-ai/dsh-subprocess'
 import type { Language } from './preset-contract.ts'
-import { asVolatileRef } from './ptc/config.ts'
+import { asVolatileRef, type VolatileRef } from './ptc/config.ts'
 import { ACP_CODES, classifyAcpError } from './acp/errors.ts'
 import { AgyAcpProvider } from './acp/provider.ts'
 import { createCodemodeTool, type CodemodeDeps } from './ptc/runner.ts'
@@ -42,7 +42,7 @@ import { makePtcEnabledReader, registerSubagentsCommand } from './subagents-comm
  *  the constant is hardcoded there too). Local copy — see the type-import
  *  note above for why dsh-skill is not loaded at runtime here. */
 const BUNDLED_SKILL_RANK = 600
-import { agentsDir, expandHome } from './agents-dir.ts'
+import { agentsDir, expandHome, THINKING_LEVELS } from './agents-dir.ts'
 import { seedBundledAgents } from './seed-defaults.ts'
 import { builtinAgyIgnoringToggle, runAgentTool, visibleBuiltinAgy, type RunAgentConfig } from './tool-run-agent.ts'
 import { askAgentTool } from './interactive.ts'
@@ -219,13 +219,25 @@ export const inject = ['tools', 'subagents', 'agents', 'skills', 'systemPrompt']
  * `<dsh home>/storages/ptc-subagent`).
  *
  * The experimental external ACP member (`agy`): `agyEnabled` (default false)
- * is NOT volatile — flipping it remounts the plugin, which is exactly the
- * `registry-acp` provider register/unregister act. The five tuning keys
- * (`agyModel`, `agyPermission`, `agyTimeoutMs`, `agyHandshakeTimeoutMs`,
- * `agyMaxConcurrent`) are volatile and read per dispatch through the loader's
- * live refs, so a settings edit never disturbs a running task. Twenty-one keys
- * in total.
+ * and the five tuning keys (`agyModel`, `agyPermission`, `agyTimeoutMs`,
+ * `agyHandshakeTimeoutMs`, `agyMaxConcurrent`) are volatile. The switch is
+ * normalized from its live ref at apply time; event-driven provider lifecycle
+ * synchronization is installed separately.
+ *
+ * Per-agent overrides (`agentSwitches`, default `{}`), round-cap grace
+ * (`roundCapGrace`, default `7`), and the Subagents-tab visibility switch
+ * (`hidePresetsEntry`, default `false`) are volatile. Agent-switch values stay
+ * schema-wide; strict value validation belongs to the switch-set RPC and the
+ * read-side normalizer. Twenty-four keys in total.
  */
+const AgentSwitch = z.object({
+  model: z.string().description('Non-empty provider/model route; strict validation occurs in switch-set RPC.'),
+  thinking: z.string().description(`Thinking level: ${THINKING_LEVELS.join('/')}; strict validation occurs in switch-set RPC.`),
+  dispatch: z.string().description('Dispatch mode: foreground or background; strict validation occurs in switch-set RPC.'),
+  resume: z.string().description('Resume mode: on or off; strict validation occurs in switch-set RPC.'),
+  maxRounds: z.number().description('Positive integer round cap; strict validation occurs in switch-set RPC.'),
+})
+
 export const Config = z.object({
   agentsDir: z.string().default('~/.dsh/agents'),
   provider: z.string().default('spawn'),
@@ -235,6 +247,9 @@ export const Config = z.object({
   resume: z.union(['auto', 'opt-in', 'off']).default('auto'),
   language: z.union(['zh', 'en', 'ru', 'es']).default('zh'),
   disabledAgents: z.array(z.string()).default([]).volatile(),
+  agentSwitches: z.dict(AgentSwitch).default({}).description('Per-agent switch overrides; omitted fields inherit.').volatile(),
+  roundCapGrace: z.natural().min(0).default(7).description('Round-cap grace period; 0 reports without forcing a stop.').volatile(),
+  hidePresetsEntry: z.boolean().default(false).description('Hide the Subagents tab; host-owned entries are unaffected.').volatile(),
   ptcEnabled: z.boolean().default(false),
   jevEnabled: z.boolean().default(false).volatile(),
   jevBackend: z.union([z.const('zen'), z.const('native'), z.const('openrouter')]).default('zen').volatile(),
@@ -242,7 +257,7 @@ export const Config = z.object({
   jevTimeoutMs: z.natural().min(1).default(3000).volatile(),
   jevSecretFile: z.string().default('').volatile(),
   storageDir: z.string().default('').volatile(),
-  agyEnabled: z.boolean().default(false),
+  agyEnabled: z.boolean().default(false).description('Enable the built-in agy member.').volatile(),
   agyModel: z.string().default('').volatile(),
   agyPermission: z.union(['allow', 'reject']).default('reject').volatile(),
   agyTimeoutMs: z.natural().min(1).default(600000).volatile(),
@@ -302,11 +317,14 @@ export function apply(ctx: Context, config: RunAgentConfig): void {
   // under one root. A configured custom path is taken verbatim (after `~`
   // expansion).
   const dir = config.agentsDir === '~/.dsh/agents' ? agentsDir() : expandHome(config.agentsDir)
-  // Experimental agy member: the switch is non-volatile (a flip remounts the
-  // plugin), while the five tuning keys are read per dispatch through their
-  // live refs. The resolver seam is synchronous so the roster build stays
-  // synchronous; the async host lookup fills the cache at inject time.
-  const agyEnabled = (config as { agyEnabled?: boolean }).agyEnabled === true
+  // Experimental agy member: normalize the volatile switch at apply time.
+  // Event-driven provider synchronization is installed separately; until then
+  // a live toggle only affects the next mount. The resolver seam is synchronous
+  // so the roster build stays synchronous; the async host lookup fills the
+  // cache at inject time.
+  const agyEnabled = asVolatileRef(
+    (config as { agyEnabled?: boolean | VolatileRef<boolean> }).agyEnabled,
+  ).get() === true
   const agyRaw = config as unknown as Record<string, unknown>
   let subprocessService: AgySubprocessLike | undefined
   let agyExecutable: string | undefined
