@@ -69,6 +69,7 @@ import {
   readStoredEvents,
   type ResumeMode,
 } from './resume.ts'
+import { shouldArm, type RoundCapController } from './round-cap.ts'
 
 /**
  * The `disabledAgents` config value in either shape it arrives in: the live
@@ -117,6 +118,18 @@ export function currentRoundCapGrace(input: RoundCapGraceInput): number {
   return typeof value === 'number' && Number.isInteger(value) ? Math.max(0, value) : 7
 }
 
+/** Read the TUI's in-process surface marker from the calling agent's scope. */
+export function isTuiSurfaceAgent(agent: unknown): boolean {
+  if (agent === null || typeof agent !== 'object') return false
+  const ctx = (agent as { readonly ctx?: unknown }).ctx
+  if (ctx === null || typeof ctx !== 'object' || typeof (ctx as { get?: unknown }).get !== 'function') return false
+  try {
+    return (ctx as { get(name: string): unknown }).get('dshTuiSurface') === true
+  } catch {
+    return false
+  }
+}
+
 /** Whether one agent name is toggled off through the `disabledAgents` key. */
 export function isAgentDisabled(name: string, input: DisabledAgentsInput): boolean {
   return currentDisabledAgents(input).includes(name)
@@ -157,6 +170,10 @@ export interface RunAgentConfig {
   agentSwitches?: AgentSwitchesInput
   /** Live grace period paired with each resolved per-activation round cap. */
   roundCapGrace?: RoundCapGraceInput
+  /** T5a host adapter; absent keeps direct/legacy tool tests unchanged. */
+  roundCapController?: RoundCapController
+  /** Effect-owned web-mount predicate read at dispatch time. */
+  isWebMounted?: () => boolean
   /**
    * Experimental built-in `agy` member wiring. Absent means the built-in is
    * never visible (the default); the switch is non-volatile so a flip remounts
@@ -656,6 +673,8 @@ async function activateWithReservedComposition(
   delivery: 'parent' | 'caller',
   parent: Agent,
   roundCap: AgentRoundCapSettings,
+  roundCapController: RoundCapController | undefined,
+  isWebMounted: (() => boolean) | undefined,
 ): Promise<SubagentActivation> {
   // Identity first: no id reservation, composition record or host call for a
   // nested / unverifiable caller.
@@ -667,6 +686,24 @@ async function activateWithReservedComposition(
     persona: request.persona,
     ...(request.toolFilter !== undefined ? { toolFilter: request.toolFilter } : {}),
   })
+  const arm = roundCapController !== undefined
+    && roundCap.cap !== null
+    && shouldArm({
+      registryDispatched: true,
+      webMounted: isWebMounted?.() === true,
+      callerIsTui: isTuiSurfaceAgent(parent),
+    })
+  if (arm && roundCapController !== undefined && roundCap.cap !== null) {
+    roundCapController.register({
+      childId,
+      parentId: parent.id,
+      agent: null,
+      cap: roundCap.cap,
+      grace: roundCap.grace,
+      boundarySeq: 0,
+    })
+  }
+  let activation: SubagentActivation
   try {
     // 0.2.2-rc.2 flattened `SubagentActivationSpec`: the start-request fields
     // ride the spec itself; pre-rc.2 lines read the nested `request`. The
@@ -677,11 +714,17 @@ async function activateWithReservedComposition(
     const spec = (rc2ChildSurface(ctx)
       ? { provider, label, childId, signal, delivery, ...request }
       : { provider, label, childId, signal, delivery, request }) as SubagentActivationSpec
-    return await ctx.subagents.startActivation(spec)
+    activation = await ctx.subagents.startActivation(spec)
   } catch (error) {
+    if (arm && roundCapController !== undefined) roundCapController.unregister(childId)
     releaseChildComposition(childId)
     throw error
   }
+  if (arm && roundCapController !== undefined) {
+    const child = ctx.agents.get(childId)
+    if (child !== undefined) roundCapController.bindAgent(childId, child)
+  }
+  return activation
 }
 
 /**
@@ -970,7 +1013,10 @@ export function runAgentTool(ctx: Context, cfg: RunAgentConfig) {
           thinking: runtime.thinking as ThinkingLevel | undefined,
         })
         const { childId } = typeof ctx.subagents.startActivation === 'function'
-          ? await activateWithReservedComposition(ctx, cfg.provider, label, request, exec.signal, 'parent', parent, roundCap)
+          ? await activateWithReservedComposition(
+              ctx, cfg.provider, label, request, exec.signal, 'parent', parent, roundCap,
+              cfg.roundCapController, cfg.isWebMounted,
+            )
           : await legacySubagents(ctx).startContinuable({
               provider: cfg.provider,
               label,
@@ -1086,7 +1132,10 @@ export function runAgentTool(ctx: Context, cfg: RunAgentConfig) {
       const signal = exec.signal
 
       const run = typeof ctx.subagents.startActivation === 'function'
-        ? await activateWithReservedComposition(ctx, cfg.provider, foregroundLabel(label), request, signal, 'caller', parent, roundCap)
+        ? await activateWithReservedComposition(
+            ctx, cfg.provider, foregroundLabel(label), request, signal, 'caller', parent, roundCap,
+            cfg.roundCapController, cfg.isWebMounted,
+          )
         : await startLegacyForeground(ctx, cfg.provider, { ...request, label, signal }, parent)
       return {
         kind: 'agent-result' as const,

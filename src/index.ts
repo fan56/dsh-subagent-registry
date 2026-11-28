@@ -49,7 +49,7 @@ import { askAgentTool } from './interactive.ts'
 import { registerDelegationGuidance } from './delegation-guidance.ts'
 import { registerPresetsRpc } from './presets-rpc.ts'
 import { mountPresetSupportRows } from './preset-mount.ts'
-import { installChildCompositionListener } from './host-compat.ts'
+import { createRoundCapRuntime, installChildCompositionListener } from './host-compat.ts'
 
 // Profile-aware runtime synthesis (the read side of the model-profile
 // feature): dsh-tui-pi imports these from this package.
@@ -339,11 +339,17 @@ export function apply(ctx: Context, config: RunAgentConfig): void {
     }
     return service.spawn(spec)
   }
+  const roundCapRuntime = createRoundCapRuntime(ctx, {
+    // T5b seam: replace this no-op with foreground/background hard-stop routing.
+    onHardStop: () => {},
+  })
   const runConfig: RunAgentConfig & { language: Language } = {
     ...config,
     agentsDir: dir,
     language,
     agy: { enabled: agyEnabled, resolveExecutable: agyResolver },
+    roundCapController: roundCapRuntime.controller,
+    isWebMounted: roundCapRuntime.isWebMounted,
     // Per-dispatch default model family; a `use_agent` agyModel argument wins.
     get agyModel() { return asVolatileRef(agyRaw.agyModel as string | undefined).get() },
   }
@@ -411,17 +417,21 @@ export function apply(ctx: Context, config: RunAgentConfig): void {
   // invalid_input until then. Hot sync (syncAgyProvider) stays entirely in line ①.
   const switchSetAgyDeps = undefined
   // Web is optional: CLI/TUI mounts must keep their dispatch tools without Connection.
-  ctx.inject?.(['connection', 'webServer'], web => registerPresetsRpc(
-    web,
-    dir,
-    () => refreshRoster(),
-    () => runConfig.language,
-    switchSetAgyDeps,
-    {
-      writeConfig: (plan) => writeRegistryConfig(ctx, plan),
-      readConfig: readSwitchConfig,
-    },
-  ))
+  ctx.inject?.(['connection', 'webServer'], web => {
+    // The flag follows the inject effect, not an apply-time service snapshot.
+    web.effect(() => roundCapRuntime.mountWeb(), 'dsh-subagent-registry:web-mounted')
+    return registerPresetsRpc(
+      web,
+      dir,
+      () => refreshRoster(),
+      () => runConfig.language,
+      switchSetAgyDeps,
+      {
+        writeConfig: (plan) => writeRegistryConfig(ctx, plan),
+        readConfig: readSwitchConfig,
+      },
+    )
+  })
   // The /registry-config management command (roster toggle + opt-in installs + the
   // codemode switch). Guarded on the host's commands service: a host without
   // it keeps the manual config recipe as the only surface. The command shares
@@ -463,7 +473,14 @@ export function apply(ctx: Context, config: RunAgentConfig): void {
   // and this listener installs them on the child scope at the `subagent/start`
   // edge — before the first prompt is queued. No-op on the 0.2.0 line (the
   // request fields exist there; nothing is ever parked).
-  ctx.effect(() => installChildCompositionListener(ctx), 'dsh-subagent-registry:child-composition')
+  ctx.effect(() => {
+    const releaseComposition = installChildCompositionListener(ctx)
+    const releaseRoundCap = roundCapRuntime.install()
+    return () => {
+      releaseRoundCap()
+      releaseComposition()
+    }
+  }, 'dsh-subagent-registry:child-composition')
   // Registering the experimental provider below emits `subagent/provider-added`;
   // when the spawn provider is already live that event can run the deferred
   // listener before the synchronous tail check. Keep registration idempotent.

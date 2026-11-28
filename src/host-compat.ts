@@ -4,6 +4,13 @@ import type { Agent } from '@deepseek-ai/dsh-agent'
 import type { SessionId } from '@deepseek-ai/dsh-session'
 import type { SubagentResult, SubagentRunInfo, SubagentStartRequest } from '@deepseek-ai/dsh-subagent'
 import type { ToolRestriction } from '@deepseek-ai/dsh-tools'
+import { createUserMessage } from '@deepseek-ai/dsh-llm'
+import {
+  RoundCapController,
+  type RoundCapEntry,
+  type RoundCapHookCause,
+  type RoundCapSessionEvent,
+} from './round-cap.ts'
 import { recordRegistryChild, releaseRegistryChild } from './caller-guard.ts'
 
 export interface LegacyRun {
@@ -182,5 +189,171 @@ export function installChildCompositionListener(ctx: Context): () => void {
   ]
   return () => {
     for (const release of releases) release()
+  }
+}
+
+// ---------------------------------------------------------------------------
+// Round-cap host adapter (T5a)
+// ---------------------------------------------------------------------------
+
+/** Sink invoked after the child handle receives the policy hook cancellation. */
+export type RoundCapHardStopSink = (entry: RoundCapEntry, cause: RoundCapHookCause) => void
+
+export interface RoundCapRuntimeOptions {
+  /** T5b replaces the no-op registered by index.ts with result/notice routing. */
+  onHardStop?: RoundCapHardStopSink
+  now?: () => number
+  queueMicrotask?: (callback: () => void) => void
+  maxEntries?: number
+  /** Low-frequency live-session fallback; defaults to five seconds. */
+  pollIntervalMs?: number
+  /** Injectable timers keep wiring tests deterministic. */
+  setInterval?: (callback: () => void, delayMs: number) => unknown
+  clearInterval?: (handle: unknown) => void
+}
+
+export interface RoundCapRuntime {
+  readonly controller: RoundCapController
+  /** Live effect-owned web-mount state, read at dispatch time. */
+  readonly isWebMounted: () => boolean
+  /** Call inside the web inject effect; its disposer clears the flag. */
+  mountWeb(): () => void
+  /** Install root-scope event listeners and the polling fallback. */
+  install(): () => void
+}
+
+interface LiveSessionLike {
+  snapshotEvents?(fromSeq?: number): readonly RoundCapSessionEvent[]
+}
+
+function liveAgent(ctx: Context, childId: string): Agent | undefined {
+  const agents = (ctx as unknown as { agents?: { get?: (id: string) => Agent | undefined } }).agents
+  if (typeof agents?.get !== 'function') return undefined
+  try {
+    return agents.get(childId)
+  } catch {
+    return undefined
+  }
+}
+
+function liveSession(ctx: Context, childId: string): LiveSessionLike | undefined {
+  const get = (ctx as unknown as { get?: (name: string) => unknown }).get
+  if (typeof get !== 'function') return undefined
+  try {
+    const sessions = get.call(ctx, 'sessions') as { get?: (id: string) => LiveSessionLike | undefined } | undefined
+    return sessions?.get?.(childId)
+  } catch {
+    return undefined
+  }
+}
+
+/** Build the IO adapter around T4's pure controller without changing its contract. */
+export function createRoundCapRuntime(ctx: Context, options: RoundCapRuntimeOptions = {}): RoundCapRuntime {
+  let webMounted = false
+  const currentAgent = (entry: RoundCapEntry): Agent | undefined => {
+    const agent = liveAgent(ctx, entry.childId)
+    return agent === entry.agent ? agent : undefined
+  }
+  const controller = new RoundCapController({
+    now: options.now ?? Date.now,
+    maxEntries: options.maxEntries,
+    queueMicrotask: options.queueMicrotask ?? globalThis.queueMicrotask,
+    isSettled: entry => entry.ended || (entry.agent !== null && currentAgent(entry) === undefined),
+    steer: (entry, reminder) => {
+      const agent = currentAgent(entry)
+      if (agent === undefined) return
+      agent.steer(createUserMessage({
+        content: [{ type: 'text', text: reminder }],
+        source: { kind: 'dsh-subagent-registry', form: 'notice', summary: 'Round cap reached; return partial results.' },
+      }))
+    },
+    followup: (entry, reminder) => {
+      const agent = currentAgent(entry)
+      if (agent === undefined) return
+      agent.followup(createUserMessage({
+        content: [{ type: 'text', text: reminder }],
+        source: { kind: 'dsh-subagent-registry', form: 'notice', summary: 'Round cap reached; return partial results.' },
+      }))
+    },
+    cancel: (entry, cause) => {
+      const agent = currentAgent(entry)
+      if (agent === undefined) return
+      try {
+        // Deliberately no options argument: keepInbox would prevent foreground settlement.
+        agent.cancel(cause)
+      } finally {
+        options.onHardStop?.(entry, cause)
+      }
+    },
+  })
+
+  return {
+    controller,
+    isWebMounted: () => webMounted,
+    mountWeb: () => {
+      webMounted = true
+      let active = true
+      return () => {
+        if (!active) return
+        active = false
+        webMounted = false
+      }
+    },
+    install: () => {
+      // T5a pre-registration exists only on activation hosts; legacy dispatch
+      // has no reserved id and therefore needs no observers or polling timer.
+      if (typeof (ctx as unknown as { subagents?: { startActivation?: unknown } }).subagents?.startActivation !== 'function') {
+        return () => {}
+      }
+      let disposed = false
+      const releases = [
+        ctx.on('session/event', (session: unknown, event: RoundCapSessionEvent) => {
+          const sessionId = typeof session === 'string'
+            ? session
+            : (session as { id?: unknown } | null)?.id
+          if (typeof sessionId === 'string') controller.observeEvent(sessionId, event)
+        }),
+        ctx.on('agent/disposed', ({ agent }: { agent: Agent }) => {
+          if (agent === undefined) return
+          // A parent disposal drops every owned entry; a child disposal only
+          // marks its evidence ended so T5b can still route the final result.
+          controller.clearParent(agent.id)
+          controller.markEnded(agent.id)
+        }),
+      ]
+      const poll = (): void => {
+        if (disposed) return
+        for (const entry of controller.ledger.snapshot()) {
+          if (entry.ended) continue
+          const session = liveSession(ctx, entry.childId)
+          if (typeof session?.snapshotEvents !== 'function') continue
+          try {
+            const count = session.snapshotEvents(entry.boundarySeq)
+              .filter(event => event.type === 'assistant/message'
+                && typeof event.seq === 'number'
+                && event.seq > entry.boundarySeq).length
+            // RoundCapController merges with max, so a stale poll cannot
+            // erase rounds already observed through session/event.
+            controller.setCount(entry.childId, count)
+          } catch {
+            // A child may leave the live registry between snapshot and read.
+          }
+        }
+      }
+      const pollIntervalMs = options.pollIntervalMs ?? 5000
+      let timer: unknown
+      if (pollIntervalMs > 0) {
+        const schedule = options.setInterval ?? ((callback: () => void, delayMs: number) => globalThis.setInterval(callback, delayMs))
+        const clear = options.clearInterval ?? ((handle: unknown) => globalThis.clearInterval(handle as ReturnType<typeof setInterval>))
+        timer = schedule(poll, pollIntervalMs)
+      }
+      return () => {
+        if (disposed) return
+        disposed = true
+        for (const release of releases) release()
+        if (timer !== undefined) (options.clearInterval ?? ((handle: unknown) => globalThis.clearInterval(handle as ReturnType<typeof setInterval>)))(timer)
+        controller.ledger.clear()
+      }
+    },
   }
 }

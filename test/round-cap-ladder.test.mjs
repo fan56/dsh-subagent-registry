@@ -436,3 +436,320 @@ test('reminder and stopped marker constants expose cap and grace in English', ()
     'Round cap reached (cap 4, grace 2); partial output follows.',
   )
 })
+
+// ---------------------------------------------------------------------------
+// T5a host wiring (appended; T4 pure-module assertions above stay unchanged)
+// ---------------------------------------------------------------------------
+
+async function t5aAgentFixture(maxRounds = 2) {
+  const { mkdtempSync, rmSync, writeFileSync } = await import('node:fs')
+  const { tmpdir } = await import('node:os')
+  const { join } = await import('node:path')
+  const dir = mkdtempSync(join(tmpdir(), 'round-cap-t5a-'))
+  writeFileSync(join(dir, 'worker.md'), [
+    '---',
+    'name: worker',
+    'description: "round cap wiring fixture"',
+    `maxRounds: ${maxRounds}`,
+    '---',
+    'Worker body.',
+    '',
+  ].join('\n'))
+  return { dir, cleanup: () => rmSync(dir, { recursive: true, force: true }) }
+}
+
+function t5aParent(tui = false) {
+  return {
+    id: 'parent-1',
+    options: {},
+    session: { header: {} },
+    ctx: { get: name => name === 'dshTuiSurface' ? tui : undefined },
+  }
+}
+
+function t5aActivation(childId) {
+  return {
+    childId,
+    name: 'worker',
+    result: Promise.resolve({ output: [{ type: 'text', text: 'done' }], stopReason: 'completed' }),
+    dispose: async () => {},
+  }
+}
+
+test('T5a webMounted follows the inject effect disposer', async () => {
+  const { createRoundCapRuntime } = await import('../src/host-compat.ts')
+  const runtime = createRoundCapRuntime({ subagents: { startActivation() {} }, on() { return () => {} } }, { pollIntervalMs: 0 })
+  assert.equal(runtime.isWebMounted(), false)
+  const dispose = runtime.mountWeb()
+  assert.equal(runtime.isWebMounted(), true)
+  dispose()
+  assert.equal(runtime.isWebMounted(), false)
+  dispose()
+  assert.equal(runtime.isWebMounted(), false, 'disposer is idempotent')
+})
+
+test('T5a index web effect enables and disables dispatch ownership', async () => {
+  const { apply } = await import('../src/index.ts')
+  const fixture = await t5aAgentFixture(1)
+  const listeners = []
+  const rootEffects = new Map()
+  const webEffects = new Map()
+  const tools = []
+  const agents = new Map()
+  const steers = []
+  let injectResult
+  const ctx = {
+    logger: { warn() {} },
+    on(name, listener) { listeners.push({ name, listener }); return () => {} },
+    effect(fn, name) {
+      const disposer = fn()
+      rootEffects.set(name, typeof disposer === 'function' ? disposer : () => {})
+      return () => {}
+    },
+    inject(deps, callback) {
+      if (!deps.includes('connection') || !deps.includes('webServer')) return
+      const web = {
+        effect(fn, name) {
+          const disposer = fn()
+          webEffects.set(name, typeof disposer === 'function' ? disposer : () => {})
+          return () => {}
+        },
+        connection: { fetch: { register() {} } },
+      }
+      injectResult = callback(web)
+    },
+    subagents: {
+      getProvider: () => ({ name: 'spawn' }),
+      startActivation: async spec => {
+        const child = {
+          id: spec.childId,
+          status: 'running',
+          ctx: { get: () => undefined },
+          cancel() {},
+          steer() { steers.push(spec.childId) },
+          followup() { steers.push(spec.childId) },
+        }
+        agents.set(spec.childId, child)
+        return t5aActivation(spec.childId)
+      },
+    },
+    agents: { get: id => agents.get(id) },
+    tools: { register(tool) { tools.push(tool); return () => {} } },
+    skills: { registerProvider(create) { create({ signal: new AbortController().signal, invalidate() {} }); return () => {} } },
+    get(name) {
+      if (name === 'settings') return { describe: () => [] }
+      return undefined
+    },
+  }
+  try {
+    apply(ctx, {
+      agentsDir: fixture.dir,
+      provider: 'spawn',
+      toolName: 'use_agent',
+      askToolName: 'ask_agent',
+      resume: 'off',
+      roundCapGrace: 0,
+    })
+    const tool = tools.find(candidate => candidate.name === 'use_agent')
+    assert.ok(tool)
+    const parent = t5aParent(false)
+    const exec = { agent: parent, signal: new AbortController().signal }
+    const eventListener = listeners.find(item => item.name === 'session/event')?.listener
+    assert.ok(eventListener, 'round-cap observer is installed on the plugin root ctx')
+
+    const first = await tool.execute({ agent: 'worker', prompt: 'first', background: true }, exec)
+    eventListener(first.subagentId, assistant(1))
+    await Promise.resolve()
+    assert.equal(steers.length, 1, 'mounted web dispatch is registered before its first event')
+
+    webEffects.get('dsh-subagent-registry:web-mounted')()
+    const second = await tool.execute({ agent: 'worker', prompt: 'second', background: true }, exec)
+    eventListener(second.subagentId, assistant(1))
+    await Promise.resolve()
+    assert.equal(steers.length, 1, 'after web effect disposal new dispatches do not arm')
+  } finally {
+    for (const dispose of rootEffects.values()) await dispose()
+    if (injectResult !== undefined) await injectResult.catch(() => {})
+    fixture.cleanup()
+  }
+})
+
+test('T5a pre-registration is visible inside startActivation and rolls back on failure', async () => {
+  const { runAgentTool } = await import('../src/tool-run-agent.ts')
+  const fixture = await t5aAgentFixture(2)
+  const { controller, ledger } = harness()
+  const agents = new Map()
+  const order = []
+  let fail = false
+  const ctx = {
+    tools: {},
+    agents: { get: id => agents.get(id) },
+    subagents: {
+      startActivation: async spec => {
+        order.push('start')
+        const entry = ledger.get(spec.childId)
+        assert.ok(entry, 'ledger reservation exists before host activation')
+        assert.equal(entry.agent, null)
+        assert.equal(entry.parentId, 'parent-1')
+        assert.equal(entry.cap, 2)
+        assert.equal(entry.boundarySeq, 0)
+        if (fail) throw new Error('fake activation failed')
+        const child = { id: spec.childId, status: 'running', ctx: { get: () => undefined } }
+        agents.set(spec.childId, child)
+        return t5aActivation(spec.childId)
+      },
+    },
+  }
+  try {
+    const tool = runAgentTool(ctx, {
+      agentsDir: fixture.dir,
+      provider: 'spawn',
+      toolName: 'use_agent',
+      resume: 'off',
+      roundCapController: controller,
+      isWebMounted: () => true,
+    })
+    const exec = { agent: t5aParent(false), signal: new AbortController().signal }
+    const started = await tool.execute({ agent: 'worker', prompt: 'ok', background: true }, exec)
+    assert.equal(ledger.get(started.subagentId).agent, agents.get(started.subagentId))
+
+    ledger.clear()
+    fail = true
+    await assert.rejects(tool.execute({ agent: 'worker', prompt: 'fail', background: true }, exec), /fake activation failed/)
+    assert.equal(ledger.size, 0, 'failed activation removes its reservation')
+    assert.deepEqual(order, ['start', 'start'])
+  } finally {
+    fixture.cleanup()
+  }
+})
+
+test('T5a ownership excludes TUI and unmounted callers, and never registers external agy', async () => {
+  const { runAgentTool } = await import('../src/tool-run-agent.ts')
+  const fixture = await t5aAgentFixture(1)
+  const { controller, ledger } = harness()
+  const agents = new Map()
+  let webMounted = true
+  const ctx = {
+    tools: {},
+    agents: { get: id => agents.get(id) },
+    subagents: {
+      startActivation: async spec => {
+        if (spec.childId !== undefined) {
+          const child = { id: spec.childId, status: 'running', ctx: { get: () => undefined } }
+          agents.set(spec.childId, child)
+        }
+        return t5aActivation(spec.childId ?? 'external-agy')
+      },
+    },
+  }
+  try {
+    const tool = runAgentTool(ctx, {
+      agentsDir: fixture.dir,
+      provider: 'spawn',
+      toolName: 'use_agent',
+      resume: 'off',
+      roundCapController: controller,
+      isWebMounted: () => webMounted,
+      agy: { enabled: true, resolveExecutable: () => '/fake/agy' },
+    })
+    const signal = new AbortController().signal
+    await tool.execute({ agent: 'worker', prompt: 'tui', background: true }, { agent: t5aParent(true), signal })
+    assert.equal(ledger.size, 0, 'TUI-owned caller is not registered')
+
+    webMounted = false
+    await tool.execute({ agent: 'worker', prompt: 'cli', background: true }, { agent: t5aParent(false), signal })
+    assert.equal(ledger.size, 0, 'unmounted web instance is not registered')
+
+    webMounted = true
+    await tool.execute({ agent: 'worker', prompt: 'web', background: true }, { agent: t5aParent(false), signal })
+    assert.equal(ledger.size, 1, 'web-owned local dispatch is registered')
+
+    const result = await tool.execute({ agent: 'agy', prompt: 'external' }, { agent: t5aParent(false), signal })
+    assert.equal(result.kind, 'agent-result')
+    assert.equal(ledger.size, 1, 'external agy activation never enters the local ledger')
+  } finally {
+    fixture.cleanup()
+  }
+})
+
+test('T5a root observers filter session.id, poll with max, route hard stop, and clean parent entries', async () => {
+  const { createRoundCapRuntime } = await import('../src/host-compat.ts')
+  const listeners = []
+  const agents = new Map()
+  const sessions = new Map()
+  const timers = []
+  const clearedTimers = []
+  const actions = []
+  const cancellations = []
+  let hardStop
+  const ctx = {
+    subagents: { startActivation() {} },
+    agents: { get: id => agents.get(id) },
+    on(name, listener) { listeners.push({ name, listener }); return () => {} },
+    get(name) { return name === 'sessions' ? { get: id => sessions.get(id) } : undefined },
+  }
+  const runtime = createRoundCapRuntime(ctx, {
+    pollIntervalMs: 5000,
+    setInterval(callback, delay) {
+      assert.equal(delay, 5000)
+      const handle = { callback }
+      timers.push(handle)
+      return handle
+    },
+    clearInterval(handle) { clearedTimers.push(handle) },
+    onHardStop(entry, cause) {
+      actions.push('sink')
+      hardStop = { entry, cause }
+    },
+  })
+  const dispose = runtime.install()
+  try {
+    const child = {
+      id: 'child', status: 'running',
+      cancel(...args) { actions.push('cancel'); cancellations.push(args) },
+      steer() {}, followup() {},
+    }
+    const other = { id: 'other', status: 'running', cancel() {}, steer() {}, followup() {} }
+    const hard = { id: 'hard', status: 'running', cancel(...args) { actions.push('cancel'); cancellations.push(args) }, steer() {}, followup() {} }
+    agents.set(child.id, child)
+    agents.set(other.id, other)
+    agents.set(hard.id, hard)
+    let events = [assistant(1)]
+    sessions.set(child.id, { snapshotEvents: boundary => { assert.equal(boundary, 0); return events } })
+    runtime.controller.register({ childId: child.id, parentId: 'p1', agent: child, cap: 10, grace: 1, boundarySeq: 0 })
+    runtime.controller.register({ childId: other.id, parentId: 'p2', agent: other, cap: 10, grace: 1, boundarySeq: 0 })
+    runtime.controller.register({ childId: hard.id, parentId: 'p1', agent: hard, cap: 1, grace: 1, boundarySeq: 0 })
+
+    const onEvent = listeners.find(item => item.name === 'session/event').listener
+    onEvent('other', { type: 'assistant/message', seq: 1, data: { childId: child.id } })
+    assert.equal(runtime.controller.ledger.get(child.id).count, 0, 'payload childId is not ownership; first arg session.id is')
+    onEvent(child.id, assistant(1))
+    onEvent(child.id, assistant(2))
+    assert.equal(runtime.controller.ledger.get(child.id).count, 2)
+
+    timers[0].callback()
+    assert.equal(runtime.controller.ledger.get(child.id).count, 2, 'lower poll count cannot reduce event count')
+    events = [assistant(1), assistant(2), assistant(3), assistant(4)]
+    timers[0].callback()
+    assert.equal(runtime.controller.ledger.get(child.id).count, 4, 'higher poll count wins')
+
+    runtime.controller.setCount(hard.id, 2)
+    assert.deepEqual(actions, ['cancel', 'sink'])
+    assert.equal(cancellations.length, 1)
+    assert.equal(cancellations[0].length, 1, 'cancel receives no keepInbox options')
+    assert.equal(cancellations[0][0].kind, 'hook')
+    assert.equal(hardStop.entry, runtime.controller.ledger.get(hard.id))
+
+    const onDisposed = listeners.find(item => item.name === 'agent/disposed').listener
+    onDisposed({ agent: { id: 'p1' } })
+    assert.equal(runtime.controller.ledger.get(child.id), undefined)
+    assert.equal(runtime.controller.ledger.get(hard.id), undefined)
+    assert.ok(runtime.controller.ledger.get(other.id), 'another parent is untouched')
+    onDisposed({ agent: other })
+    assert.equal(runtime.controller.ledger.get(other.id).ended, true, 'child disposal preserves routing evidence')
+  } finally {
+    dispose()
+  }
+  assert.deepEqual(clearedTimers, timers, 'effect cleanup clears the polling timer')
+  assert.equal(runtime.controller.ledger.size, 0, 'effect cleanup clears the ledger')
+})
