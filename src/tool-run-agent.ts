@@ -69,7 +69,7 @@ import {
   readStoredEvents,
   type ResumeMode,
 } from './resume.ts'
-import { shouldArm, type RoundCapController } from './round-cap.ts'
+import { buildCappedOutput, shouldArm, type RoundCapController } from './round-cap.ts'
 
 /**
  * The `disabledAgents` config value in either shape it arrives in: the live
@@ -116,6 +116,39 @@ export function currentRoundCapGrace(input: RoundCapGraceInput): number {
   const ref = input as VolatileRef<number | null | undefined>
   const value = typeof ref.get === 'function' ? ref.get() : input
   return typeof value === 'number' && Number.isInteger(value) ? Math.max(0, value) : 7
+}
+
+/** Foreground one-shot runs retain their ledger entry until the caller consumes the result. */
+const foregroundRoundCapChildren = new Set<string>()
+
+/** Mark a caller-delivery child as a foreground ledger holder (idempotent). */
+export function holdForegroundRoundCap(childId: unknown): void {
+  if (childId !== undefined && childId !== null) foregroundRoundCapChildren.add(String(childId))
+}
+
+/** Release a foreground ledger holder after settlement or failed activation. */
+export function releaseForegroundRoundCap(childId: unknown): void {
+  if (childId !== undefined && childId !== null) foregroundRoundCapChildren.delete(String(childId))
+}
+
+/** Whether subagent/end must preserve this entry for foreground result routing. */
+export function isForegroundRoundCapChild(childId: unknown): boolean {
+  return childId !== undefined && childId !== null && foregroundRoundCapChildren.has(String(childId))
+}
+
+/** Resolve the same frozen cap/grace pair for a fresh, resumed, or ask_agent activation. */
+export function roundCapSettingsForAgent(
+  agentName: string,
+  meta: AgentFile['meta'],
+  cfg: Pick<RunAgentConfig, 'agentSwitches' | 'roundCapGrace' | 'resume'>,
+): AgentRoundCapSettings {
+  const switches = resolveAgentSwitches(agentName, {
+    switches: currentAgentSwitches(cfg.agentSwitches),
+    modelProfile: composeAgentRuntime(agentName, { model: meta.model, thinking: meta.thinking }),
+    frontmatter: meta,
+    defaults: { resume: cfg.resume },
+  })
+  return { cap: switches.cap, grace: currentRoundCapGrace(cfg.roundCapGrace) }
 }
 
 /** Read the TUI's in-process surface marker from the calling agent's scope. */
@@ -702,6 +735,7 @@ async function activateWithReservedComposition(
       grace: roundCap.grace,
       boundarySeq: 0,
     })
+    if (delivery === 'caller') holdForegroundRoundCap(childId)
   }
   let activation: SubagentActivation
   try {
@@ -717,6 +751,7 @@ async function activateWithReservedComposition(
     activation = await ctx.subagents.startActivation(spec)
   } catch (error) {
     if (arm && roundCapController !== undefined) roundCapController.unregister(childId)
+    releaseForegroundRoundCap(childId)
     releaseChildComposition(childId)
     throw error
   }
@@ -972,10 +1007,7 @@ export function runAgentTool(ctx: Context, cfg: RunAgentConfig) {
         : await supportedModelEfforts(ctx, preliminarySwitches.model, exec.signal)
       const switches = resolveAgentSwitches(args.agent, { ...switchInput, efforts })
       const runtime = { model: switches.model, thinking: switches.thinking }
-      const roundCap = Object.freeze({
-        cap: switches.cap,
-        grace: currentRoundCapGrace(cfg.roundCapGrace),
-      })
+      const roundCap = Object.freeze(roundCapSettingsForAgent(args.agent, agent.meta, cfg))
       const label = agent.meta.displayName ?? args.agent
 
       // Background dispatch: a durable continuable conversation on the same
@@ -1078,7 +1110,16 @@ export function runAgentTool(ctx: Context, cfg: RunAgentConfig) {
             ? { reasoningEffort: runtime.thinking as ReasoningEffortId }
             : {}),
         }
-        const resumed = await driveResumedRun({
+        const armResume = cfg.roundCapController !== undefined
+          && roundCap.cap !== null
+          && shouldArm({
+            registryDispatched: true,
+            webMounted: cfg.isWebMounted?.() === true,
+            callerIsTui: isTuiSurfaceAgent(parent),
+          })
+        if (armResume) holdForegroundRoundCap(candidate.childId)
+        try {
+          const resumed = await driveResumedRun({
             ctx,
             parent,
             childId: candidate.childId,
@@ -1089,26 +1130,43 @@ export function runAgentTool(ctx: Context, cfg: RunAgentConfig) {
             continuationPrompt: buildContinuationPrompt(candidate.classification.endedAs, args.prompt),
             noticeSummary: `resume interrupted "${args.agent}" subagent run`,
             signal: exec.signal,
-        })
-        if (resumed.stopReason !== 'completed') {
-          const text = textOf(resumed.output as unknown as readonly unknown[])
-          const headline =
-            `${stopReasonError(String(resumed.stopReason))} (agent "${args.agent}", resumed from interrupted run)`
-          throw new Error(
-            text.length === 0 ? headline : `${headline}\nPartial output before the run ended:\n${text}`,
-          )
-        }
-        const provenance =
-          `Resumed from the interrupted prior run of agent "${args.agent}" ` +
-          `(session ${String(candidate.childId)}; ${candidate.classification.endedAs}); ` +
-          `the subagent kept its earlier partial work and continued from there.`
-        return {
-          kind: 'agent-result' as const,
-          output: [
-            ...switchNoticeBlocks(switches),
-            { type: 'text', text: provenance },
-            ...resumed.output,
-          ] as unknown as JsonValue[],
+            onResumed: (child, boundarySeq) => {
+              if (!armResume || cfg.roundCapController === undefined || roundCap.cap === null) return
+              cfg.roundCapController.register({
+                childId: candidate.childId,
+                parentId: parent.id,
+                agent: child,
+                cap: roundCap.cap,
+                grace: roundCap.grace,
+                boundarySeq,
+              })
+            },
+          })
+          const entry = cfg.roundCapController?.ledger.get(candidate.childId)
+          const capped = buildCappedOutput(entry, resumed.output)
+          if (resumed.stopReason !== 'completed' && capped === undefined) {
+            const text = textOf(resumed.output as unknown as readonly unknown[])
+            const headline =
+              `${stopReasonError(String(resumed.stopReason))} (agent "${args.agent}", resumed from interrupted run)`
+            throw new Error(
+              text.length === 0 ? headline : `${headline}\nPartial output before the run ended:\n${text}`,
+            )
+          }
+          const provenance =
+            `Resumed from the interrupted prior run of agent "${args.agent}" ` +
+            `(session ${String(candidate.childId)}; ${candidate.classification.endedAs}); ` +
+            `the subagent kept its earlier partial work and continued from there.`
+          return {
+            kind: 'agent-result' as const,
+            output: [
+              ...switchNoticeBlocks(switches),
+              { type: 'text', text: provenance },
+              ...(capped ?? resumed.output),
+            ] as unknown as JsonValue[],
+          }
+        } finally {
+          releaseForegroundRoundCap(candidate.childId)
+          if (armResume) cfg.roundCapController?.remove(candidate.childId)
         }
       }
 
@@ -1137,16 +1195,33 @@ export function runAgentTool(ctx: Context, cfg: RunAgentConfig) {
             cfg.roundCapController, cfg.isWebMounted,
           )
         : await startLegacyForeground(ctx, cfg.provider, { ...request, label, signal }, parent)
-      return {
-        kind: 'agent-result' as const,
-        // settleForegroundRun always disposes the run, even when result
-        // rejects; a non-`completed` stop reason is surfaced as the error.
-        // ContentBlock[] → the tool contract's JsonValue[] (structural cast).
-        // A downgrade notice intentionally precedes the otherwise-verbatim output.
-        output: [
-          ...switchNoticeBlocks(switches),
-          ...(await settleForegroundRun(ctx, run, args.agent, signal)),
-        ] as unknown as JsonValue[],
+      const entry = cfg.roundCapController?.ledger.get(run.childId)
+      const foregroundRun = run as ForegroundRun
+      // Keep settleForegroundRun's existing cancellation/disposal contract. The
+      // call-site adapter presents a policy hard stop as a successful delivery
+      // before settle inspects stopReason, so its legacy error path is bypassed.
+      const routedRun: ForegroundRun = entry === undefined ? run : {
+        childId: run.childId,
+        result: run.result.then(result => entry.hardStopped
+          ? { ...result, stopReason: 'completed' as const }
+          : result),
+        ...(foregroundRun.cancel === undefined ? {} : { cancel: () => foregroundRun.cancel?.() }),
+        dispose: () => run.dispose(),
+      }
+      try {
+        const output = await settleForegroundRun(ctx, routedRun, args.agent, signal)
+        return {
+          kind: 'agent-result' as const,
+          // A downgrade notice intentionally precedes the otherwise-verbatim
+          // output; a capped marker immediately precedes the partial output.
+          output: [
+            ...switchNoticeBlocks(switches),
+            ...(buildCappedOutput(entry, output) ?? output),
+          ] as unknown as JsonValue[],
+        }
+      } finally {
+        releaseForegroundRoundCap(run.childId)
+        if (entry !== undefined) cfg.roundCapController?.remove(run.childId)
       }
     },
   })

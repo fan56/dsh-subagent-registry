@@ -994,3 +994,7 @@ try {
 }
 
 console.log('All resume tests passed.')
+
+// T5c TODO: add the automatic-candidate exclusion assertion when findResumableRun
+// gains includeCapped. T5b only exposes wasRoundCapped and deliberately leaves
+// candidate filtering unchanged.

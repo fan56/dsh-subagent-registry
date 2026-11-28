@@ -753,3 +753,439 @@ test('T5a root observers filter session.id, poll with max, route hard stop, and 
   assert.deepEqual(clearedTimers, timers, 'effect cleanup clears the polling timer')
   assert.equal(runtime.controller.ledger.size, 0, 'effect cleanup clears the ledger')
 })
+
+// ---------------------------------------------------------------------------
+// T5b host wiring (appended; T4/T5a assertions above stay unchanged)
+// ---------------------------------------------------------------------------
+
+test('T5b driveResumedRun calls onResumed after resume and before followup with session.seq', async () => {
+  const { driveResumedRun } = await import('../src/resume.ts')
+  const { controller, ledger } = harness()
+  const order = []
+  const childId = 'resumed-real'
+  const continued = []
+  const child = {
+    id: childId,
+    session: {
+      header: { parentSession: 'parent-resume' },
+      seq: 40,
+      snapshotEvents(from) {
+        assert.equal(from, 40)
+        return continued
+      },
+    },
+    followup() {
+      order.push('followup')
+      continued.push(
+        { type: 'turn/start', seq: 41, data: { turn: 1 } },
+        { type: 'step/start', seq: 42, data: { turn: 1, step: 0 } },
+        { type: 'assistant/message', seq: 43, data: { message: { role: 'assistant', content: [{ type: 'text', text: 'resumed answer' }] }, stream: [] } },
+        { type: 'turn/end', seq: 44, data: { turn: 1, reason: { kind: 'completed' } } },
+      )
+    },
+    async whenIdle() { order.push('idle') },
+    cancel() { assert.fail('completed resume must not cancel') },
+  }
+  const parent = {
+    id: 'parent-resume',
+    options: { subagentDepth: 0, provider: 'parent-prov', model: 'parent-model' },
+    session: { header: {}, requestHeader: () => undefined },
+    ctx: {
+      effect(fn) {
+        const release = fn()
+        return typeof release === 'function' ? release : () => {}
+      },
+      agents: {
+        async resume() {
+          order.push('resume')
+          return { agent: child, async dispose() { order.push('dispose') } }
+        },
+      },
+    },
+  }
+  const result = await driveResumedRun({
+    ctx: {},
+    parent,
+    childId,
+    persona: 'Worker body.',
+    continuationPrompt: 'continue',
+    noticeSummary: 'resume test',
+    signal: new AbortController().signal,
+    onResumed(resumed, boundary) {
+      order.push('onResumed')
+      assert.equal(resumed, child)
+      assert.equal(boundary, 40)
+      controller.register({ childId, parentId: parent.id, agent: resumed, cap: 20, grace: 1, boundarySeq: boundary })
+    },
+  })
+  assert.deepEqual(order, ['resume', 'onResumed', 'followup', 'idle', 'dispose'])
+  assert.equal(result.stopReason, 'completed')
+  assert.equal(ledger.get(childId).boundarySeq, 40)
+  assert.equal(controller.observeEvent(childId, assistant(40)), false)
+  assert.equal(controller.observeEvent(childId, assistant(41)), true)
+})
+
+test('T5b ask_agent registers a fresh bounded budget before sendMessage accepts the follow-up', async () => {
+  const { askAgentTool } = await import('../src/interactive.ts')
+  const { recordRegistryChild, releaseRegistryChild } = await import('../src/caller-guard.ts')
+  const fixture = await t5aAgentFixture(1)
+  const { controller, ledger, calls, flush } = harness()
+  const childId = 'ask-child'
+  recordRegistryChild(childId)
+  const previous = controller.register({ childId, parentId: 'parent-1', agent: { status: 'running' }, cap: 1, grace: 1, boundarySeq: 0 })
+  controller.setCount(childId, 2)
+  controller.markEnded(childId)
+  assert.equal(previous.hardStopped, true)
+  calls.steer.length = 0
+
+  const child = { id: childId, status: 'running', cancel() {}, steer() {}, followup() {} }
+  const order = []
+  const ctx = {
+    tools: {},
+    agents: { get: id => id === childId ? child : undefined },
+    subagents: {
+      waitForTreeWork() {},
+      async listDescendants() {
+        return [{ kind: 'child', depth: 1, id: childId, mode: 'continuable', label: 'worker' }]
+      },
+      async sendMessage(_parent, id) {
+        order.push('send')
+        assert.equal(id, childId)
+        const entry = ledger.get(childId)
+        assert.ok(entry)
+        assert.notEqual(entry, previous)
+        assert.equal(entry.boundarySeq, 20)
+        assert.equal(entry.count, 0)
+        assert.equal(entry.injected, false)
+        assert.equal(entry.hardStopped, false)
+        assert.equal(entry.ended, false)
+        return 'message-1'
+      },
+    },
+    get(name) {
+      if (name === 'sessions') return { get: () => ({ seq: 20, snapshotEvents: () => [] }) }
+      return undefined
+    },
+  }
+  try {
+    const tool = askAgentTool(ctx, {
+      agentsDir: fixture.dir,
+      toolName: 'ask_agent',
+      dispatchToolName: 'use_agent',
+      pollMs: 0,
+      roundCapController: controller,
+      isWebMounted: () => true,
+      roundCapGrace: 1,
+    })
+    const result = await tool.execute(
+      { agent: 'worker', message: 'next', timeout: 0.001 },
+      { agent: t5aParent(false), signal: new AbortController().signal },
+    )
+    assert.equal(result.kind, 'agent-reply')
+    assert.deepEqual(order, ['send'])
+    assert.equal(controller.observeEvent(childId, assistant(20)), false)
+    assert.equal(controller.observeEvent(childId, assistant(21)), true)
+    flush()
+    assert.equal(calls.steer.length, 1, 'the follow-up received a new reminder budget')
+  } finally {
+    releaseRegistryChild(childId)
+    fixture.cleanup()
+  }
+})
+
+test('T5b foreground hard stop returns result.output with a marker instead of the legacy error', async () => {
+  const { runAgentTool, isForegroundRoundCapChild } = await import('../src/tool-run-agent.ts')
+  const fixture = await t5aAgentFixture(1)
+  let child
+  let resolveResult
+  let activationStarted
+  const started = new Promise(resolve => { activationStarted = resolve })
+  const resultPromise = new Promise(resolve => { resolveResult = resolve })
+  const cancellations = []
+  let disposals = 0
+  const h = harness({
+    cancel(_entry, cause) { child.cancel(cause) },
+  })
+  const agents = new Map()
+  const ctx = {
+    tools: {},
+    agents: { get: id => agents.get(id) },
+    subagents: {
+      async startActivation(spec) {
+        child = {
+          id: spec.childId,
+          status: 'running',
+          ctx: { get: () => undefined },
+          cancel(cause) {
+            cancellations.push(cause)
+            resolveResult({ stopReason: 'aborted', output: [{ type: 'text', text: 'fresh partial' }] })
+          },
+          steer() {}, followup() {},
+        }
+        agents.set(spec.childId, child)
+        activationStarted()
+        return {
+          childId: spec.childId,
+          result: resultPromise,
+          async dispose() { disposals += 1 },
+        }
+      },
+    },
+  }
+  try {
+    const tool = runAgentTool(ctx, {
+      agentsDir: fixture.dir,
+      provider: 'spawn',
+      toolName: 'use_agent',
+      resume: 'off',
+      roundCapController: h.controller,
+      isWebMounted: () => true,
+      roundCapGrace: 1,
+    })
+    const pending = tool.execute(
+      { agent: 'worker', prompt: 'work' },
+      { agent: t5aParent(false), signal: new AbortController().signal },
+    )
+    await started
+    await new Promise(resolve => setImmediate(resolve))
+    const entry = h.ledger.get(child.id)
+    assert.equal(entry.cap, 1)
+    assert.equal(isForegroundRoundCapChild(child.id), true)
+    h.controller.setCount(child.id, 2)
+    const result = await pending
+    assert.deepEqual(result.output, [
+      { type: 'text', text: roundCapStoppedMarker(1, 1) },
+      { type: 'text', text: 'fresh partial' },
+    ])
+    assert.equal(cancellations.length, 1)
+    assert.equal(cancellations[0].kind, 'hook')
+    assert.equal(disposals, 1)
+    assert.equal(h.ledger.get(child.id), undefined, 'foreground finally removes the retained entry')
+    assert.equal(isForegroundRoundCapChild(child.id), false)
+  } finally {
+    fixture.cleanup()
+  }
+})
+
+test('T5b resumed hard stop uses onResumed budget and returns resumed partial output', async () => {
+  const { runAgentTool } = await import('../src/tool-run-agent.ts')
+  const fixture = await t5aAgentFixture(1)
+  const childId = 'resume-child'
+  const { recordRegistryChild, releaseRegistryChild } = await import('../src/caller-guard.ts')
+  recordRegistryChild(childId)
+  let child
+  const own = []
+  const h = harness({ cancel(_entry, cause) { child.cancel(cause) } })
+  child = {
+    id: childId,
+    session: {
+      header: { parentSession: 'parent-1' },
+      seq: 10,
+      snapshotEvents(from) {
+        assert.equal(from, 10)
+        return own
+      },
+    },
+    followup() {
+      const entry = h.ledger.get(childId)
+      assert.equal(entry.boundarySeq, 10)
+      own.push(
+        { type: 'turn/start', seq: 11, data: { turn: 2 } },
+        { type: 'step/start', seq: 12, data: { turn: 2, step: 0 } },
+        { type: 'assistant/message', seq: 13, data: { message: { role: 'assistant', content: [{ type: 'text', text: 'resumed partial' }] }, stream: [] } },
+      )
+      h.controller.setCount(childId, 2)
+    },
+    cancel(cause) {
+      own.push({ type: 'turn/end', seq: 14, data: { turn: 2, reason: { kind: 'aborted', reason: cause } } })
+    },
+    async whenIdle() {},
+  }
+  const prior = [
+    { type: 'turn/start', data: { turn: 1 } },
+    { type: 'step/start', data: { turn: 1, step: 0 } },
+    { type: 'turn/end', data: { turn: 1, reason: { kind: 'error' } } },
+  ]
+  const parent = {
+    id: 'parent-1',
+    options: { subagentDepth: 0, provider: 'parent-prov', model: 'parent-model' },
+    session: { header: {}, requestHeader: () => undefined },
+    ctx: {
+      effect(fn) {
+        const release = fn()
+        return typeof release === 'function' ? release : () => {}
+      },
+      agents: {
+        async resume() {
+          return { agent: child, async dispose() {} }
+        },
+        get() { return undefined },
+      },
+    },
+  }
+  const ctx = {
+    tools: {},
+    agents: { get() { return undefined } },
+    subagents: {
+      waitForTreeWork() {},
+      async listDescendants() {
+        return [{ kind: 'child', depth: 1, id: childId, mode: 'continuable', label: '[fg] worker' }]
+      },
+    },
+    get(name) {
+      if (name === 'agents') return { get() { return undefined } }
+      if (name === 'sessionPersistence') {
+        return {
+          async open() {
+            return { async read() { return { events: prior } }, async close() {} }
+          },
+        }
+      }
+      return undefined
+    },
+  }
+  try {
+    const tool = runAgentTool(ctx, {
+      agentsDir: fixture.dir,
+      provider: 'spawn',
+      toolName: 'use_agent',
+      resume: 'auto',
+      roundCapController: h.controller,
+      isWebMounted: () => true,
+      roundCapGrace: 1,
+    })
+    const result = await tool.execute(
+      { agent: 'worker', prompt: 'continue' },
+      { agent: parent, signal: new AbortController().signal },
+    )
+    assert.equal(result.kind, 'agent-result')
+    assert.match(result.output[0].text, /^Resumed from the interrupted prior run/)
+    assert.deepEqual(result.output.slice(1), [
+      { type: 'text', text: roundCapStoppedMarker(1, 1) },
+      { type: 'text', text: 'resumed partial' },
+    ])
+    assert.equal(h.ledger.get(childId), undefined)
+  } finally {
+    releaseRegistryChild(childId)
+    fixture.cleanup()
+  }
+})
+
+test('T5b background hard stop sends next-step without wakeup after end and removes the entry', async () => {
+  const { apply, wasRoundCapped } = await import('../src/index.ts')
+  assert.equal(typeof wasRoundCapped, 'function', 'R3 judgement is exposed from the package entry')
+  assert.equal(wasRoundCapped([{
+    type: 'turn/end',
+    data: { reason: { kind: 'aborted', reason: { kind: 'hook', reason: roundCapStopReason(1, 1) } } },
+  }]), true)
+
+  const fixture = await t5aAgentFixture(1)
+  const listeners = []
+  const rootEffects = new Map()
+  const webEffects = new Map()
+  const tools = []
+  const agents = new Map()
+  const notices = []
+  let injectResult
+  const parent = {
+    ...t5aParent(false),
+    send(message, target, wakeup) { notices.push({ message, target, wakeup }) },
+  }
+  agents.set(parent.id, parent)
+  const ctx = {
+    logger: { warn() {} },
+    on(name, listener) { listeners.push({ name, listener }); return () => {} },
+    effect(fn, name) {
+      const disposer = fn()
+      rootEffects.set(name, typeof disposer === 'function' ? disposer : () => {})
+      return () => {}
+    },
+    inject(deps, callback) {
+      if (!deps.includes('connection') || !deps.includes('webServer')) return
+      const web = {
+        effect(fn, name) {
+          const disposer = fn()
+          webEffects.set(name, typeof disposer === 'function' ? disposer : () => {})
+          return () => {}
+        },
+        connection: { fetch: { register() {} } },
+      }
+      injectResult = callback(web)
+    },
+    subagents: {
+      getProvider: () => ({ name: 'spawn' }),
+      async startActivation(spec) {
+        const child = {
+          id: spec.childId,
+          status: 'running',
+          ctx: { get: () => undefined },
+          cancel() {}, steer() {}, followup() {},
+        }
+        agents.set(spec.childId, child)
+        return t5aActivation(spec.childId)
+      },
+    },
+    agents: { get: id => agents.get(id) },
+    tools: { register(tool) { tools.push(tool); return () => {} } },
+    skills: { registerProvider(create) { create({ signal: new AbortController().signal, invalidate() {} }); return () => {} } },
+    get(name) { return name === 'settings' ? { describe: () => [] } : undefined },
+  }
+  const emit = (name, payload) => {
+    for (const item of [...listeners]) {
+      if (item.name !== name) continue
+      if (name === 'session/event') item.listener(payload.session, payload.event)
+      else item.listener(payload)
+    }
+  }
+  try {
+    apply(ctx, {
+      agentsDir: fixture.dir,
+      provider: 'spawn',
+      toolName: 'use_agent',
+      askToolName: 'ask_agent',
+      resume: 'off',
+      roundCapGrace: 1,
+    })
+    const tool = tools.find(candidate => candidate.name === 'use_agent')
+    const exec = { agent: parent, signal: new AbortController().signal }
+    const first = await tool.execute({ agent: 'worker', prompt: 'background', background: true }, exec)
+    const firstChild = agents.get(first.subagentId)
+    emit('session/event', { session: firstChild.id, event: assistant(1) })
+    emit('session/event', { session: firstChild.id, event: assistant(2) })
+    emit('agent/disposed', { agent: firstChild })
+    assert.equal(notices.length, 0, 'notification waits for subagent/end payload')
+    const end = {
+      id: firstChild.id,
+      parentSessionId: parent.id,
+      stopReason: 'aborted',
+      lastAssistantMessage: [{ type: 'text', text: 'background partial' }],
+    }
+    emit('subagent/end', end)
+    assert.equal(notices.length, 1)
+    assert.equal(notices[0].target, 'next-step')
+    assert.equal(notices[0].wakeup, false)
+    assert.match(notices[0].message.content[0].text, /^Round cap reached \(cap 1, grace 1\)/)
+    assert.match(notices[0].message.content[0].text, /background partial/)
+    emit('subagent/end', end)
+    assert.equal(notices.length, 1, 'end cleanup prevents duplicate notices')
+
+    const second = await tool.execute({ agent: 'worker', prompt: 'missing parent', background: true }, exec)
+    const secondChild = agents.get(second.subagentId)
+    emit('session/event', { session: secondChild.id, event: assistant(1) })
+    emit('session/event', { session: secondChild.id, event: assistant(2) })
+    emit('agent/disposed', { agent: secondChild })
+    agents.delete(parent.id)
+    emit('subagent/end', {
+      id: secondChild.id,
+      parentSessionId: parent.id,
+      stopReason: 'aborted',
+      lastAssistantMessage: [{ type: 'text', text: 'undeliverable' }],
+    })
+    assert.equal(notices.length, 1, 'missing/destroyed parent skips notice without throwing')
+  } finally {
+    for (const dispose of webEffects.values()) dispose()
+    for (const dispose of rootEffects.values()) await dispose()
+    if (injectResult !== undefined) await injectResult.catch(() => {})
+    fixture.cleanup()
+  }
+})

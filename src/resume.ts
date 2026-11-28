@@ -360,6 +360,12 @@ export interface ResumeDriveInput {
   readonly noticeSummary: string
   /** Caller cancellation, observed for the whole drive. */
   readonly signal: AbortSignal
+  /**
+   * Called after `agents.resume` publishes the child and before the continuation
+   * follow-up. The boundary is the resumed session's current `seq`, so a fresh
+   * per-activation round budget never counts replayed work.
+   */
+  readonly onResumed?: (child: Agent, boundarySeq: number) => void
 }
 
 /** Terminal outcome of one resumed continuation turn. */
@@ -446,6 +452,7 @@ async function driveLegacyResume(input: ResumeDriveInput): Promise<ResumedRunRes
     // the live child before disposal and fail identically in bare contexts
     // without persistence.
     const boundary = child.session.seq
+    input.onResumed?.(child, boundary)
     if (!flags.cancelled) {
       child.followup(createUserMessage({
         content: [{ type: 'text', text: input.continuationPrompt }],

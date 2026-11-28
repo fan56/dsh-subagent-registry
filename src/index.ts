@@ -20,6 +20,8 @@ import { readFile } from 'node:fs/promises'
 import { fileURLToPath } from 'node:url'
 import z from '@deepseek-ai/schemastery'
 import type { Context } from '@deepseek-ai/cordis'
+import type { SubagentRunEndInfo } from '@deepseek-ai/dsh-subagent'
+import type { SessionId } from '@deepseek-ai/dsh-session'
 // Types only (erased at emit). The runtime import is deliberately avoided:
 // the registry-published dsh-skill lib imports host-closure siblings
 // (@deepseek-ai/dsh-scope, dsh-llm — peers of it, but absent from a plugin
@@ -29,6 +31,7 @@ import type { Context } from '@deepseek-ai/cordis'
 import type { SkillCandidate, SkillDefinition, SkillProvider } from '@deepseek-ai/dsh-skill'
 import type { SubprocessHandle, SubprocessSpawnSpec } from '@deepseek-ai/dsh-subprocess'
 import type { Language } from './preset-contract.ts'
+import { createUserMessage } from '@deepseek-ai/dsh-llm'
 import { asVolatileRef, type VolatileRef } from './ptc/config.ts'
 import { ACP_CODES, classifyAcpError } from './acp/errors.ts'
 import { AgyAcpProvider } from './acp/provider.ts'
@@ -44,12 +47,19 @@ import { makePtcEnabledReader, registerSubagentsCommand, writeRegistryConfig, SU
 const BUNDLED_SKILL_RANK = 600
 import { agentsDir, expandHome, THINKING_LEVELS } from './agents-dir.ts'
 import { seedBundledAgents } from './seed-defaults.ts'
-import { builtinAgyIgnoringToggle, runAgentTool, visibleBuiltinAgy, type RunAgentConfig } from './tool-run-agent.ts'
+import {
+  builtinAgyIgnoringToggle,
+  isForegroundRoundCapChild,
+  runAgentTool,
+  visibleBuiltinAgy,
+  type RunAgentConfig,
+} from './tool-run-agent.ts'
 import { askAgentTool } from './interactive.ts'
 import { registerDelegationGuidance } from './delegation-guidance.ts'
 import { registerPresetsRpc } from './presets-rpc.ts'
 import { mountPresetSupportRows } from './preset-mount.ts'
 import { createRoundCapRuntime, installChildCompositionListener } from './host-compat.ts'
+import { buildCappedNotice, type RoundCapHookCause } from './round-cap.ts'
 
 // Profile-aware runtime synthesis (the read side of the model-profile
 // feature): dsh-tui-pi imports these from this package.
@@ -65,6 +75,8 @@ export {
   REGISTRY_DELEGATION_ENTRY_POINTS,
 } from './caller-guard.ts'
 export { foregroundLabel, stripForegroundLabel } from './resume.ts'
+// R3 entry point: ledger hardStopped first, persisted turn/end hook reason second.
+export { wasRoundCapped } from './round-cap.ts'
 export { composeAgentRuntime, readModelProfilesDoc, workspaceProfileName } from './profile-resolution.ts'
 // Issue #9 seam: the runtime-mounted agent-preset support rows and the
 // mount/unmount function, exported for the preset-mount regression test.
@@ -339,9 +351,15 @@ export function apply(ctx: Context, config: RunAgentConfig): void {
     }
     return service.spawn(spec)
   }
+  const backgroundHardStops = new Map<string, { parentId?: string; cause: RoundCapHookCause }>()
   const roundCapRuntime = createRoundCapRuntime(ctx, {
-    // T5b seam: replace this no-op with foreground/background hard-stop routing.
-    onHardStop: () => {},
+    onHardStop: (entry, cause) => {
+      // Foreground callers keep their entry until settle and return the marker
+      // inline. Background continuable children are notified at subagent/end,
+      // after the host has selected lastAssistantMessage.
+      if (isForegroundRoundCapChild(entry.childId)) return
+      backgroundHardStops.set(entry.childId, { parentId: entry.parentId, cause })
+    },
   })
   const runConfig: RunAgentConfig & { language: Language } = {
     ...config,
@@ -476,9 +494,50 @@ export function apply(ctx: Context, config: RunAgentConfig): void {
   ctx.effect(() => {
     const releaseComposition = installChildCompositionListener(ctx)
     const releaseRoundCap = roundCapRuntime.install()
+    const releaseRoundCapEnd = ctx.on('subagent/end', (info: SubagentRunEndInfo) => {
+      const entry = roundCapRuntime.controller.ledger.get(info.id)
+      if (entry === undefined) return
+      const hardStop = backgroundHardStops.get(info.id)
+      try {
+        // A foreground holder consumes result.output in tool-run-agent.ts and
+        // removes the entry in its finally block. Only background children send
+        // a parent notice here.
+        if (!isForegroundRoundCapChild(info.id)) {
+          const notice = buildCappedNotice(entry, info.lastAssistantMessage, hardStop?.cause)
+          if (notice !== undefined && entry.parentId !== undefined) {
+            try {
+              const parent = ctx.agents.get(entry.parentId as SessionId)
+              if (parent !== undefined) {
+                parent.send(createUserMessage({
+                  content: [{ type: 'text', text: notice.text }],
+                  source: {
+                    kind: 'dsh-subagent-registry',
+                    form: 'notice',
+                    summary: 'Round cap reached; partial output follows.',
+                  },
+                }), notice.target, notice.wakeup)
+              }
+            } catch {
+              // Teardown/root mismatch makes the parent undeliverable; cleanup still proceeds.
+            }
+          }
+        }
+      } finally {
+        backgroundHardStops.delete(info.id)
+        if (!isForegroundRoundCapChild(info.id)) roundCapRuntime.controller.remove(info.id)
+      }
+    })
+    const releaseHardStopParents = ctx.on('agent/disposed', ({ agent }: { agent: { id: string } }) => {
+      for (const [childId, hardStop] of backgroundHardStops) {
+        if (hardStop.parentId === agent.id) backgroundHardStops.delete(childId)
+      }
+    })
     return () => {
+      releaseHardStopParents()
+      releaseRoundCapEnd()
       releaseRoundCap()
       releaseComposition()
+      backgroundHardStops.clear()
     }
   }, 'dsh-subagent-registry:child-composition')
   // Registering the experimental provider below emits `subagent/provider-added`;
@@ -504,6 +563,10 @@ export function apply(ctx: Context, config: RunAgentConfig): void {
           disabledAgents: runConfig.disabledAgents,
           agy: runConfig.agy,
           language,
+          agentSwitches: runConfig.agentSwitches,
+          roundCapGrace: runConfig.roundCapGrace,
+          roundCapController: roundCapRuntime.controller,
+          isWebMounted: roundCapRuntime.isWebMounted,
         })
       }
       const replace = async (): Promise<void> => {
