@@ -128,15 +128,15 @@ persona system prompt по описанию пользователя, **испо
 
 | Ключ | По умолчанию | Описание |
 | --- | --- | --- |
-| `agentsDir` | `~/.dsh/agents` | Agent file directory; only the default literal resolves against `$DSH_HOME`; custom paths are used verbatim after `~` expansion. |
-| `provider` | `spawn` | Subagent provider (dsh-base's spawn). |
-| `toolName` | `use_agent` | Dispatch tool name; the leaf deny list follows it. |
-| `askToolName` | `ask_agent` | Follow-up tool name. |
-| `leafDenyTools` | `[]` | Empty = static default ∩ host-registered tools; non-empty passed through verbatim. |
-| `resume` | `auto` | Resume mode: `auto` / `opt-in` / `off`. |
-| `language` | `zh` | UI/guide/template language: `zh` / `en` / `ru` / `es`; restart dsh after changing. |
-| `disabledAgents` | `[]` (volatile) | Roster toggle: hides names and refuses hard-named calls; agent files are never touched. |
-| `ptcEnabled` | `false` | Codemode toolchain gate; true takes effect on the next mount (non-volatile). |
+| `agentsDir` | `~/.dsh/agents` | Только литерал по умолчанию разрешается через `$DSH_HOME` (то есть `$DSH_HOME/agents`); пользовательское значение после раскрытия `~` используется **как есть**, без перепривязки к dsh home. |
+| `provider` | `spawn` | Provider суб-агентов. |
+| `toolName` | `use_agent` | Имя инструмента запуска; при изменении список запретов для листовых агентов подстраивается автоматически. |
+| `askToolName` | `ask_agent` | Имя инструмента уточняющих вопросов. |
+| `leafDenyTools` | `[]` | Пусто = статический умолчание (`subagent`/`subagent_fork`/`workflow`/`ralph` + `toolName`) ∩ инструменты, зарегистрированные на хосте сейчас (защита от устаревших имён, вызывающих fail-fast хоста); непустое передаётся **как есть**, без пересечения, устаревшие записи отклоняет валидация хоста. |
+| `resume` | `auto` | Режим продолжения, см. следующий раздел. |
+| `language` | `zh` | Язык интерфейса/гида/предустановленных шаблонов агентов: `zh` / `en` / `ru` / `es`; после изменения перезапустите dsh, см. следующий раздел. |
+| `disabledAgents` | `[]` (volatile) | Переключатель ростера: перечисленные имена исчезают из ростеров `use_agent`/`ask_agent`; путь выполнения перечитывает живое значение и отклоняет жёстко названного агента. **Семантика отключения живёт в этом ключе конфигурации, а не во frontmatter** — файлы агентов не изменяются. Volatile-запись применяется на лету (вместе с обновлением ростера); команда `/registry-config` пишет её за вас. |
+| `ptcEnabled` | `false` | Воротало цепочки codemode: false не регистрирует ничего дополнительного; true регистрирует инструмент `codemode` в standing scope при следующем монтировании плагина (перезапуск dsh). Шесть jev-ключей volatile и читаются на каждый вызов. |
 | `jevEnabled` | `false` (volatile) | jev master switch; false = zero jev calls. |
 | `jevBackend` | `zen` (volatile) | `zen` / `native` / `openrouter`. |
 | `jevModel` | `''` (volatile) | Pinned model id; empty = backend default at call time. |

@@ -128,9 +128,10 @@ entries, and re-creating the same name does not restore the old values.
 - **Dispatch mode**: `foreground` / `background`; the call's explicit
   `background` still wins.
 - **Resume**: on = `auto` (explicitly opens auto-resume for this agent),
-  off = `off`; the plugin-wide `resume` mode and the call's arguments still
-  win. Background dispatches always start clean, so the switch has no say
-  there.
+  off = `off`. Priority is call arguments > inline switch > the plugin-wide
+  `resume` mode (see the priority line below); an explicit `resume: true` still
+  continues a run force-stopped by the round cap. Background dispatches always
+  start clean, so the switch has no say there.
 - **Round cap**: a positive integer standing in for the agent file's
   `maxRounds`; "Follow" = uncapped (or the file's `maxRounds`).
 
@@ -220,7 +221,10 @@ Frontmatter keys: `name` (required), `description`, `display_name`, `model`
 (`provider/model`; absent = inherit), `thinking`
 (`off/low/medium/high/max`; absent = inherit), `deep` (deprecated, retained
 for compatibility but ignored at runtime — every child is a leaf and may not
-spawn subagents), `background` (`true` = dispatch in the background by default).
+spawn subagents), `background` (`true` = dispatch in the background by default),
+`maxRounds` (positive integer, per-agent turn cap overriding the global
+`dsh-tui.maxRounds`; run by this plugin's ladder on web profiles and by the host
+tui-pi hard-stop ladder on TUI — see "Switch and round-cap execution boundaries").
 Unknown keys are silently ignored.
 
 ### Concurrency and round limits (since 0.1.7)
@@ -238,8 +242,9 @@ frontmatter are retained for compatibility and ignored at runtime; nested
 delegation is not supported and a child cannot derive descendants.
 
 `maxRounds` (a per-agent turn budget) **stays**: the official subagent seam
-has no round-budget capability, and the key is still consumed by the host
-TUI's hard-stop ladder.
+has no round-budget capability; web profiles run it through this plugin's ladder
+(reminder → grace → force-stop) while TUI keeps using the host hard-stop ladder —
+see "Switch and round-cap execution boundaries".
 
 → **Full reference**: [docs/AGENT-FORMAT.md](docs/AGENT-FORMAT.md) — every key's
 validation and failure modes, `thinking` semantics, resume mechanics,
@@ -270,7 +275,8 @@ section of the cordis.patch.yml `insert` entry):
 ## The /registry-config command
 
 Type `/registry-config` in the session to open the management wizard (two
-multi-select questions through ask_user_question):
+multi-select questions through ask_user_question, plus one more "turn agy on /
+off" question when the external-tasks wiring is present — Q3):
 
 1. **The disable toggle**: check the agents to disable (the checked set
    becomes the new `disabledAgents`; leaving it blank = unchanged, it cannot

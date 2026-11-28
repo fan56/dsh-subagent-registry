@@ -455,7 +455,9 @@ const INVOCATION = { agent: { id: 'root-1' }, rawInput: '', signal: new AbortCon
     assert.match(strings.agyStatusLine, /agyBackground/, `${language} status names the live background default`)
     assert.match(strings.agyStatusLine, /background=false/, `${language} status explains foreground opt-in`)
     assert.match(strings.agyStatusLine, /settlement notice|结算通知/, `${language} status explains result delivery`)
-    assert.match(strings.agyStatusLine, /外部任务/, `${language} status names the web stop tab`)
+    // The stop tab is localized: only the Chinese locale keeps 「外部任务」;
+    // en/ru/es use the localized "External tasks" name.
+    assert.match(strings.agyStatusLine, language === 'zh' ? /外部任务/ : /External tasks/, `${language} status names the web stop tab`)
     if (language === 'zh') {
       assert.match(question.detail, /默认后台派活/)
       assert.match(question.detail, /外部任务不能追问/)

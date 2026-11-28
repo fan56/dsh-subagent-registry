@@ -106,8 +106,9 @@
 - **思考档位**：与 agent 文件同一白名单（`off/low/medium/high/xhigh/max`）；合成出的
   档位不被生效模型支持时自动去掉档位，并在该次派发结果前置一条说明。
 - **运行方式**：`foreground` / `background`；调用参数 `background` 仍然优先。
-- **断点续跑**：开 = `auto`（对该 agent 显式放开自动续跑）、关 = `off`；插件全局
-  `resume` 档位与调用参数仍然优先。后台派发本来就干净启动，该开关不参与。
+- **断点续跑**：开 = `auto`（对该 agent 显式放开自动续跑）、关 = `off`；优先级为
+  调用参数 > 行内开关 > 插件全局 `resume` 档位（见下段优先级表）。显式
+  `resume: true` 仍可续跑被轮次强停的任务。后台派发本来就干净启动，该开关不参与。
 - **轮次上限**：正整数，替代 agent 文件的 `maxRounds`；「跟随」= 不限（或文件里的
   `maxRounds`）。
 
@@ -173,7 +174,7 @@ You are my-agent. 这段 markdown 正文会原样作为 system prompt。
 
 Frontmatter 字段：`name`（必填）、`description`、`display_name`、`model`
 （`provider/model`，缺省继承）、`thinking`（`off/low/medium/high/max`，缺省继承）、
-`deep`（已弃用，仅为兼容保留、运行时忽略；所有子代理都是叶子，不能再开子代理）、`background`（`true` = 默认后台跑）、`maxRounds`（正整数，per-agent 轮数上限，覆盖 `dsh-tui.maxRounds` 全局值；宿主 TUI 的硬停梯消费）。
+`deep`（已弃用，仅为兼容保留、运行时忽略；所有子代理都是叶子，不能再开子代理）、`background`（`true` = 默认后台跑）、`maxRounds`（正整数，per-agent 轮数上限，覆盖 `dsh-tui.maxRounds` 全局值；web profile 由本插件的轮次梯执行，TUI 仍走宿主硬停梯，见「开关与轮次上限的执行边界」）。
 未知字段静默忽略。
 
 ### 并发与轮数上限（0.1.7 起）
@@ -187,7 +188,8 @@ Frontmatter 字段：`name`（必填）、`description`、`display_name`、`mode
 `deep` frontmatter 仅为兼容保留，运行时忽略；不支持嵌套委派，子代理不能派生后代。
 
 `maxRounds`（per-agent 轮数上限）**本插件继续保留**：官方 subagent seam 没有轮数
-预算能力，该键仍由宿主 TUI 的硬停梯消费。
+预算能力；web profile 由本插件的轮次梯执行（提醒 → 宽限 → 强停），TUI 仍由宿主
+硬停梯消费，见「开关与轮次上限的执行边界」。
 
 → **完整参考**：[docs/AGENT-FORMAT.md](./docs/AGENT-FORMAT.md)（英文）——每个字段
 的校验与失败行为、`thinking` 语义、续跑机制、后台派发、配置项、已知边界。

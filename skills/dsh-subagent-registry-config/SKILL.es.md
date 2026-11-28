@@ -107,15 +107,15 @@ interruptores en línea: 28 claves en total, según el esquema de `src/index.ts`
 
 | Clave | Predeterminado | Descripción |
 | --- | --- | --- |
-| `agentsDir` | `~/.dsh/agents` | Agent file directory; only the default literal resolves against `$DSH_HOME`; custom paths are used verbatim after `~` expansion. |
-| `provider` | `spawn` | Subagent provider (dsh-base's spawn). |
-| `toolName` | `use_agent` | Dispatch tool name; the leaf deny list follows it. |
-| `askToolName` | `ask_agent` | Follow-up tool name. |
-| `leafDenyTools` | `[]` | Empty = static default ∩ host-registered tools; non-empty passed through verbatim. |
-| `resume` | `auto` | Resume mode: `auto` / `opt-in` / `off`. |
-| `language` | `zh` | UI/guide/template language: `zh` / `en` / `ru` / `es`; restart dsh after changing. |
-| `disabledAgents` | `[]` (volatile) | Roster toggle: hides names and refuses hard-named calls; agent files are never touched. |
-| `ptcEnabled` | `false` | Codemode toolchain gate; true takes effect on the next mount (non-volatile). |
+| `agentsDir` | `~/.dsh/agents` | Solo el literal predeterminado se resuelve respecto a `$DSH_HOME` (es decir, `$DSH_HOME/agents`); un valor personalizado se usa **tal cual** tras expandir `~`, sin volver a anclarlo al directorio home de dsh. |
+| `provider` | `spawn` | Proveedor de subagentes. |
+| `toolName` | `use_agent` | Nombre de la herramienta de lanzamiento; si usas un nombre personalizado, la lista de denegación de las hojas lo sigue automáticamente. |
+| `askToolName` | `ask_agent` | Nombre de la herramienta de preguntas de seguimiento. |
+| `leafDenyTools` | `[]` | Vacía = valor estático predeterminado (`subagent`/`subagent_fork`/`workflow`/`ralph` + `toolName`) ∩ las herramientas registradas actualmente en el host (evita que nombres obsoletos disparen el fail-fast del host); si no está vacía, se **pasa tal cual**, sin intersección, y la validación del host rechaza las entradas obsoletas. |
+| `resume` | `auto` | Modo de reanudación; consulta la sección siguiente. |
+| `language` | `zh` | Idioma de la interfaz, de la guía y de las plantillas de agentes incluidas: `zh` / `en` / `ru` / `es`; reinicia dsh tras cambiarlo; consulta la sección siguiente. |
+| `disabledAgents` | `[]` (volátil) | El interruptor de la lista de agentes: los nombres incluidos desaparecen de las listas de `use_agent`/`ask_agent`; la ruta de ejecución vuelve a comprobar el valor vigente y rechaza las llamadas que los nombran explícitamente. **La semántica de desactivación está en esta clave de configuración, no en el frontmatter** — los archivos de agentes nunca se modifican. Una escritura volátil se aplica en caliente (junto con la actualización de la lista); el comando `/registry-config` la escribe por ti. |
+| `ptcEnabled` | `false` | El interruptor de la cadena de herramientas codemode: false no registra nada adicional; true registra la herramienta `codemode` en ámbito permanente (standing scope) en el siguiente montaje del plugin (reinicio de dsh). Las seis claves jev son volátiles y se leen en cada llamada. |
 | `jevEnabled` | `false` (volatile) | jev master switch; false = zero jev calls. |
 | `jevBackend` | `zen` (volatile) | `zen` / `native` / `openrouter`. |
 | `jevModel` | `''` (volatile) | Pinned model id; empty = backend default at call time. |
