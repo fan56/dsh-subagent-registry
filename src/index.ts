@@ -29,7 +29,7 @@ import type { Context } from '@deepseek-ai/cordis'
 import type { SkillCandidate, SkillDefinition, SkillProvider } from '@deepseek-ai/dsh-skill'
 import type { SubprocessHandle, SubprocessSpawnSpec } from '@deepseek-ai/dsh-subprocess'
 import type { Language } from './preset-contract.ts'
-import { asVolatileRef } from './ptc/config.ts'
+import { asVolatileRef, type VolatileRef } from './ptc/config.ts'
 import { ACP_CODES, classifyAcpError } from './acp/errors.ts'
 import { AgyAcpProvider } from './acp/provider.ts'
 import { createCodemodeTool, type CodemodeDeps } from './ptc/runner.ts'
@@ -218,13 +218,12 @@ export const inject = ['tools', 'subagents', 'agents', 'skills', 'systemPrompt']
  * are the standalone plugin's (jev OFF, zen backend, 3000 ms, usage sink
  * `<dsh home>/storages/ptc-subagent`).
  *
- * The experimental external ACP member (`agy`): `agyEnabled` (default false)
- * is NOT volatile — flipping it remounts the plugin, which is exactly the
- * `registry-acp` provider register/unregister act. The five tuning keys
- * (`agyModel`, `agyPermission`, `agyTimeoutMs`, `agyHandshakeTimeoutMs`,
- * `agyMaxConcurrent`) are volatile and read per dispatch through the loader's
- * live refs, so a settings edit never disturbs a running task. Twenty-one keys
- * in total.
+ * The experimental external ACP member (`agy`) and its panel use ten volatile
+ * keys: `agyEnabled`, `agyBackground`, `agyThinking`, `agyBackgroundTimeoutMs`,
+ * `agyModel`, `agyPermission`, `agyTimeoutMs`, `agyHandshakeTimeoutMs`,
+ * `agyMaxConcurrent`, and `hideAgyEntry`. Tuning values are read per dispatch
+ * through the loader's live refs, so a settings edit never disturbs a running
+ * task. Twenty-five keys in total.
  */
 export const Config = z.object({
   agentsDir: z.string().default('~/.dsh/agents'),
@@ -242,12 +241,16 @@ export const Config = z.object({
   jevTimeoutMs: z.natural().min(1).default(3000).volatile(),
   jevSecretFile: z.string().default('').volatile(),
   storageDir: z.string().default('').volatile(),
-  agyEnabled: z.boolean().default(false),
-  agyModel: z.string().default('').volatile(),
-  agyPermission: z.union(['allow', 'reject']).default('reject').volatile(),
-  agyTimeoutMs: z.natural().min(1).default(600000).volatile(),
-  agyHandshakeTimeoutMs: z.natural().min(1).default(20000).volatile(),
-  agyMaxConcurrent: z.natural().min(1).default(1).volatile(),
+  agyEnabled: z.boolean().default(false).description('Enable the built-in agy member.').volatile(),
+  agyBackground: z.boolean().default(true).description('Default dispatch mode when an agy call omits background.').volatile(),
+  agyThinking: z.union(['', 'low', 'medium', 'high', 'xhigh']).default('').description('Thinking tier for agy; empty leaves agy\'s default unchanged.').volatile(),
+  agyBackgroundTimeoutMs: z.natural().min(1).default(3600000).description('Task timeout in milliseconds for background agy runs.').volatile(),
+  agyModel: z.string().default('').description('Default agy model family; empty uses agy\'s default.').volatile(),
+  agyPermission: z.union(['allow', 'reject']).default('reject').description('Automatically allow or reject agy permission requests.').volatile(),
+  agyTimeoutMs: z.natural().min(1).default(600000).description('Task timeout in milliseconds for foreground agy runs only.').volatile(),
+  agyHandshakeTimeoutMs: z.natural().min(1).default(20000).description('Timeout in milliseconds for the agy ACP handshake.').volatile(),
+  agyMaxConcurrent: z.natural().min(1).default(1).description('Maximum number of concurrent agy runs.').volatile(),
+  hideAgyEntry: z.boolean().default(false).description('Hide the External tasks tab; host-owned entries are unaffected.').volatile(),
 })
 
 /** The host subprocess seam shape this plugin touches (structural, no hard import). */
@@ -302,11 +305,13 @@ export function apply(ctx: Context, config: RunAgentConfig): void {
   // under one root. A configured custom path is taken verbatim (after `~`
   // expansion).
   const dir = config.agentsDir === '~/.dsh/agents' ? agentsDir() : expandHome(config.agentsDir)
-  // Experimental agy member: the switch is non-volatile (a flip remounts the
-  // plugin), while the five tuning keys are read per dispatch through their
-  // live refs. The resolver seam is synchronous so the roster build stays
+  // Experimental agy member: the switch is volatile. T3 only normalizes its
+  // live ref at apply time; event-driven provider synchronization belongs to
+  // T7b. The resolver seam is synchronous so the roster build stays
   // synchronous; the async host lookup fills the cache at inject time.
-  const agyEnabled = (config as { agyEnabled?: boolean }).agyEnabled === true
+  const agyEnabled = asVolatileRef(
+    (config as { agyEnabled?: boolean | VolatileRef<boolean> }).agyEnabled,
+  ).get() === true
   const agyRaw = config as unknown as Record<string, unknown>
   let subprocessService: AgySubprocessLike | undefined
   let agyExecutable: string | undefined
@@ -521,9 +526,11 @@ export function apply(ctx: Context, config: RunAgentConfig): void {
       args: ['acp'],
       spawn: agySpawn,
       get model() { return asVolatileRef(agyRaw.agyModel as string | undefined).get() },
+      get thinking() { return asVolatileRef(agyRaw.agyThinking as string | undefined).get() },
       get permission() { return asVolatileRef(agyRaw.agyPermission as 'allow' | 'reject' | undefined).get() },
       get handshakeTimeoutMs() { return asVolatileRef(agyRaw.agyHandshakeTimeoutMs as number | undefined).get() },
-      get timeoutMs() { return asVolatileRef(agyRaw.agyTimeoutMs as number | undefined).get() },
+      get agyTimeoutMs() { return asVolatileRef(agyRaw.agyTimeoutMs as number | undefined).get() },
+      get agyBackgroundTimeoutMs() { return asVolatileRef(agyRaw.agyBackgroundTimeoutMs as number | undefined).get() },
       get maxConcurrent() { return asVolatileRef(agyRaw.agyMaxConcurrent as number | undefined).get() },
       log: {
         log: (line) => {

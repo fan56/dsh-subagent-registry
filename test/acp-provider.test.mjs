@@ -5,9 +5,9 @@ import { once } from 'node:events'
 import { spawn } from 'node:child_process'
 import { PassThrough } from 'node:stream'
 import { fileURLToPath } from 'node:url'
-import { AgyAcpProvider } from '../lib/acp/provider.js'
-import { ACP_CODES } from '../lib/acp/errors.js'
-import { NESTED_DELEGATION_ERROR_CODE, recordRegistryChild, releaseRegistryChild } from '../lib/caller-guard.js'
+import { AgyAcpProvider } from '../src/acp/provider.ts'
+import { ACP_CODES } from '../src/acp/errors.ts'
+import { NESTED_DELEGATION_ERROR_CODE, recordRegistryChild, releaseRegistryChild } from '../src/caller-guard.ts'
 
 const FAKE = fileURLToPath(new URL('./fixtures/fake-acp-agent.mjs', import.meta.url))
 const CWD = process.cwd()
@@ -30,9 +30,13 @@ function makeProvider(opts = {}) {
   const provider = new AgyAcpProvider({
     maxConcurrent: opts.maxConcurrent,
     handshakeTimeoutMs: 1500,
+    agyTimeoutMs: opts.agyTimeoutMs,
+    agyBackgroundTimeoutMs: opts.agyBackgroundTimeoutMs,
     timeoutMs: 1500,
     eofGraceMs: 100,
     graceMs: 100,
+    model: opts.model,
+    thinking: opts.thinking,
     log: { log: () => {}, warn: () => {} },
     spawn: (spec) => {
       state.spawns.push(spec)
@@ -122,7 +126,50 @@ async function stopAll(children) {
   console.log('PASS capacity: ACP_BUSY rejects without spawn; counter returns to zero')
 }
 
-// 3. Top-level guard reuses the registry check at provider edge.
+// 3. Per-dispatch background/thinking/timeouts override provider defaults.
+{
+  const { provider, state } = makeProvider({
+    scenario: 'slow',
+    thinking: 'high',
+    agyTimeoutMs: 50,
+    agyBackgroundTimeoutMs: 50,
+  })
+  const { request } = makeRequest()
+  request.background = true
+  request.thinking = 'low'
+  request.agyBackgroundTimeoutMs = 1000
+  const run = await provider.start(request)
+  const result = await run.result
+  const output = result.output.map((block) => block.text).join('')
+  assert.equal(result.stopReason, 'completed', 'explicit background uses the per-dispatch background deadline')
+  assert.match(output, /· low ·/, 'per-dispatch thinking overrides the configured tier')
+  await run.dispose()
+  assert.equal(provider.active, 0)
+  await stopAll(state.children)
+
+  const foreground = makeProvider({ scenario: 'slow', agyTimeoutMs: 1000, agyBackgroundTimeoutMs: 1000 })
+  const foregroundRequest = makeRequest().request
+  foregroundRequest.background = false
+  foregroundRequest.agyTimeoutMs = 50
+  const foregroundRun = await foreground.provider.start(foregroundRequest)
+  const foregroundResult = await foregroundRun.result
+  assert.equal(foregroundResult.stopReason, 'error')
+  assert.match(String(foregroundResult.diagnostic), /ACP_TIMEOUT/, 'explicit foreground uses the per-dispatch foreground deadline')
+  await foregroundRun.dispose()
+  assert.equal(foreground.provider.active, 0)
+  await stopAll(foreground.state.children)
+
+  const legacy = makeProvider({ scenario: 'slow', agyBackgroundTimeoutMs: 50 })
+  const legacyRun = await legacy.provider.start(makeRequest().request)
+  const legacyResult = await legacyRun.result
+  assert.equal(legacyResult.stopReason, 'completed', 'omitted background keeps the legacy foreground timeout fallback')
+  await legacyRun.dispose()
+  assert.equal(legacy.provider.active, 0)
+  await stopAll(legacy.state.children)
+  console.log('PASS dispatch spec: background, thinking and split timeouts reach startAgyRun; omissions keep legacy behavior')
+}
+
+// 4. Top-level guard reuses the registry check at provider edge.
 {
   const { provider, state } = makeProvider()
   const nested = makeRequest({ id: 'child', session: { header: { parentSession: 'top' } } })
@@ -140,7 +187,7 @@ async function stopAll(children) {
   releaseRegistryChild('dsh-registry-child-1')
 }
 
-// 4. dispose is idempotent; result never rejects on a child crash.
+// 5. dispose is idempotent; result never rejects on a child crash.
 {
   const { provider, state } = makeProvider({ scenario: 'crash-mid-prompt' })
   const { request } = makeRequest()
@@ -155,7 +202,7 @@ async function stopAll(children) {
   console.log('PASS lifecycle: result resolves on crash; dispose idempotent')
 }
 
-// 5. Post-publication signal abort disposes the child by itself.
+// 6. Post-publication signal abort disposes the child by itself.
 {
   const { provider, state } = makeProvider({ scenario: 'hang' })
   const { request, controller } = makeRequest()
@@ -172,7 +219,7 @@ async function stopAll(children) {
   console.log('PASS abort: signal observed after startup, process exited, slot released')
 }
 
-// 6. Cancellation during handshake releases the capacity slot.
+// 7. Cancellation during handshake releases the capacity slot.
 {
   const { provider, state } = makeProvider({
     scenario: 'hang',
@@ -189,7 +236,7 @@ async function stopAll(children) {
   console.log('PASS handshake cancel: one spawn, no leaked slot, child reaped')
 }
 
-// 7. A larger cap allows parallel runs; each slot is independent.
+// 8. A larger cap allows parallel runs; each slot is independent.
 {
   const { provider, state } = makeProvider({ scenario: 'hang', maxConcurrent: 2 })
   const a = await provider.start(makeRequest().request)

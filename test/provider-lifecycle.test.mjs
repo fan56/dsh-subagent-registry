@@ -6,7 +6,7 @@ import assert from 'node:assert/strict'
 import { mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { apply, Config } from '../lib/index.js'
+import { apply, Config } from '../src/index.ts'
 
 const DIR = mkdtempSync(join(tmpdir(), 'provider-lifecycle-'))
 
@@ -74,18 +74,23 @@ function config(overrides = {}) {
 const PROVIDER_EFFECT = 'dsh-subagent-registry:acp-provider'
 const disposeProvider = (ctx) => ctx.effects.get(PROVIDER_EFFECT)()
 
-// --- schema defaults: six keys, only the master switch non-volatile --------
+// --- schema defaults: ten agy/panel keys, all volatile ----------------------
 
 {
   const defaults = Config({})
-  assert.equal(defaults.agyEnabled, false, 'master switch is a plain boolean (non-volatile)')
+  assert.equal(Object.keys(defaults).length, 25, 'Config exposes 25 keys')
+  assert.equal(defaults.agyEnabled.get(), false, 'master switch defaults false')
+  assert.equal(defaults.agyBackground.get(), true)
+  assert.equal(defaults.agyThinking.get(), '')
+  assert.equal(defaults.agyBackgroundTimeoutMs.get(), 3600000)
   assert.equal(defaults.agyModel.get(), '')
   assert.equal(defaults.agyPermission.get(), 'reject')
   assert.equal(defaults.agyTimeoutMs.get(), 600000)
   assert.equal(defaults.agyHandshakeTimeoutMs.get(), 20000)
   assert.equal(defaults.agyMaxConcurrent.get(), 1)
-  assert.equal(typeof defaults.agyEnabled.get, 'undefined', 'only the five tuning keys are volatile')
-  console.log('PASS Config: six agy keys with the specified defaults')
+  assert.equal(defaults.hideAgyEntry.get(), false)
+  assert.equal(typeof defaults.agyEnabled.get, 'function', 'master switch is volatile')
+  console.log('PASS Config: 25 keys; ten agy/panel keys are volatile with the specified defaults')
 }
 
 // --- switch off: no provider effect, no registry-acp registration -----------

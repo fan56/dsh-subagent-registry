@@ -1,6 +1,6 @@
 /**
- * The `registry-acp` provider: a one-shot, foreground-only dispatcher for the
- * built-in `agy` member. It advertises no start capabilities, owns a small
+ * The `registry-acp` provider: a one-shot dispatcher for the built-in `agy`
+ * member. It advertises no start capabilities, owns a small
  * serialisation counter for agy's SQLite contention, and never reads the
  * working directory — the host manager already resolved `request.cwd`.
  *
@@ -17,7 +17,7 @@ import {
 import type { SubprocessHandle, SubprocessSpawnSpec } from '@deepseek-ai/dsh-subprocess'
 import { assertTopLevelCaller } from '../caller-guard.ts'
 import { ACP_CODES, classifyAcpError } from './errors.ts'
-import { startAgyRun, type AgyPermissionPolicy, type AgyRunDeps } from './run.ts'
+import { startAgyRun, type AgyPermissionPolicy, type AgyRunDeps, type AgyRunSpec } from './run.ts'
 
 export interface AgyAcpProviderOptions {
   /** Executable and arguments (defaults: `agy`, `['acp']`). */
@@ -28,10 +28,17 @@ export interface AgyAcpProviderOptions {
   /** `agyPermission`; default `reject`. */
   permission?: AgyPermissionPolicy
   handshakeTimeoutMs?: number
+  /** `agyTimeoutMs`; foreground task deadline. */
+  agyTimeoutMs?: number
+  /** `agyBackgroundTimeoutMs`; background task deadline. */
+  agyBackgroundTimeoutMs?: number
+  /** Legacy task-deadline fallback for callers that have not adopted the split keys. */
   timeoutMs?: number
   eofGraceMs?: number
   graceMs?: number
   model?: string
+  /** `agyThinking`; empty/undefined leaves agy's default unchanged. */
+  thinking?: string
   env?: NodeJS.ProcessEnv
   /** Subprocess seam supplied by the host (`ctx.subprocess.spawn`). */
   spawn: (spec: SubprocessSpawnSpec) => SubprocessHandle
@@ -81,20 +88,33 @@ export class AgyAcpProvider implements SubagentProvider {
 
     let run: SubagentRun
     try {
-      // A per-dispatch model family on the activation spec (set by a
-      // `use_agent` agyModel argument) overrides the volatile config value.
-      const perCallModel = (request as ResolvedSubagentStartRequest & { model?: string }).model
+      // Per-dispatch fields ride the activation spec as untyped host extras.
+      // They override the volatile config defaults; omitted new fields retain
+      // the legacy foreground behavior and `timeoutMs` fallback.
+      const perCall = request as ResolvedSubagentStartRequest & Pick<AgyRunSpec,
+        'background' | 'thinking' | 'agyTimeoutMs' | 'agyBackgroundTimeoutMs' | 'model'
+      >
+      const perCallModel = perCall.model
       const model = perCallModel !== undefined && perCallModel !== '' ? perCallModel : this.options.model
+      const perCallThinking = perCall.thinking
+      const configuredThinking = this.options.thinking
+      const thinking = perCallThinking !== undefined && perCallThinking !== ''
+        ? perCallThinking
+        : configuredThinking === '' ? undefined : configuredThinking
       run = await startAgyRun(request, {
         cwd: request.cwd,
         command: this.options.command,
         args: this.options.args,
         permission: this.options.permission,
+        background: perCall.background,
         handshakeTimeoutMs: this.options.handshakeTimeoutMs,
+        agyTimeoutMs: perCall.agyTimeoutMs ?? this.options.agyTimeoutMs,
+        agyBackgroundTimeoutMs: perCall.agyBackgroundTimeoutMs ?? this.options.agyBackgroundTimeoutMs,
         timeoutMs: this.options.timeoutMs,
         eofGraceMs: this.options.eofGraceMs,
         graceMs: this.options.graceMs,
         model,
+        thinking,
         env: this.options.env,
         spawn: this.options.spawn,
         onError: this.options.onError,
