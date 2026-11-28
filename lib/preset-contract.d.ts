@@ -135,7 +135,7 @@ export interface SwitchSetRequest {
     agent: string;
     patch: SwitchPatch;
 }
-export type SwitchSetErrorCode = 'unknown_agent' | 'invalid_input' | 'fixed_switch' | 'agy_busy' | 'write_failed' | 'conflict';
+export type SwitchSetErrorCode = 'unknown_agent' | 'invalid_input' | 'fixed_switch' | 'agy_busy' | 'write_failed' | 'conflict' | 'roster_refresh_failed';
 export interface SwitchSetError {
     code: SwitchSetErrorCode;
     /** Offending switch key, present only for field-specific failures. */

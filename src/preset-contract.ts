@@ -139,6 +139,7 @@ export type SwitchSetErrorCode =
   | 'agy_busy'
   | 'write_failed'
   | 'conflict'
+  | 'roster_refresh_failed'
 
 export interface SwitchSetError {
   code: SwitchSetErrorCode

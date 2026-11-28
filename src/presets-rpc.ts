@@ -6,7 +6,7 @@ import {
 } from './preset-contract.ts'
 import { createPresetStore } from './preset-store.ts'
 import { listAgentFiles, THINKING_LEVELS } from './agents-dir.ts'
-import { resolveAgentSwitches, type AgentResumeMode, type AgentSwitchFrontmatter } from './agent-switches.ts'
+import { normalizeAgentSwitch, resolveAgentSwitches, type AgentResumeMode, type AgentSwitchFrontmatter } from './agent-switches.ts'
 import type { RegistryConfigPlan, SettingsPathOpLike } from './subagents-command.ts'
 
 const AGY_AGENT = 'agy'
@@ -198,14 +198,11 @@ function fileListSwitches(agent: string, current: Record<string, unknown>): Swit
     ? current.disabledAgents.filter((name): name is string => typeof name === 'string')
     : []
   const dict = isRecord(current.agentSwitches) ? current.agentSwitches : {}
-  const raw = isRecord(dict[agent]) ? dict[agent] as Record<string, unknown> : {}
+  // Read side and echo side share one normalizer: a hand-edited invalid value
+  // (or a stray `agy` entry) is ignored exactly as `effective` ignores it.
   return {
+    ...normalizeAgentSwitch(dict[agent], agent),
     enable: !disabled.includes(agent),
-    ...(typeof raw.model === 'string' ? { model: raw.model } : {}),
-    ...(typeof raw.thinking === 'string' ? { thinking: raw.thinking } : {}),
-    ...(raw.dispatch === 'foreground' || raw.dispatch === 'background' ? { dispatch: raw.dispatch } : {}),
-    ...(raw.resume === 'on' || raw.resume === 'off' ? { resume: raw.resume } : {}),
-    ...(typeof raw.maxRounds === 'number' ? { maxRounds: raw.maxRounds } : {}),
   }
 }
 
@@ -382,7 +379,12 @@ export async function registerPresetsRpc(
             if (switchDeps !== undefined && removedId !== undefined
               && orphanSwitchPlan(removedId, switchDeps.readConfig().current).length > 0) {
               const cleanup = await switchDeps.writeConfig((current) => orphanSwitchPlan(removedId, current))
-              if (cleanup !== undefined) switchError('write_failed', `开关条目清理失败：${cleanup}`)
+              if (cleanup !== undefined) {
+                // The file is already gone: best-effort refresh even when the
+                // orphan cleanup failed, so the tool roster matches the disk.
+                try { await refreshRoster() } catch { /* secondary failure is swallowed */ }
+                switchError('write_failed', `开关条目清理失败：${cleanup}`)
+              }
             }
             await refreshAfterWrite()
           } else {

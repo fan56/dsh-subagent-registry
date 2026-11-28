@@ -157,8 +157,21 @@ async function harness(options = {}) {
     const reply = envelope.result.value
     return reply.ok ? reply.value : reply
   }
+  const callRemove = async (payload) => {
+    const method = 'subagent-presets/remove'
+    const removeHandler = handlers.get(`/api/${method}`)
+    assert(removeHandler, 'remove endpoint must be registered')
+    const request = new Request(URL_BASE + `/api/${method}`, {
+      method: 'POST', headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ type: 'client-request', rpcId: randomUUID(), method, payload }),
+    })
+    const response = await removeHandler.fetch(request)
+    assert.equal(response.status, 200)
+    const reply = (await response.json()).result.value
+    return reply.ok ? reply.value : reply
+  }
   return {
-    config, writes, agyCalls, handler, call, callList,
+    config, writes, agyCalls, handler, call, callList, callRemove, directory,
     get refreshes() { return refreshes },
     get peakWrites() { return peakWrites },
     setBusy(value) { agyBusy = value },
@@ -438,7 +451,7 @@ async function harness(options = {}) {
     },
     refreshRoster: async () => {},
     // The wired hook owns the single roster refresh and is awaited by the writer.
-    onSwitchWritten: async () => { syncCalls.push(1); await realDeps.refreshRoster() },
+    onSwitchWritten: async (changed) => { syncCalls.push(changed); await realDeps.refreshRoster() },
   }
   const realAgyDeps = {
     readBuiltinMembers: createAgyMemberReader(realDeps),
@@ -489,6 +502,7 @@ async function harness(options = {}) {
     assert.equal(config.value.agyEnabled, true, 'the real writer persisted agyEnabled=true')
     assert.deepEqual(config.value.disabledAgents, [], 'the real writer unparked agy')
     assert.equal(syncCalls.length, 1, 'the write fired the hot-sync hook (syncAgyProvider trigger)')
+    assert.deepEqual(syncCalls[0], { enable: true }, 'an enable flip is reported to the hot-sync hook')
     assert.equal(createAgyMemberReader(realDeps)()[0].enabled, true, 'member row converged to enabled')
     const disabled = await post({ agent: 'agy', patch: { enable: false } })
     assert.equal(disabled.ok, true, disabled.error)
@@ -500,10 +514,47 @@ async function harness(options = {}) {
     const bareModel = await post({ agent: 'agy', patch: { model: 'gemini-4-neon' } })
     assert.equal(bareModel.ok, true, bareModel.error)
     assert.equal(config.value.agyModel, 'gemini-4-neon', 'the bare-family model was persisted, not rejected as invalid_input')
+    assert.deepEqual(syncCalls.at(-1), { enable: false }, 'a model-only change does not request a provider re-registration')
     console.log('PASS cross-line wiring: real agy writer persists, fires the sync hook, row converges')
   } finally {
     await rm(root, { recursive: true, force: true })
   }
+}
+
+// --- remove orphan cleanup: both keys for a file agent, agy exempt -----------
+{
+  const h = await harness({
+    initial: { agentSwitches: { worker: { model: 'smoke/worker', maxRounds: 7 } }, disabledAgents: ['worker'] },
+  })
+  try {
+    const listed = await h.callList()
+    const worker = listed.entries.find(entry => entry.id === 'worker')
+    assert(worker, 'worker is listed')
+    assert.deepEqual(worker.switches, { enable: false, model: 'smoke/worker', maxRounds: 7 })
+    const reply = await h.callRemove({ id: 'worker', version: worker.version })
+    assert.equal(reply, null, 'remove returns null on success')
+    assert.equal(h.config.value.agentSwitches.worker, undefined, 'orphan agentSwitches entry removed')
+    assert.ok(!h.config.value.disabledAgents.includes('worker'), 'orphan disabledAgents membership removed')
+    assert.equal(h.refreshes, 1, 'remove refreshes the roster once')
+    console.log('PASS remove cleanup: file agent drops both agentSwitches and disabledAgents keys')
+  } finally { await h.dispose() }
+}
+
+{
+  const h = await harness({
+    initial: { agentSwitches: { agy: { model: 'stale/value' } }, disabledAgents: ['agy'] },
+  })
+  try {
+    await writeFile(join(h.directory, 'agy.md'), '---\nname: agy\n---\nuser-owned\n')
+    const listed = await h.callList()
+    const agy = listed.entries.find(entry => entry.id === 'agy')
+    assert(agy, 'user-owned agy.md is listed')
+    assert.equal(agy.switches.model, undefined, 'an agy dictionary entry is never echoed as a file switch')
+    await h.callRemove({ id: 'agy', version: agy.version })
+    assert.equal(h.config.value.agentSwitches.agy, undefined, 'orphan agy dictionary entry removed')
+    assert.ok(h.config.value.disabledAgents.includes('agy'), 'the built-in toggle key survives an agy.md deletion')
+    console.log('PASS remove cleanup: agy.md deletion exempts disabledAgents and normalizes the echo')
+  } finally { await h.dispose() }
 }
 
 console.log('switches-rpc: PASS')
