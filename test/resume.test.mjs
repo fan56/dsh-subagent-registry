@@ -27,6 +27,7 @@ import {
   recordRegistryChild,
   releaseRegistryChild,
 } from '../lib/caller-guard.js'
+import { roundCapStopReason } from '../lib/round-cap.js'
 
 // ---------------------------------------------------------------------------
 // Event log fixtures (structural minimums of real persisted session events).
@@ -46,6 +47,8 @@ function turn(n, endKind, extra = {}) {
 const COMPLETED_LOG = turn(1, 'completed')
 const ERROR_LOG = turn(1, 'error', { error: { message: 'boom' } })
 const ABORTED_LOG = turn(1, 'aborted', { reason: { kind: 'user' } })
+const CAPPED_LOG = turn(1, 'aborted', { reason: { kind: 'hook', reason: roundCapStopReason(2, 1) } })
+const OTHER_HOOK_LOG = turn(1, 'aborted', { reason: { kind: 'hook', reason: 'unrelated hook policy' } })
 const MAXTOKENS_LOG = turn(1, 'max-tokens')
 const CRASH_LOG = [ev('turn/start', { turn: 1 }), ev('step/start', { turn: 1, step: 0 })] // no turn/end at all
 const RECOVERED_LOG = [...turn(1, 'error', { error: { message: 'first attempt died' } }), ...turn(2, 'completed')]
@@ -330,6 +333,66 @@ const PARENT = { id: 'session-parent' }
 }
 
 {
+  const children = [{ id: 'child-capped', createdAt: 1, mode: 'one-shot', label: 'workhorse' }]
+  const controller = (hardStopped) => ({
+    ledger: { get: () => hardStopped === undefined ? undefined : { hardStopped } },
+  })
+
+  const persisted = fakeCtx({ children, stored: () => CAPPED_LOG })
+  assert.equal(
+    await findResumableRun(persisted, PARENT, 'workhorse'),
+    undefined,
+    'persisted round-cap hook evidence excludes the automatic candidate',
+  )
+  assert.equal(
+    (await findResumableRun(persisted, PARENT, 'workhorse', undefined, { includeCapped: true }))?.childId,
+    'child-capped',
+    'explicit includeCapped keeps the persisted round-capped candidate',
+  )
+
+  const ledgerStopped = fakeCtx({ children, stored: () => ABORTED_LOG })
+  assert.equal(
+    await findResumableRun(ledgerStopped, PARENT, 'workhorse', undefined, { roundCapController: controller(true) }),
+    undefined,
+    'ledger hardStopped excludes an otherwise ordinary aborted run',
+  )
+  assert.equal(
+    (await findResumableRun(ledgerStopped, PARENT, 'workhorse', undefined, {
+      includeCapped: true,
+      roundCapController: controller(true),
+    }))?.childId,
+    'child-capped',
+    'explicit includeCapped bypasses ledger hardStopped too',
+  )
+
+  for (const [label, log] of [
+    ['ordinary aborted', ABORTED_LOG],
+    ['unrelated hook', OTHER_HOOK_LOG],
+  ]) {
+    const run = await findResumableRun(
+      fakeCtx({ children, stored: () => log }),
+      PARENT,
+      'workhorse',
+      undefined,
+      { roundCapController: controller(false) },
+    )
+    assert.equal(run?.childId, 'child-capped', `${label} remains an automatic candidate`)
+  }
+  assert.equal(
+    await findResumableRun(
+      fakeCtx({ children, stored: () => CAPPED_LOG }),
+      PARENT,
+      'workhorse',
+      undefined,
+      { roundCapController: controller(false) },
+    ),
+    undefined,
+    'persisted cap evidence still excludes when the live ledger is not hard-stopped',
+  )
+  console.log('PASS findResumableRun round-cap filter (ledger first, persisted fallback, explicit bypass)')
+}
+
+{
   // The 0.2.2-rc.2 read: no listChildren on the runtime — the same catalog
   // arrives as listDescendants rows cut to depth 1 (pre-order keeps catalog
   // order, so the last match still wins). Grandchildren and diagnostics must
@@ -459,6 +522,40 @@ const DRIVE_PARENT = {
 }
 
 const signal = new AbortController().signal
+
+{
+  // Model the explicit resume decision: includeCapped keeps the candidate and
+  // the real resume driver continues it with a fresh activation boundary.
+  const children = [{ id: 'child-explicit-capped', createdAt: 1, mode: 'one-shot', label: 'workhorse' }]
+  const candidate = await findResumableRun(
+    fakeCtx({ children, stored: () => CAPPED_LOG }),
+    PARENT,
+    'workhorse',
+    undefined,
+    { includeCapped: true, roundCapController: { ledger: { get: () => ({ hardStopped: true }) } } },
+  )
+  assert.equal(candidate?.childId, 'child-explicit-capped')
+  assert.equal(decideResume('auto', { explicitResume: true, hasCandidate: candidate !== undefined }), 'resume')
+
+  const backend = fakeResumeBackend(CAPPED_LOG, (events) => {
+    events.push(ev('turn/start', { turn: 2 }), ev('step/start', { turn: 2, step: 0 }))
+    events.push({ type: 'assistant/message', data: { message: { role: 'assistant', content: [{ type: 'text', text: 'continued after cap' }] }, stream: [] } })
+    events.push(ev('turn/end', { turn: 2, reason: { kind: 'completed' } }))
+  })
+  const result = await driveResumedRun({
+    ctx: backend.ctx,
+    parent: DRIVE_PARENT,
+    childId: candidate.childId,
+    persona: 'p',
+    continuationPrompt: 'continue',
+    noticeSummary: 's',
+    signal,
+  })
+  assert.equal(result.stopReason, 'completed')
+  assert.deepEqual(result.output, [{ type: 'text', text: 'continued after cap' }])
+  assert.ok(backend.captured.followup, 'explicit capped candidate reaches the continuation driver')
+  console.log('PASS explicit resume decision can continue a round-capped run')
+}
 
 {
   // Happy path: continuation turn completes with a final assistant message.
@@ -821,6 +918,36 @@ try {
     console.log('PASS tool glue: auto resume happy path (provenance + caller prompt)')
   }
 
+  // Automatic mode starts fresh when the only prior run was stopped by the
+  // round-cap policy; an ordinary user abort remains an automatic candidate.
+  {
+    const cappedChildren = [{ id: 'child-auto-capped', createdAt: 1, mode: 'one-shot', label: 'workhorse' }]
+    const cappedCtx = toolCtx({ children: cappedChildren, events: { 'child-auto-capped': CAPPED_LOG } })
+    const cappedTool = runAgentTool(cappedCtx, {
+      agentsDir: AGENTS_DIR, provider: 'spawn', toolName: 'use_agent', resume: 'auto',
+    })
+    const fresh = await cappedTool.execute({ agent: 'workhorse', prompt: 'start over' }, EXEC)
+    assert.equal(cappedCtx.started.length, 1, 'round-capped-only history takes the auto no-candidate fresh path')
+    assert.ok(fresh.output.map((block) => block.text ?? '').join('').includes('fresh done'))
+
+    const abortedChildren = [{ id: 'child-auto-aborted', createdAt: 1, mode: 'one-shot', label: 'workhorse' }]
+    const backend = fakeResumeBackend(ABORTED_LOG, (events) => {
+      events.push(...turn(2, 'completed'))
+    })
+    const abortedCtx = toolCtx({
+      children: abortedChildren,
+      events: { 'child-auto-aborted': ABORTED_LOG },
+      resume: backend.ctx.agents.resume,
+    })
+    const abortedTool = runAgentTool(abortedCtx, {
+      agentsDir: AGENTS_DIR, provider: 'spawn', toolName: 'use_agent', resume: 'auto',
+    })
+    await abortedTool.execute({ agent: 'workhorse', prompt: 'continue' }, EXEC)
+    assert.equal(abortedCtx.started.length, 0, 'ordinary aborted run resumes automatically')
+    assert.ok(backend.captured.followup, 'ordinary aborted candidate reaches followup')
+    console.log('PASS tool glue: auto excludes round-capped runs but keeps ordinary aborts')
+  }
+
   // Inline resume on/off sits between explicit arguments and the deployment default.
   {
     const cases = [
@@ -994,7 +1121,3 @@ try {
 }
 
 console.log('All resume tests passed.')
-
-// T5c TODO: add the automatic-candidate exclusion assertion when findResumableRun
-// gains includeCapped. T5b only exposes wasRoundCapped and deliberately leaves
-// candidate filtering unchanged.
