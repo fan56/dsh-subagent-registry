@@ -39,7 +39,15 @@ import {
   resolveBuiltinAgy,
   type BuiltinAgyDefinition,
 } from './builtin-agy.ts'
-import { ACP_CODES, AcpError, acpErrorText, classifyAcpError } from './acp/errors.ts'
+import {
+  ACP_CODES,
+  AGY_THINKING_INVALID_MESSAGE,
+  AGY_THINKING_NOT_AGY_MESSAGE,
+  AcpError,
+  acpErrorText,
+  classifyAcpError,
+} from './acp/errors.ts'
+import { isPureResultHeader, stripResultHeader } from './acp/result-header.ts'
 import type { SessionId } from '@deepseek-ai/dsh-session'
 import { scopeOf, type ScopeKey } from '@deepseek-ai/dsh-scope'
 import { assertTopLevelCaller, recordRegistryChild, releaseRegistryChild } from './caller-guard.ts'
@@ -54,7 +62,7 @@ import {
 import { expandHome, listAgentFiles, parseAgentMarkdown, type AgentFile, type ThinkingLevel } from './agents-dir.ts'
 import { composeAgentRuntime } from './profile-resolution.ts'
 import { decideBackgroundMode } from './interactive.ts'
-import type { VolatileRef } from './ptc/config.ts'
+import { asVolatileRef, type VolatileRef } from './ptc/config.ts'
 import {
   buildContinuationPrompt,
   decideResume,
@@ -134,8 +142,23 @@ export interface RunAgentConfig {
    * argument on `use_agent` overrides this value.
    */
   agyModel?: string
+  /** Default dispatch mode when an agy call omits `background`; default true. */
+  agyBackground?: boolean | VolatileRef<boolean>
+  /** Default agy thinking tier; empty/undefined leaves agy's default unchanged. */
+  agyThinking?: string | VolatileRef<string>
+  /** Foreground agy task deadline in milliseconds. */
+  agyTimeoutMs?: number | VolatileRef<number>
+  /** Background agy task deadline in milliseconds. */
+  agyBackgroundTimeoutMs?: number | VolatileRef<number>
   /** UI language for the built-in member's localized roster line. */
   language?: Language
+}
+
+/** Per-call tiers accepted by agy; omission leaves the configured/default tier unchanged. */
+const AGY_THINKING_OPTIONS = ['low', 'medium', 'high', 'xhigh'] as const
+
+function isInvalidAgyThinking(value: unknown): boolean {
+  return typeof value !== 'string' || !(AGY_THINKING_OPTIONS as readonly string[]).includes(value)
 }
 
 /** Inputs of the built-in member visibility check (pure, injected seams). */
@@ -510,9 +533,27 @@ async function settleForegroundRun(ctx: Context, run: ForegroundRun, agentName: 
     Promise.race([
       run.result.then(async (result) => {
       if (result.stopReason !== 'completed') {
-        const text = textOf(result.output)
         const headline = `${stopReasonError(String(result.stopReason))} (agent "${agentName}")`
-        const parts = [text.length === 0 ? headline : `${headline}\nPartial output before the run ended:\n${text}`]
+        // A failed agy run puts its result header in a standalone first text
+        // block. Inspect blocks before joining: concatenating that block with
+        // the next one would put real output on the header's first line and
+        // make the parser miss it. A header-only block is metadata, not partial
+        // model output; a header prefix inside one block is stripped as well.
+        const first = result.output[0]
+        let partial: string
+        if (typeof first === 'object' && first !== null && first.type === 'text' && typeof first.text === 'string') {
+          if (isPureResultHeader(first.text)) {
+            partial = textOf(result.output.slice(1)).trim()
+          } else {
+            const stripped = stripResultHeader(first.text)
+            partial = (stripped.header === null
+              ? textOf(result.output)
+              : textOf([{ type: 'text', text: stripped.rest }, ...result.output.slice(1)])).trim()
+          }
+        } else {
+          partial = textOf(result.output).trim()
+        }
+        const parts = [partial.length === 0 ? headline : `${headline}\nPartial output before the run ended:\n${partial}`]
         let diagnostic = result.diagnostic
         if (!diagnostic && result.stopReason === 'error') {
           try {
@@ -611,6 +652,14 @@ async function activateWithReservedComposition(
   }
 }
 
+/** Per-dispatch ACP fields forwarded verbatim to the external provider. */
+export interface ExternalActivationFields {
+  thinking?: string
+  background?: boolean
+  agyTimeoutMs?: number
+  agyBackgroundTimeoutMs?: number
+}
+
 /**
  * Start one external one-shot activation (the built-in `agy` member) with the
  * MINIMAL spec: no `childId`, no `name`, no `persona`/`toolFilter` reservation.
@@ -618,9 +667,9 @@ async function activateWithReservedComposition(
  * a reserved childId as UNSUPPORTED_CAPABILITY and has no local Agent to carry
  * a parked composition. The persona is inlined into `prompt` by the caller.
  *
- * `model` is an optional per-dispatch model family for the built-in agy member.
- * It rides as an extra spec field (not `agentOptions`, which this provider does
- * not advertise) and the host manager forwards it verbatim to `provider.start`.
+ * `model` and `fields` are optional per-dispatch ACP settings. They ride as
+ * extra spec fields (not `agentOptions`, which this provider does not advertise)
+ * and the host manager forwards them verbatim to `provider.start`.
  */
 export async function activateExternal(
   ctx: Context,
@@ -631,10 +680,17 @@ export async function activateExternal(
   delivery: 'parent' | 'caller',
   parent: Agent,
   model?: string,
+  fields: ExternalActivationFields = {},
 ): Promise<SubagentActivation> {
   assertTopLevelCaller({ agent: parent })
-  const spec: SubagentActivationSpec & { model?: string } = { provider, label, prompt, parent, signal, delivery }
+  const spec: SubagentActivationSpec & ExternalActivationFields & { model?: string } = {
+    provider, label, prompt, parent, signal, delivery,
+  }
   if (model !== undefined && model !== '') spec.model = model
+  if (fields.thinking !== undefined && fields.thinking !== '') spec.thinking = fields.thinking
+  if (fields.background !== undefined) spec.background = fields.background
+  if (fields.agyTimeoutMs !== undefined) spec.agyTimeoutMs = fields.agyTimeoutMs
+  if (fields.agyBackgroundTimeoutMs !== undefined) spec.agyBackgroundTimeoutMs = fields.agyBackgroundTimeoutMs
   return await ctx.subagents.startActivation(spec)
 }
 
@@ -681,12 +737,19 @@ export function runAgentTool(ctx: Context, cfg: RunAgentConfig) {
   // A stopped agy run is a user decision, not a transient failure: suppress the
   // model's tendency to re-dispatch on its own after a cancellation settlement.
   const agyNote = agyMember === undefined ? '' :
-    `\nExternal member "${agyMember.name}" (${agyMember.displayName}) runs over ACP as a one-shot foreground worker: ` +
-    `no background/follow-up/resume, self-contained prompt required. Dispatch agy tasks ONE AT A TIME — ` +
-    `this tool is concurrency-safe, but agy runs are capped (see agyMaxConcurrent); a second parallel call ` +
-    `over the cap fails immediately with ACP_BUSY.` +
+    `\nExternal member "${agyMember.name}" (${agyMember.displayName}) runs over ACP with a self-contained prompt. ` +
+    `It defaults to background dispatch (agyBackground): after the handshake the call returns a subagent id, ` +
+    `and the host delivers the result back to this conversation as a settlement notice. Pass background=false ` +
+    `to wait for the result instead. External tasks cannot be followed up with ${cfg.askToolName ?? 'ask_agent'} ` +
+    `or send_message. To stop one, use the stop button on the web "子智能体" page's "外部任务" tab; other faces ` +
+    `can only wait for settlement or timeout.` +
+    `\nDispatch agy tasks ONE AT A TIME — this tool is concurrency-safe, but agy runs are capped (see ` +
+    `agyMaxConcurrent); a second parallel call over the cap fails immediately with ACP_BUSY. While the main ` +
+    `agent is working in a directory, do not dispatch agy to modify that same directory.` +
     `\nPass agyModel to pick a model family for this one call (a valid ACP model family such as ` +
-    `"claude-sonnet-5-5"); it overrides the agyModel config key and is refused for any other agent.` +
+    `"claude-sonnet-5-5"); it overrides the agyModel config key and is refused for any other agent. ` +
+    `Pass agyThinking (low, medium, high, or xhigh) to select a thinking tier for this call; omission uses ` +
+    `the agyThinking config value when set, otherwise agy's default. It is also refused for any other agent.` +
     `\nA cancelled agy run is NOT a transient error: if the user pressed stop, or the result says the run ` +
     `was cancelled/aborted (ACP_ABORTED / "subagent run was cancelled") — do NOT retry the same task on ` +
     `your own. Report the cancellation and wait for the user's instruction; re-dispatch only if the user ` +
@@ -711,7 +774,7 @@ export function runAgentTool(ctx: Context, cfg: RunAgentConfig) {
     `it always opens the agent's new conversation.${agyNote}\n` +
     `Available agents:\n${rosterText}`
 
-  return defineTool({
+  const tool = defineTool({
     name: cfg.toolName,
     description,
     parameters: {
@@ -737,12 +800,18 @@ export function runAgentTool(ctx: Context, cfg: RunAgentConfig) {
       background: {
         type: 'boolean',
         description:
-          'Start the agent as a durable background conversation and return its subagent id immediately instead of waiting for the result. Follow up with ask_agent or send_message. Defaults to the agent file\'s background frontmatter, else false. Mutually exclusive with resume.',
+          'Start the agent as a durable background conversation and return its subagent id immediately instead of waiting for the result. Follow up with ask_agent or send_message. Ordinary custom agents default to their background frontmatter, else false; the built-in agy member defaults to the opposite, agyBackground (true by default). Mutually exclusive with resume.',
       },
       agyModel: {
         type: 'string',
         description:
           'Optional model family for the built-in agy member only, e.g. "claude-sonnet-5-5" (no thinking-tier suffix). Overrides the agyModel plugin config for this call; passing it for any other agent is an error.',
+      },
+      agyThinking: {
+        type: 'string',
+        enum: [...AGY_THINKING_OPTIONS],
+        description:
+          'Optional thinking tier for the built-in agy member only: low, medium, high, or xhigh. Omit to use the agyThinking config value when set, otherwise agy\'s default. Passing it for any other agent is an error.',
       },
     },
     output: {
@@ -783,6 +852,16 @@ export function runAgentTool(ctx: Context, cfg: RunAgentConfig) {
       if (perCallModel !== undefined && !isBuiltinAgy) {
         throw new Error('agyModel only applies to the built-in agy member')
       }
+      // Validate in the execution layer too: direct callers and older hosts may
+      // bypass the advertised JSON-schema enum.
+      const hasPerCallThinking = args.agyThinking !== undefined
+      if (hasPerCallThinking && isInvalidAgyThinking(args.agyThinking)) {
+        throw new Error(AGY_THINKING_INVALID_MESSAGE)
+      }
+      if (hasPerCallThinking && !isBuiltinAgy) {
+        throw new Error(AGY_THINKING_NOT_AGY_MESSAGE)
+      }
+      const perCallThinking = hasPerCallThinking ? args.agyThinking as string : undefined
       if (isBuiltinAgy) {
         if (isAgentDisabled(args.agent, cfg.disabledAgents)) {
           throw new Error(
@@ -791,11 +870,16 @@ export function runAgentTool(ctx: Context, cfg: RunAgentConfig) {
             `or remove it from the disabledAgents list in the plugin entry config`,
           )
         }
-        // Foreground one-shot only: no background/resume/fresh. Pre-release
-        // failure → full ACP_* text via assert.rejects-friendly Error.
-        if (args.background === true || args.resume === true || args.fresh === true) {
+        // External tasks are one-shot: only resume/fresh are rejected. Background
+        // is the default and returns after the host has completed the handshake.
+        if (args.resume === true || args.fresh === true) {
           throw new Error(acpErrorText(classifyAcpError({ code: ACP_CODES.FOREGROUND_ONLY }, 'process')))
         }
+        const wantsBackground = args.background !== undefined
+          ? args.background === true
+          : asVolatileRef(cfg.agyBackground).get() ?? true
+        const configuredThinking = asVolatileRef(cfg.agyThinking).get()
+        const thinking = perCallThinking ?? (configuredThinking === '' ? undefined : configuredThinking)
         // persona inline: the external provider has no local Agent to carry a
         // parked composition, so the brief rides the user prompt verbatim.
         const promptText = `${routableAgy.body}\n\n---\n\n${args.prompt}`
@@ -805,15 +889,39 @@ export function runAgentTool(ctx: Context, cfg: RunAgentConfig) {
             ctx, 'registry-acp', routableAgy.displayName,
             [{ type: 'text', text: promptText }], exec.signal, 'parent', parent,
             perCallModel ?? cfg.agyModel,
+            {
+              thinking,
+              background: wantsBackground,
+              agyTimeoutMs: asVolatileRef(cfg.agyTimeoutMs).get(),
+              agyBackgroundTimeoutMs: asVolatileRef(cfg.agyBackgroundTimeoutMs).get(),
+            },
           )
         } catch (error) {
           // A pre-publication provider failure carries its own code/copy.
           if (error instanceof AcpError) throw new Error(acpErrorText(error), { cause: error })
           throw error
         }
-        // Reuse the existing foreground settle: it waits for dispose() before
-        // throwing, consumes the child diagnostic and returns child output
-        // verbatim (including the provider's source header).
+        if (wantsBackground) {
+          const subagentId = String(activation.childId)
+          return {
+            kind: 'agent-start' as const,
+            subagentId,
+            label: routableAgy.displayName,
+            output: [{
+              type: 'text',
+              text:
+                `Started external task "${routableAgy.displayName}" (subagent id ${subagentId}) after the ACP handshake. ` +
+                `It is running in the background, so continue your own work. Do not follow up: ` +
+                `${cfg.askToolName ?? 'ask_agent'} and send_message do not apply to external tasks. ` +
+                `The host will deliver a settlement notice with the result back to this conversation. ` +
+                `To stop it, use the stop button on the web "子智能体" page's "外部任务" tab; other faces can only ` +
+                `wait for settlement or timeout. While the main agent is working in a directory, do not dispatch ` +
+                `agy to modify that same directory.`,
+            }] as unknown as JsonValue[],
+          }
+        }
+        // Foreground mode reuses the existing settle path: wait for dispose(),
+        // consume any child diagnostic and return output verbatim.
         return {
           kind: 'agent-result' as const,
           output: (await settleForegroundRun(ctx, activation, args.agent, exec.signal)) as unknown as JsonValue[],
@@ -998,4 +1106,18 @@ export function runAgentTool(ctx: Context, cfg: RunAgentConfig) {
       }
     },
   })
+  const validatedExecute = tool.execute
+  tool.execute = async (args, exec) => {
+    // `defineTool` validates the advertised enum before invoking execute. Keep
+    // the stable execution-layer copy for malformed direct calls too, while the
+    // body above repeats the check for callers that bypass this wrapper.
+    if (typeof args === 'object' && args !== null) {
+      const thinking = Reflect.get(args, 'agyThinking')
+      if (thinking !== undefined && isInvalidAgyThinking(thinking)) {
+        throw new Error(AGY_THINKING_INVALID_MESSAGE)
+      }
+    }
+    return validatedExecute(args, exec)
+  }
+  return tool
 }

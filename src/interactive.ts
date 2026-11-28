@@ -395,6 +395,19 @@ export function askAgentTool(ctx: Context, cfg: AskAgentConfig) {
       let childId: SessionId
       if (hasId) {
         childId = (args.agent_id as string) as unknown as SessionId
+        let entries: readonly ChildListEntry[] | undefined
+        try {
+          entries = await listDirectChildren(ctx, parent.id, exec.signal)
+        } catch {
+          // Catalog observation is best-effort here. If it is unavailable, keep
+          // the original delivery path and let the host report target errors.
+        }
+        if (entries?.some((entry) => String(entry.id) === String(childId) && entry.mode === 'external')) {
+          throw new Error(
+            `${cfg.toolName}: subagent "${String(childId)}" is an external task; it cannot receive follow-ups. ` +
+            `Wait for its settlement notice.`,
+          )
+        }
       } else {
         const available = visible.map((agent) => agent.meta.name)
         const agent = loadAgent(cfg.agentsDir, args.agent as string, available)
