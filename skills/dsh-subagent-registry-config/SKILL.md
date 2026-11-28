@@ -28,7 +28,7 @@ description: "dsh 子代理注册表插件（@aiwayds/dsh-subagent-registry）�
 | `model`        | 否   | 缺省 = 继承        | `provider/model` 路由；无斜杠的值视为 provider 名 + 继承该部署默认模型。                                |
 | `thinking`     | 否   | 缺省 = 继承        | `off`/`low`/`medium`/`high`/`max`，**大小写敏感**；其他值 → 整文件丢弃。                                |
 | `background`   | 否   | 缺省 = 前台        | 严格 `true`/`false`（大小写敏感、无缩写）；其他值 → 整文件丢弃。`true` = 默认后台派发，可用 ask_agent 追问。 |
-| `maxRounds`    | 否   | 缺省 = 全局        | 正整数，per-agent 轮数上限（覆盖 `dsh-tui.maxRounds` 全局值）；非正整数 → 整文件丢弃。供 TUI 硬停梯消费。 |
+| `maxRounds`    | 否   | 缺省 = 全局        | 正整数，per-agent 轮数上限（覆盖 `dsh-tui.maxRounds` 全局值）；非正整数 → 整文件丢弃。两个执行方按子代理归属消费：web profile = 本插件轮次梯（行内开关可设），TUI = tui-pi 硬停梯。 |
 
 最小模板：
 
@@ -99,6 +99,11 @@ cordis.patch.yml `insert` 项的 `config:` 段，即 entry config）。九个注
         # agyTimeoutMs: 600000     # 前台任务总时限（ms）；后台任务用 agyBackgroundTimeoutMs
         # agyHandshakeTimeoutMs: 20000 # initialize + session/new 握手时限（ms）
         # agyMaxConcurrent: 1      # 单个 dsh 进程并发 agy 上限；第二条立即 ACP_BUSY，不排队
+        # agyModel: ''             # 默认 agy 模型族；空 = 用 agy 自身默认
+        # agyBackground: true      # agy 调用省略 background 时的默认派发方式
+        # agyThinking: ''          # 思考档位 low/medium/high/xhigh；空 = 不设置（用 agy 默认）
+        # agyBackgroundTimeoutMs: 3600000 # 后台 agy 任务时限（ms）
+        # hideAgyEntry: false      # 隐藏 web「子智能体」页的「外部任务」tab
 ```
 
 | 键              | 默认           | 说明                                                                                             |
@@ -160,7 +165,8 @@ volatile 字段、免重启热调。用户要"多开几个并行子代理 / 允�
 profile patch 写 `subagent: { maxActiveSubagents: N, maxDepth: M }`，或运行时
 `settings.update('subagent', …)`；agent 文件的 `deep` 只是在这条官方预算内收紧
 （`deep: 0` 叶子直接拔掉派发工具）。`maxRounds`（per-agent 轮数上限）仍是本插件
-frontmatter 键，官方没有轮数预算能力，继续由宿主 TUI 硬停梯消费。
+frontmatter 键，官方没有轮数预算能力；消费方有两个执行方，按子代理归属：
+web profile（本插件轮次梯，行内开关可设）与 TUI（tui-pi 硬停梯）。
 
 ## 实验性：经 agy 使用 Gemini 套餐（默认关闭）
 
