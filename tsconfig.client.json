@@ -20,5 +20,5 @@
     "verbatimModuleSyntax": true,
     "erasableSyntaxOnly": true
   },
-  "include": ["src/client/**/*", "src/preset-contract.ts"]
+  "include": ["src/client/**/*", "src/preset-contract.ts", "src/acp/result-header.ts"]
 }

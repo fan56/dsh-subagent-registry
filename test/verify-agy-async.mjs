@@ -17,7 +17,7 @@ import SessionStore, { SessionId } from '@deepseek-ai/dsh-session'
 import SessionProjectionRegistry from '@deepseek-ai/dsh-session-projection'
 import SessionQueryEngine from '@deepseek-ai/dsh-session-query'
 import SystemPrompt from '@deepseek-ai/dsh-system-prompt'
-import ToolRuntime from '@deepseek-ai/dsh-tools'
+import ToolRuntime, { defineTool } from '@deepseek-ai/dsh-tools'
 import FsLocal from '@deepseek-ai/dsh-fs-local'
 import SubagentRuntime from '@deepseek-ai/dsh-subagent'
 import * as Spawn from '@deepseek-ai/dsh-subagent-spawn-in-process'
@@ -86,6 +86,8 @@ class ScriptedAdapter extends LlmAdapter {
   onParentStream = null
   /** V6: parked on a gate so a spawn occupier child holds the host slot mid-turn. */
   childHold = null
+  /** V1b: one tool call keeps the real parent turn open while agy settles. */
+  pendingToolCall = null
   async resolveModel(provider, id) {
     return { provider, id, name: id, reasoning: { efforts: [{ id: 'high', name: 'High' }] } }
   }
@@ -96,6 +98,16 @@ class ScriptedAdapter extends LlmAdapter {
       await this.childHold.gate.promise
     }
     if (this.onParentStream) await this.onParentStream()
+    if (this.pendingToolCall !== null) {
+      const { id, name, args } = this.pendingToolCall
+      this.pendingToolCall = null
+      yield { type: 'block-start', index: 0, blockType: 'tool-call' }
+      yield { type: 'tool-call-delta', index: 0, id, name, argumentsDelta: args }
+      yield { type: 'block-end', index: 0, block: { type: 'tool-call', id, name, arguments: args } }
+      yield { type: 'usage', usage: { inputTokens: 10, outputTokens: 4 } }
+      yield { type: 'finish', reason: { kind: 'tool-calls' } }
+      return
+    }
     const text = 'settlement received'
     yield { type: 'block-start', index: 0, blockType: 'text' }
     yield { type: 'text-delta', index: 0, text }
@@ -227,12 +239,63 @@ try {
     await parent.whenIdle()
     assert.equal(parent.status, 'idle', 'the wake turn finished')
   })
-  const v1Settlements = parentLog.settlements.length
   check('V1 idle dispatch logged the settlement as a queued parent user message', () => {
     const userMessages = parentLog.events.filter(event => event?.type === 'user/message')
     assert(userMessages.length >= 1, 'the settlement was logged as a parent user message')
     console.log(`      evidence: settlements=${JSON.stringify(parentLog.settlements)}; user/message events=${userMessages.length}`)
   })
+
+  // ---------------- V1b: dispatch while the parent is busy (design §7 steer branch) ----------------
+  // A real parent turn with a long tool stays open while the agy run settles;
+  // the manager must deliver that settlement through steer, not the idle queue.
+  const v1bGate = Promise.withResolvers()
+  const removeLongTool = parent.ctx.tools.register(defineTool({
+    name: 'verify_long_tool',
+    description: 'Verification-only tool that parks until the probe releases it.',
+    parameters: {},
+    output: {
+      schema: { type: 'object', additionalProperties: false, properties: { done: { type: 'boolean', required: true } } },
+      render: () => [{ type: 'text', text: 'long tool done' }],
+    },
+    async execute() {
+      await v1bGate.promise
+      return { done: true }
+    },
+  }))
+  let v1b
+  adapter.pendingToolCall = { id: 'v1b-call-1', name: 'verify_long_tool', args: '{}' }
+  adapter.onParentStream = async () => {
+    adapter.onParentStream = null
+    v1b = await dispatch('verify-v1b', 'ok')
+  }
+  const settlementsBeforeV1b = parentLog.settlements.length
+  await checkAsync('V1b busy parent: settlement is steered into the open turn, exactly one with matching childId', async () => {
+    parent.followup(createUserMessage({ content: [{ type: 'text', text: 'start the verify-v1b turn' }], source: { kind: 'user' } }))
+    await waitFor(() => v1b !== undefined, 20000, 'the in-turn V1b dispatch')
+    assert(v1b?.childId, 'the busy dispatch carries a childId')
+    assert.notEqual(parent.status, 'idle', `parent status=${parent.status} (the long tool must hold the turn open)`)
+    // The manager records the wake-up mode at delivery time (design §7's
+    // manager.ts:1134 branch): mid-turn must be "steer", not the idle "queue".
+    const deliveryOf = () => (globalThis.__PROBE__?.notifyDelivered ?? [])
+      .find(entry => String(entry.child) === String(v1b.childId))
+    await waitFor(() => deliveryOf() !== undefined, 20000, 'the steered settlement delivery')
+    const delivery = deliveryOf()
+    assert.equal(delivery.mode, 'steer', `delivery mode=${delivery.mode}`)
+    assert.notEqual(parent.status, 'idle', 'the parent turn was still open when the settlement arrived')
+    // Steer splices the notice into the open turn's inbox; let the long tool
+    // finish so the next step consumes and logs that settlement user message.
+    v1bGate.resolve()
+    await waitFor(() => parentLog.settlements.length === settlementsBeforeV1b + 1, 20000, 'the steered settlement user message')
+    const settlement = parentLog.settlements.at(-1)
+    assert.equal(String(settlement.senderSessionId), String(v1b.childId), 'senderSessionId matches the returned childId')
+    assert.equal(settlement.stopReason, 'completed')
+    assert.equal(parentLog.settlements.length, settlementsBeforeV1b + 1, 'exactly one settlement for the busy dispatch')
+    console.log(`      evidence: childId=${v1b.childId}; delivery mode=${delivery.mode}; settlement=${JSON.stringify(settlement)}`)
+  })
+  v1bGate.resolve()
+  removeLongTool()
+  await parent.whenIdle()
+  await waitFor(() => ctx.subagents.getProvider('registry-acp')?.active === 0, 10000, 'the V1b run releasing its slot')
 
   // ---------------- V2: an in-flight hang run must not hold the turn ----------------
   let v2
@@ -250,7 +313,7 @@ try {
     assert(v2IdleDelta < 1000, `parent went idle ${v2IdleDelta}ms after the dispatch returned (criterion: <1000ms)`)
     const provider = ctx.subagents.getProvider('registry-acp')
     assert.equal(provider?.active, 1, 'the hang run is still in flight while the parent is idle')
-    assert.equal(parentLog.settlements.length, v1Settlements, 'no settlement while the hang run is in flight')
+    assert.equal(parentLog.settlements.length, settlementsBeforeV1b + 1, 'no settlement while the hang run is in flight')
   })
   adapter.onParentStream = null
   console.log(`      evidence: idle ${v2IdleDelta}ms after handshake; hang childId=${v2?.childId}`)
@@ -299,7 +362,10 @@ try {
   const dispatchAgy = (label, scenario, options = {}) => {
     const pidFile = agyPidFile(label)
     try { rmSync(pidFile, { force: true }) } catch { /* fresh file */ }
-    const previous = { scenario: process.env.FAKE_ACP_SCENARIO, pidFile: process.env.FAKE_ACP_PID_FILE }
+    const previous = {
+      FAKE_ACP_SCENARIO: process.env.FAKE_ACP_SCENARIO,
+      FAKE_ACP_PID_FILE: process.env.FAKE_ACP_PID_FILE,
+    }
     process.env.FAKE_ACP_SCENARIO = scenario
     process.env.FAKE_ACP_PID_FILE = pidFile
     const knobs = options.env ?? {}
@@ -312,8 +378,11 @@ try {
       signal: options.signal ?? signal,
       delivery: 'parent',
     }).finally(() => {
-      process.env.FAKE_ACP_SCENARIO = previous.scenario
-      process.env.FAKE_ACP_PID_FILE = previous.pidFile
+      // Assigning undefined to process.env writes the literal string "undefined".
+      for (const [key, value] of Object.entries(previous)) {
+        if (value === undefined) delete process.env[key]
+        else process.env[key] = value
+      }
       for (const key of Object.keys(knobs)) delete process.env[key]
     })
     return { promise, pidFile }

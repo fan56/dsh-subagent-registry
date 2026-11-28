@@ -33,9 +33,11 @@ const staleAt = NOW - TIMEOUT - AGY_STALE_GRACE_MS - 1
 assert.equal(reduceAgyStatus([external('stale', staleAt)], [], NOW, TIMEOUT)[0].outcome, 'unknown')
 assert.equal(reduceAgyStatus([external('edge', staleAt + 1)], [], NOW, TIMEOUT)[0].outcome, 'running')
 assert.equal(reduceAgyStatus([external('stale', staleAt)], [], NOW, 10)[0].outcome, 'unknown')
-assert.equal(reduceAgyStatus([external('fresh', NOW - 900_000)], [], NOW, 10)[0].outcome, 'unknown')
-// A small caller value can also keep a row running where the old fixed default would not.
-assert.equal(reduceAgyStatus([external('recent', NOW - 5_000)], [], NOW, 10)[0].outcome, 'running')
+// The caller's background deadline — not the old fixed 600s default — decides
+// whether an old row stays live: one age, two opposing outcomes.
+const oldRow = external('long-deadline', NOW - 900_000)
+assert.equal(reduceAgyStatus([oldRow], [], NOW, 3_600_000)[0].outcome, 'running')
+assert.equal(reduceAgyStatus([oldRow], [], NOW, TIMEOUT)[0].outcome, 'unknown')
 
 // Window-outside: a truncated page whose oldest message is newer than the row
 // means any settlement is above the window -> unknown, not running.

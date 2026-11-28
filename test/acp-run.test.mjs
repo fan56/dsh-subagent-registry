@@ -275,17 +275,27 @@ async function stopAll(children) {
     // The fixture answers session/new; drop it so the handshake actually hangs.
     transformLine: (line) => line.includes('"result":{"sessionId"') ? '' : line,
   })
-  // Scale only the two long deadlines under test: the 20s host handshake must
-  // still beat its 25s transport request without adding 20s to every test run.
+  // Scale every delay by the same factor so relative ordering is preserved:
+  // 2s -> 20ms, 20s -> 200ms, 25s -> 250ms. A regression that arms the 2s
+  // background deadline (or the 3s default) as the handshake timer would then
+  // fire before the 20s host deadline and fail this probe. Record the original
+  // delays too, so a miswired timer is caught even if it happens to win the race.
   const originalSetTimeout = globalThis.setTimeout
-  globalThis.setTimeout = (callback, delay, ...args) => originalSetTimeout(
-    callback, delay === 20_000 ? 60 : delay === 25_000 ? 65 : delay, ...args,
-  )
+  const delays = []
+  globalThis.setTimeout = (callback, delay, ...args) => {
+    delays.push(delay)
+    const scaled = Math.round(delay / 100)
+    return originalSetTimeout(callback, scaled > 0 ? scaled : 0, ...args)
+  }
   try {
     await assert.rejects(startAgyRun(handshake.request, hh.spec, hh.deps), (e) => e.code === ACP_CODES.HANDSHAKE_TIMEOUT)
   } finally {
     globalThis.setTimeout = originalSetTimeout
   }
+  assert.ok(delays.includes(20_000), 'the 20s host handshake deadline was armed')
+  assert.ok(delays.includes(25_000), 'the 25s transport deadline was armed')
+  assert.equal(delays.includes(2_000), false, 'the handshake must not use the 2s background deadline')
+  assert.equal(delays.includes(3_000), false, 'the handshake must not use the 3s default task deadline')
   assert.equal(hh.spawnSpecs.length, 1, 'handshake timeout does not respawn')
 
   const task = requestWith()

@@ -50,7 +50,9 @@ const rpcError = (id, code, message) => send({ jsonrpc: '2.0', id, error: { code
 // "process exited" can be asserted directly; written at startup, before the
 // first handshake answer, so the pid is readable once a dispatch resolves.
 const pidFile = process.env.FAKE_ACP_PID_FILE
-if (pidFile) { try { writeFileSync(pidFile, String(process.pid)) } catch {} }
+// The grandchild scenario writes its spawned process's pid to the same file
+// when the prompt arrives; do not overwrite that value with this agent's pid.
+if (pidFile && scenario !== 'grandchild') { try { writeFileSync(pidFile, String(process.pid)) } catch {} }
 const chunk = (text) => send({
   jsonrpc: '2.0',
   method: 'session/update',
