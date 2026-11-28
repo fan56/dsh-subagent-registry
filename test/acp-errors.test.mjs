@@ -1,17 +1,19 @@
 // ACP error codes, the classification rule table and the two text exits.
-// Run: node test/acp-errors.test.mjs  (after `pnpm build`)
+// Run: node test/acp-errors.test.mjs
 import assert from 'node:assert/strict'
 import {
   ACP_CODES,
   ACP_CLASSIFICATION_RULES,
   ACP_DIAGNOSTIC_MAX_BYTES,
+  AGY_THINKING_INVALID_MESSAGE,
+  AGY_THINKING_NOT_AGY_MESSAGE,
   AcpError,
   acpDiagnostic,
   acpErrorText,
   acpOutcomeFact,
   classifyAcpError,
   truncateUtf8,
-} from '../lib/acp/errors.js'
+} from '../src/acp/errors.ts'
 
 // --- stable codes -----------------------------------------------------------
 
@@ -24,6 +26,22 @@ import {
   const values = Object.values(ACP_CODES)
   assert.equal(new Set(values).size, values.length, 'every stable code is unique')
   console.log(`PASS stable codes: ${values.length} unique ACP_* values`)
+}
+
+// --- dispatch/parameter copy -------------------------------------------------
+
+{
+  assert.equal(AGY_THINKING_INVALID_MESSAGE, 'agyThinking must be one of low, medium, high, xhigh')
+  assert.equal(AGY_THINKING_NOT_AGY_MESSAGE, 'agyThinking only applies to the built-in agy member')
+
+  const foreground = classifyAcpError({ code: ACP_CODES.FOREGROUND_ONLY }, 'process')
+  assert.equal(foreground.message, '不支持追问、resume、fresh')
+  assert.match(foreground.nextStep, /Do not use resume \/ fresh/)
+  assert.doesNotMatch(foreground.nextStep, /background/, 'background is no longer forbidden')
+
+  const busy = classifyAcpError({ code: ACP_CODES.BUSY }, 'process')
+  assert.match(busy.nextStep, /可在 web「外部任务」页停止；其他 face 等结算或超时/)
+  console.log('PASS dispatch copy: no follow-up/resume/fresh, busy stop guidance, thinking validation constants')
 }
 
 // --- classification rule table, row by row ---------------------------------

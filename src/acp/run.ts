@@ -25,6 +25,7 @@ import {
 import type { SubprocessHandle, SubprocessOutcome, SubprocessSpawnSpec } from '@deepseek-ai/dsh-subprocess'
 import {
   ACP_CODES,
+  AGY_THINKING_INVALID_MESSAGE,
   AcpConfigError,
   AcpError,
   acpDiagnostic,
@@ -34,6 +35,7 @@ import {
   type AcpStage,
 } from './errors.ts'
 import { createAcpConnection } from './ndjson.ts'
+import { formatAgyResultHeader } from './result-header.ts'
 
 /** How to answer the child's `session/request_permission` prompts. */
 export type AgyPermissionPolicy = 'allow' | 'reject'
@@ -48,16 +50,24 @@ export interface AgyRunSpec {
   args?: readonly string[]
   /** Permission auto-answer; default `reject` (`agyPermission`). */
   permission?: AgyPermissionPolicy
-  /** Deadline for initialize + session/new from `agyHandshakeTimeoutMs`; default 20s. */
+  /** Whether this dispatch uses the background task deadline. */
+  background?: boolean
+  /** Deadline for initialize + session/new + config from `agyHandshakeTimeoutMs`; default 20s. */
   handshakeTimeoutMs?: number
-  /** Deadline for session/prompt from `agyTimeoutMs`; default 10min. */
+  /** Foreground task deadline from `agyTimeoutMs`; default 10min. */
+  agyTimeoutMs?: number
+  /** Background task deadline from `agyBackgroundTimeoutMs`; default 10min. */
+  agyBackgroundTimeoutMs?: number
+  /** Legacy task-deadline fallback for callers that have not adopted the split keys. */
   timeoutMs?: number
   /** stdin EOF grace before escalating; default 6s. */
   eofGraceMs?: number
   /** SIGTERM → SIGKILL grace; default 3s. */
   graceMs?: number
-  /** Session model to show in the success source header when `session/new` has none. */
+  /** Session model to confirm through `session/set_config_option`. */
   model?: string
+  /** Thinking tier to confirm through `session/set_config_option`. */
+  thinking?: string
   env?: NodeJS.ProcessEnv
   /** Subprocess seam — the host's managed-range spawn. */
   spawn: (spec: SubprocessSpawnSpec) => SubprocessHandle
@@ -75,6 +85,39 @@ export const DEFAULT_HANDSHAKE_TIMEOUT_MS = 20_000
 export const DEFAULT_TASK_TIMEOUT_MS = 600_000
 export const DEFAULT_EOF_GRACE_MS = 6_000
 export const DEFAULT_GRACE_MS = 3_000
+const HANDSHAKE_REQUEST_GRACE_MS = 5_000
+const PROMPT_REQUEST_GRACE_MS = 1_000
+const THINKING_LEVELS = ['low', 'medium', 'high', 'xhigh'] as const
+
+/** Transport deadlines derived from the two host-level deadlines. */
+export interface AgyTimeoutPlan {
+  readonly taskTimeoutMs: number
+  readonly handshakeRequestTimeoutMs: number
+  readonly promptRequestTimeoutMs: number
+  readonly connectionTimeoutMs: number
+}
+
+/**
+ * Keep every transport timer longer than its host-level counterpart. In
+ * particular, a short background task deadline must not replace the longer
+ * handshake deadline while initialize/session/new are still in flight.
+ */
+export function timeoutPlan(spec: Pick<AgyRunSpec,
+  'background' | 'handshakeTimeoutMs' | 'agyTimeoutMs' | 'agyBackgroundTimeoutMs' | 'timeoutMs'
+>): AgyTimeoutPlan {
+  const handshakeTimeoutMs = spec.handshakeTimeoutMs ?? DEFAULT_HANDSHAKE_TIMEOUT_MS
+  const taskTimeoutMs = (spec.background ? spec.agyBackgroundTimeoutMs : spec.agyTimeoutMs)
+    ?? spec.timeoutMs ?? DEFAULT_TASK_TIMEOUT_MS
+  const handshakeRequestTimeoutMs = handshakeTimeoutMs + HANDSHAKE_REQUEST_GRACE_MS
+  const promptRequestTimeoutMs = taskTimeoutMs + PROMPT_REQUEST_GRACE_MS
+  return {
+    taskTimeoutMs,
+    handshakeRequestTimeoutMs,
+    promptRequestTimeoutMs,
+    connectionTimeoutMs: Math.max(handshakeRequestTimeoutMs, promptRequestTimeoutMs),
+  }
+}
+
 /** Last 4 KB of child stderr, for logs only (never a diagnostic). */
 export const STDERR_TAIL_BYTES = 4_096
 /** Cap on the tool-trace block appended to `output` on a failed/aborted run. */
@@ -169,43 +212,59 @@ function sessionModel(session: unknown): string | undefined {
   return undefined
 }
 
-/** Read `configOptions.model.options` from `session/new` (ACP model families). */
-function modelOptions(session: unknown): readonly string[] | undefined {
-  if (session === null || typeof session !== 'object') return undefined
-  const options = Reflect.get(session, 'configOptions')
+/** Find one `configOptions` entry by its protocol id. */
+function configOption(source: unknown, configId: string): unknown {
+  if (source === null || typeof source !== 'object') return undefined
+  const options = Reflect.get(source, 'configOptions')
   if (!Array.isArray(options)) return undefined
   for (const item of options) {
-    if (item === null || typeof item !== 'object' || Reflect.get(item, 'id') !== 'model') continue
-    const values = Reflect.get(item, 'options')
-    if (!Array.isArray(values)) return undefined
-    // Real `agy acp` sends `{ value, name }` entries; older/fake agents send
-    // bare strings. Accept both so the whitelist sees all 11 families.
-    const families: string[] = []
-    for (const value of values) {
-      if (typeof value === 'string' && value !== '') families.push(value)
-      else if (value !== null && typeof value === 'object') {
-        const id = Reflect.get(value, 'value') ?? Reflect.get(value, 'id')
-        if (typeof id === 'string' && id !== '') families.push(id)
-      }
-    }
-    return families
+    if (item !== null && typeof item === 'object' && Reflect.get(item, 'id') === configId) return item
   }
   return undefined
 }
 
-/** Read the effective `model.currentValue` from a `session/set_config_option` result. */
-function configModelValue(result: unknown): string | undefined {
-  if (result === null || typeof result !== 'object') return undefined
-  const options = Reflect.get(result, 'configOptions')
-  if (Array.isArray(options)) {
-    for (const item of options) {
-      if (item === null || typeof item !== 'object' || Reflect.get(item, 'id') !== 'model') continue
-      const value = Reflect.get(item, 'currentValue')
-      return typeof value === 'string' && value !== '' ? value : undefined
+/** Read one option's values; accept both bare strings and `{ value, name }` entries. */
+function configOptionValues(source: unknown, configId: string): readonly string[] | undefined {
+  const item = configOption(source, configId)
+  if (item === null || typeof item !== 'object') return undefined
+  const values = Reflect.get(item, 'options')
+  if (!Array.isArray(values)) return undefined
+  const parsed: string[] = []
+  for (const value of values) {
+    if (typeof value === 'string' && value !== '') parsed.push(value)
+    else if (value !== null && typeof value === 'object') {
+      const id = Reflect.get(value, 'value') ?? Reflect.get(value, 'id')
+      if (typeof id === 'string' && id !== '') parsed.push(id)
     }
+  }
+  return parsed
+}
+
+/** Read the effective value for a specific `session/set_config_option` configId. */
+function configCurrentValue(result: unknown, configId: string): string | undefined {
+  if (result === null || typeof result !== 'object') return undefined
+  const item = configOption(result, configId)
+  if (item !== undefined) {
+    if (item === null || typeof item !== 'object') return undefined
+    const value = Reflect.get(item, 'currentValue')
+    return typeof value === 'string' && value !== '' ? value : undefined
   }
   const direct = Reflect.get(result, 'currentValue')
   return typeof direct === 'string' && direct !== '' ? direct : undefined
+}
+
+/** Prompt usage is optional; only non-negative integer token counts are rendered. */
+function promptTokens(answer: unknown): number | undefined {
+  if (answer === null || typeof answer !== 'object') return undefined
+  const usage = Reflect.get(answer, 'usage')
+  if (usage === null || typeof usage !== 'object') return undefined
+  const totalTokens = Reflect.get(usage, 'totalTokens')
+  if (totalTokens !== undefined) {
+    return typeof totalTokens === 'number' && Number.isSafeInteger(totalTokens) && totalTokens >= 0
+      ? totalTokens : undefined
+  }
+  const total = Reflect.get(usage, 'total')
+  return typeof total === 'number' && Number.isSafeInteger(total) && total >= 0 ? total : undefined
 }
 
 /** Keep the LAST 4 KB of stderr (aligned to a code point), for logs only. */
@@ -233,6 +292,10 @@ export async function startAgyRun(
   const log = deps.log ?? (() => {})
   const warn = deps.warn ?? log
   if (request.signal.aborted) throw classifyAcpError({ code: ACP_CODES.ABORTED }, 'process')
+  if (spec.thinking !== undefined && !(THINKING_LEVELS as readonly string[]).includes(spec.thinking)) {
+    throw new AcpConfigError('new-session', AGY_THINKING_INVALID_MESSAGE)
+  }
+  const timeouts = timeoutPlan(spec)
 
   let cwd: string
   try {
@@ -283,10 +346,13 @@ export async function startAgyRun(
 
   const fold = new AssistantOutputFold()
   const tools: string[] = []
+  let toolCalls = 0
+  let tokens: number | undefined
   const flags = { cancelled: false, promptAt: undefined as number | undefined }
   let diagnostic: string | undefined
   let sessionId: string | undefined
   let model = spec.model ?? 'agy'
+  let thinking: string | undefined
   let stage: AcpStage = 'initialize'
 
   let settleCancel!: () => void
@@ -310,6 +376,7 @@ export async function startAgyRun(
       return
     }
     if (kind !== 'tool_call' && kind !== 'tool_call_update') return
+    if (kind === 'tool_call') toolCalls++
     if (tools.length >= MAX_TOOL_TRACE) return
     const meta = Reflect.get(update, '_meta')
     const title = [Reflect.get(update, 'title'), meta !== null && typeof meta === 'object' ? Reflect.get(meta, 'title') : undefined]
@@ -323,7 +390,7 @@ export async function startAgyRun(
   const connection = createAcpConnection({
     stdin: child.stdin,
     stdout: child.stdout,
-    timeoutMs: spec.timeoutMs ?? DEFAULT_TASK_TIMEOUT_MS,
+    timeoutMs: timeouts.connectionTimeoutMs,
     stage: 'prompt',
     onNotification,
     onError: (error) => { warn(`[agy-acp] transport: ${error.message}`) },
@@ -390,8 +457,18 @@ export async function startAgyRun(
   })())
 
   const textBlocks = (): readonly ContentBlock[] => fold.collect() ?? []
+  const resultHeader = (): ContentBlock => ({
+    type: 'text',
+    text: formatAgyResultHeader({
+      model,
+      elapsedSeconds: (Date.now() - startedAt) / 1000,
+      thinking: thinking ?? 'default',
+      tokens,
+      toolCalls,
+    }),
+  })
   const failureOutput = (): readonly ContentBlock[] => {
-    const blocks: ContentBlock[] = [...textBlocks()]
+    const blocks: ContentBlock[] = [resultHeader(), ...textBlocks()]
     if (tools.length > 0) {
       blocks.push({ type: 'text', text: `Tools agy called before the run ended: ${tools.join(', ')}` })
     }
@@ -410,18 +487,19 @@ export async function startAgyRun(
     try {
       await Promise.race([
         (async (): Promise<void> => {
-          const init = await connection.request('initialize', { protocolVersion: 1, clientCapabilities: {} })
+          const init = await connection.request('initialize', { protocolVersion: 1, clientCapabilities: {} }, timeouts.handshakeRequestTimeoutMs)
           if (init === undefined) throw classifyAcpError({ protocol: true }, 'initialize')
           stage = 'new-session'
-          const session = await connection.request('session/new', { cwd, mcpServers: [] })
+          const session = await connection.request('session/new', { cwd, mcpServers: [] }, timeouts.handshakeRequestTimeoutMs)
           const id = session !== null && typeof session === 'object' ? Reflect.get(session, 'sessionId') : undefined
           if (typeof id !== 'string' || id === '') throw classifyAcpError({ protocol: true }, 'new-session')
           sessionId = id
           const requestedModel = spec.model
+          let modelApplied: unknown
           if (requestedModel === undefined || requestedModel === '') {
             model = sessionModel(session) ?? model
           } else {
-            const available = modelOptions(session)
+            const available = configOptionValues(session, 'model')
             const hasFamilies = available !== undefined && available.length > 0
             // Validate only against a NON-EMPTY family list. Real `agy acp`
             // (T39) returns `options: []`; a local whitelist check against an
@@ -432,11 +510,10 @@ export async function startAgyRun(
                 `available: ${truncateUtf8(available.join(', '), MODEL_OPTIONS_MAX_BYTES)}`)
             }
             // client → server request (the T6/T35 probe sends the same envelope).
-            let applied: unknown
             try {
-              applied = await connection.request('session/set_config_option', {
+              modelApplied = await connection.request('session/set_config_option', {
                 sessionId: id, configId: 'model', value: requestedModel,
-              })
+              }, timeouts.handshakeRequestTimeoutMs)
             } catch (error: unknown) {
               if (hasFamilies) throw error
               // Empty/missing options: fail loud with actionable guidance; the
@@ -448,7 +525,7 @@ export async function startAgyRun(
                 `${rpcCode === undefined ? '' : ` (jsonrpc code ${rpcCode})`}; ${EMPTY_MODEL_OPTIONS_HINT}`,
                 rpcMessage)
             }
-            const current = configModelValue(applied)
+            const current = configCurrentValue(modelApplied, 'model')
             if (current !== undefined && current !== requestedModel) {
               throw new AcpConfigError('new-session',
                 `agy set_config_option returned currentValue "${truncateUtf8(current, MODEL_VALUE_MAX_BYTES)}" ` +
@@ -458,6 +535,45 @@ export async function startAgyRun(
             // Show the value agy reports as effective, falling back to the
             // requested family when the result carries no currentValue.
             model = current ?? requestedModel
+          }
+
+          const requestedThinking = spec.thinking
+          if (requestedThinking !== undefined) {
+            // Model changes can alter thought_level options. Prefer the model
+            // response, but fall back to session/new when it omits the entry.
+            const hasRequestedModel = requestedModel !== undefined && requestedModel !== ''
+            const thinkingSource = hasRequestedModel && configOption(modelApplied, 'thought_level') !== undefined
+              ? modelApplied : session
+            if (thinkingSource === session && hasRequestedModel) {
+              log('[agy-acp] model response omitted thought_level options; using session/new options')
+            }
+            const available = configOptionValues(thinkingSource, 'thought_level')
+            const hasOptions = available !== undefined && available.length > 0
+            if (hasOptions && !available.includes(requestedThinking)) {
+              throw new AcpConfigError('new-session',
+                `agy thinking "${truncateUtf8(requestedThinking, MODEL_VALUE_MAX_BYTES)}" is not an available thinking level; ` +
+                `available: ${truncateUtf8(available.join(', '), MODEL_OPTIONS_MAX_BYTES)}`)
+            }
+            let appliedThinking: unknown
+            try {
+              appliedThinking = await connection.request('session/set_config_option', {
+                sessionId: id, configId: 'thought_level', value: requestedThinking,
+              }, timeouts.handshakeRequestTimeoutMs)
+            } catch (error: unknown) {
+              const original = toError(error) as ReturnType<typeof classifyAcpError>
+              const { rpcCode, rpcMessage } = remoteFacts(original.fact)
+              throw new AcpConfigError('new-session',
+                `agy set_config_option rejected thinking "${truncateUtf8(requestedThinking, MODEL_VALUE_MAX_BYTES)}"` +
+                `${rpcCode === undefined ? '' : ` (jsonrpc code ${rpcCode})`}; 请用 agy models 核对可用档位`,
+                rpcMessage)
+            }
+            const current = configCurrentValue(appliedThinking, 'thought_level')
+            if (current !== undefined && current !== requestedThinking) {
+              throw new AcpConfigError('new-session',
+                `agy set_config_option returned currentValue "${truncateUtf8(current, MODEL_VALUE_MAX_BYTES)}" ` +
+                `instead of "${truncateUtf8(requestedThinking, MODEL_VALUE_MAX_BYTES)}"`)
+            }
+            thinking = current ?? requestedThinking
           }
         })(),
         handshakeTimeout,
@@ -483,7 +599,7 @@ export async function startAgyRun(
   const taskTimeout: Promise<never> = new Promise((_, reject) => {
     taskTimer = setTimeout(
       () => reject(classifyAcpError({ code: ACP_CODES.TIMEOUT }, 'prompt')),
-      spec.timeoutMs ?? DEFAULT_TASK_TIMEOUT_MS,
+      timeouts.taskTimeoutMs,
     )
   })
 
@@ -494,12 +610,13 @@ export async function startAgyRun(
           connection.request('session/prompt', {
             sessionId: sessionId as string,
             prompt: promptBlocks(request.prompt),
-          }),
+          }, timeouts.promptRequestTimeoutMs),
           taskTimeout,
           cancelRace,
           rejected,
         ])
         flags.promptAt = Date.now()
+        tokens = promptTokens(answer)
         const raw = answer !== null && typeof answer === 'object' ? Reflect.get(answer, 'stopReason') : undefined
         const stopReason = stopReasonOf(raw)
         if (stopReason !== 'completed') {
@@ -513,9 +630,8 @@ export async function startAgyRun(
         }
         // Every successful call waits for the child to actually exit.
         await teardown()
-        const elapsed = ((Date.now() - startedAt) / 1000).toFixed(1)
         return {
-          output: [{ type: 'text', text: `[agy · ${model} · ${elapsed}s]` }, ...textBlocks()],
+          output: [resultHeader(), ...textBlocks()],
           stopReason: 'completed' as const,
         }
       } catch (error: unknown) {
