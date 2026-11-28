@@ -4,7 +4,7 @@ All notable changes to this project will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## [Unreleased]
+## [0.26.0] - 2026-11-29
 
 ### Added
 - **A "Subagent panel" tab under Settings → Plugins** with one switch per panel tab (hide "Subagents" / hide "External tasks"). Both switches are a strict same-source projection of the `dsh-subagent-registry` config keys `hidePresetsEntry` and `hideAgyEntry` through the Host `configForms` service: `checked` is derived from the form snapshot on every render (explicit user layer, then resolved value, then `false`), a flip writes the same key, and a snapshot refresh follows manual config edits. No local value cache or shadow state; writes are disabled with a hint while the form is not ready or not writable. The tab stays registered even when both panel tabs are hidden, so the switches remain reachable. README (zh/en) documents the surface.
