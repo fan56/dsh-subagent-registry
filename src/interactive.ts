@@ -61,8 +61,9 @@ import type { Language } from './preset-contract.ts'
 
 /**
  * Resolve the dispatch mode for one `use_agent` call: an explicit tool
- * parameter wins, the agent file's `background` frontmatter is the default,
- * and absence of both means the foreground one-shot behavior.
+ * parameter wins, then the caller's resolved inline-switch/frontmatter value,
+ * and absence of both means the foreground one-shot behavior. The signature is
+ * intentionally unchanged; switch composition happens in `tool-run-agent.ts`.
  */
 export function decideBackgroundMode(
   explicit: boolean | undefined,

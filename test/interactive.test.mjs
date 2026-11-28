@@ -651,6 +651,73 @@ try {
     console.log('PASS use_agent per-call background:true')
   }
 
+  // Inline foreground overrides frontmatter; explicit background still wins.
+  // The unsupported effort is dropped and the shared notice leads both outputs.
+  {
+    const ctx = bgCtx()
+    ctx.llm = { async resolveModelInfo() { return { reasoning: { efforts: [{ id: 'low' }] } } } }
+    ctx.subagents.startActivation = async (spec) => {
+      ctx.started.push(spec)
+      return {
+        childId: 'switch-child', messageId: 'switch-message',
+        result: Promise.resolve({ stopReason: 'completed', output: [{ type: 'text', text: 'switch done' }] }),
+        async dispose() {},
+      }
+    }
+    const tool = runAgentTool(ctx, {
+      agentsDir: BG_AGENTS_DIR, provider: 'spawn', toolName: 'use_agent',
+      agentSwitches: { worker: { dispatch: 'foreground', model: 'vendor/no-max', thinking: 'max' } },
+    })
+    const foreground = await tool.execute({ agent: 'worker', prompt: 'x' }, EXEC)
+    assert.equal(foreground.kind, 'agent-result', 'inline foreground overrides background frontmatter')
+    assert.equal(ctx.started[0].delivery, 'caller')
+    assert.match(foreground.output[0]?.text ?? '', /^Inline switch settings for this profile:/)
+    assert.equal(ctx.started[0].request.agentOptions.provider, 'vendor')
+    assert.equal(ctx.started[0].request.agentOptions.model, 'no-max')
+    assert.equal(ctx.started[0].request.agentOptions.reasoningEffort, undefined)
+
+    const background = await tool.execute({ agent: 'worker', prompt: 'x', background: true }, EXEC)
+    assert.equal(background.kind, 'agent-start', 'explicit background wins over inline foreground')
+    assert.equal(ctx.started[1].delivery, 'parent')
+    assert.match(background.output[0]?.text ?? '', /^Inline switch settings for this profile:/)
+    console.log('PASS use_agent inline dispatch priority and foreground notice')
+  }
+
+  // Inline background reaches decideBackgroundMode and prefixes its start notice.
+  {
+    const ctx = bgCtx()
+    ctx.llm = { async resolveModelInfo() { return { reasoning: { efforts: [{ id: 'low' }] } } } }
+    const tool = runAgentTool(ctx, {
+      agentsDir: BG_AGENTS_DIR, provider: 'spawn', toolName: 'use_agent',
+      agentSwitches: { fg: { dispatch: 'background', model: 'vendor/no-max', thinking: 'max' } },
+    })
+    const result = await tool.execute({ agent: 'fg', prompt: 'x' }, EXEC)
+    assert.equal(result.kind, 'agent-start', 'inline background overrides the foreground default')
+    assert.equal(ctx.started[0].delivery, 'parent')
+    assert.match(result.output[0]?.text ?? '', /^Inline switch settings for this profile:/)
+    assert.match(result.output[1]?.text ?? '', /^Started background agent/)
+    assert.equal(ctx.started[0].request.agentOptions.provider, 'vendor')
+    assert.equal(ctx.started[0].request.agentOptions.model, 'no-max')
+    assert.equal(ctx.started[0].request.agentOptions.reasoningEffort, undefined)
+    console.log('PASS use_agent inline background path and start notice')
+  }
+
+  // A switch-selected background mode is named in the resume mutual-exclusion error.
+  {
+    const ctx = bgCtx()
+    const tool = runAgentTool(ctx, {
+      agentsDir: BG_AGENTS_DIR, provider: 'spawn', toolName: 'use_agent',
+      agentSwitches: { fg: { dispatch: 'background' } },
+    })
+    await assert.rejects(
+      tool.execute({ agent: 'fg', prompt: 'x', resume: true }, EXEC),
+      /mutually exclusive.*inline switch settings/,
+      'switch-selected background conflict identifies its source',
+    )
+    assert.equal(ctx.started.length, 0)
+    console.log('PASS use_agent switch-background/resume error source')
+  }
+
   // resume and background are mutually exclusive.
   {
     const ctx = bgCtx()

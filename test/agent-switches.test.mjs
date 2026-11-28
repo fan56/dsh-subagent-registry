@@ -6,6 +6,7 @@ import {
   normalizeAgentSwitch,
   resolveAgentSwitches,
 } from '../src/agent-switches.ts'
+import { currentAgentSwitches, currentRoundCapGrace } from '../src/tool-run-agent.ts'
 
 const agentName = 'worker'
 const emptyInput = {
@@ -253,4 +254,23 @@ function resolve(overrides = {}) {
   assert.equal(resolve({ switches: { [agentName]: { resume: 'off' } }, defaults: { resume: 'opt-in' } }).resumeFollowOptIn, false)
   assert.equal(resolve({ defaults: { resume: 'auto' } }).resumeFollowOptIn, false)
   console.log('PASS UI markers: background disables resume; opt-in follow is explicit')
+}
+
+// ---------------------------------------------------------------------------
+// Dispatch wiring reads volatile values per call and normalizes cap grace.
+// ---------------------------------------------------------------------------
+{
+  let live = { [agentName]: { resume: 'off' } }
+  const switchesRef = { get: () => live }
+  assert.equal(currentAgentSwitches(switchesRef), live, 'the live dictionary is returned without a snapshot')
+  live = { [agentName]: { resume: 'on', maxRounds: 4 } }
+  assert.deepEqual(currentAgentSwitches(switchesRef), live, 'the next read observes the hot-swapped dictionary')
+  assert.equal(currentAgentSwitches(undefined), undefined)
+
+  const graceRef = { get: () => -3 }
+  assert.equal(currentRoundCapGrace(graceRef), 0, 'negative grace clamps to zero')
+  graceRef.get = () => 5
+  assert.equal(currentRoundCapGrace(graceRef), 5, 'grace is read live')
+  assert.equal(currentRoundCapGrace(undefined), 7, 'missing grace uses the deployment default')
+  console.log('PASS dispatch wiring: volatile switches and round-cap grace are read per call')
 }

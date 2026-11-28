@@ -150,12 +150,16 @@ function profileThinking(profile: AgentModelProfile | null | undefined): Thinkin
   return thinkingLevel(profile?.thinking)
 }
 
+function isEffortList(efforts: readonly string[] | ReadonlySet<string>): efforts is readonly string[] {
+  return Array.isArray(efforts)
+}
+
 function effortIsSupported(
   thinking: ThinkingLevel | undefined,
   efforts: ResolveAgentSwitchesInput['efforts'],
 ): boolean {
   if (thinking === undefined || efforts === undefined || efforts === null) return true
-  return efforts instanceof Set ? efforts.has(thinking) : efforts.includes(thinking)
+  return isEffortList(efforts) ? efforts.includes(thinking) : efforts.has(thinking)
 }
 
 /**

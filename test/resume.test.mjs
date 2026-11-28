@@ -821,6 +821,81 @@ try {
     console.log('PASS tool glue: auto resume happy path (provenance + caller prompt)')
   }
 
+  // Inline resume on/off sits between explicit arguments and the deployment default.
+  {
+    const cases = [
+      ['switch on overrides default off', 'on', 'off', {}, 'resume'],
+      ['switch off overrides default auto', 'off', 'auto', {}, 'fresh'],
+      ['explicit resume overrides switch off', 'off', 'auto', { resume: true }, 'resume'],
+      ['explicit fresh overrides switch on', 'on', 'off', { fresh: true }, 'fresh'],
+    ]
+    for (const [label, switchResume, defaultResume, args, expected] of cases) {
+      const children = [{ id: 'child-switch', createdAt: 1, mode: 'one-shot', label: 'workhorse' }]
+      const backend = fakeResumeBackend([...ERROR_LOG], (events) => {
+        events.push(ev('turn/start', { turn: 2 }), ev('step/start', { turn: 2, step: 0 }))
+        events.push({ type: 'assistant/message', data: { message: { role: 'assistant', content: [{ type: 'text', text: 'switch continued' }] }, stream: [] } })
+        events.push(ev('turn/end', { turn: 2, reason: { kind: 'completed' } }))
+      })
+      const ctx = toolCtx({ children, events: { 'child-switch': ERROR_LOG }, resume: backend.ctx.agents.resume })
+      const tool = runAgentTool(ctx, {
+        agentsDir: AGENTS_DIR, provider: 'spawn', toolName: 'use_agent', resume: defaultResume,
+        agentSwitches: { workhorse: { resume: switchResume } },
+      })
+      const result = await tool.execute({ agent: 'workhorse', prompt: 'x', ...args }, EXEC)
+      if (expected === 'resume') {
+        assert.ok(backend.captured.followup, `${label}: resumed`)
+        assert.equal(ctx.started.length, 0, `${label}: no fresh dispatch`)
+        assert.ok(result.output.map((block) => block.text ?? '').join('').includes('switch continued'))
+      } else {
+        assert.equal(backend.captured.followup, undefined, `${label}: no resume`)
+        assert.equal(ctx.started.length, 1, `${label}: fresh dispatch`)
+      }
+    }
+    console.log('PASS tool glue: inline resume on/off and explicit argument priority')
+  }
+
+  // The same tool instance observes a volatile dictionary swap without rebuilding.
+  {
+    let liveSwitches = { workhorse: { resume: 'off' } }
+    const switchesRef = { get: () => liveSwitches }
+    const children = [{ id: 'child-live-switch', createdAt: 1, mode: 'one-shot', label: 'workhorse' }]
+    const backend = fakeResumeBackend([...ERROR_LOG], (events) => {
+      events.push(...turn(2, 'completed'))
+    })
+    const ctx = toolCtx({ children, events: { 'child-live-switch': ERROR_LOG }, resume: backend.ctx.agents.resume })
+    const tool = runAgentTool(ctx, {
+      agentsDir: AGENTS_DIR, provider: 'spawn', toolName: 'use_agent', agentSwitches: switchesRef,
+    })
+    await tool.execute({ agent: 'workhorse', prompt: 'first' }, EXEC)
+    assert.equal(ctx.started.length, 1, 'off starts fresh')
+    liveSwitches = { workhorse: { resume: 'on' } }
+    await tool.execute({ agent: 'workhorse', prompt: 'second' }, EXEC)
+    assert.equal(ctx.started.length, 1, 'on resumes the existing tool instance without another fresh dispatch')
+    assert.ok(backend.captured.followup, 'hot-swapped on value reached the resume decision')
+    console.log('PASS tool glue: volatile resume switch is read live')
+  }
+
+  // Resume output uses the same leading downgrade notice as fresh/background output.
+  {
+    const children = [{ id: 'child-notice', createdAt: 1, mode: 'one-shot', label: 'workhorse' }]
+    const backend = fakeResumeBackend([...ERROR_LOG], (events) => {
+      events.push(...turn(2, 'completed'))
+    })
+    const ctx = toolCtx({ children, events: { 'child-notice': ERROR_LOG }, resume: backend.ctx.agents.resume })
+    ctx.llm = { async resolveModelInfo() { return { reasoning: { efforts: [{ id: 'low' }] } } } }
+    const tool = runAgentTool(ctx, {
+      agentsDir: AGENTS_DIR, provider: 'spawn', toolName: 'use_agent',
+      agentSwitches: { workhorse: { resume: 'off', model: 'vendor/no-max', thinking: 'max' } },
+    })
+    const result = await tool.execute({ agent: 'workhorse', prompt: 'x', resume: true }, EXEC)
+    assert.match(result.output[0]?.text ?? '', /^Inline switch settings for this profile:/)
+    assert.match(result.output[1]?.text ?? '', /^Resumed from the interrupted prior run/)
+    assert.equal(backend.captured.resumeOptions.agentOptions.provider, 'vendor')
+    assert.equal(backend.captured.resumeOptions.agentOptions.model, 'no-max')
+    assert.equal(backend.captured.resumeOptions.agentOptions.reasoningEffort, undefined, 'unsupported effort removed before resume')
+    console.log('PASS tool glue: resume prefixes downgrade notice and uses switched runtime')
+  }
+
   // A continuation turn that RAN but failed again settles as a tool error
   // (with partial output) — it must NOT fall back to a fresh dispatch and
   // throw the partial work away.

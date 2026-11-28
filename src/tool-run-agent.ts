@@ -53,6 +53,10 @@ import {
 } from './host-compat.ts'
 import { expandHome, listAgentFiles, parseAgentMarkdown, type AgentFile, type ThinkingLevel } from './agents-dir.ts'
 import { composeAgentRuntime } from './profile-resolution.ts'
+import {
+  resolveAgentSwitches,
+  type ResolvedAgentSwitches,
+} from './agent-switches.ts'
 import { decideBackgroundMode } from './interactive.ts'
 import type { VolatileRef } from './ptc/config.ts'
 import {
@@ -74,12 +78,43 @@ import {
  */
 export type DisabledAgentsInput = VolatileRef<readonly string[]> | readonly string[] | undefined
 
+/** The volatile per-agent switch dictionary, or a plain value in tests/older hosts. */
+export type AgentSwitchesInput =
+  | VolatileRef<Readonly<Record<string, unknown>> | null | undefined>
+  | Readonly<Record<string, unknown>>
+  | null
+  | undefined
+
+/** The volatile round-cap grace value, or a plain value in tests/older hosts. */
+export type RoundCapGraceInput = VolatileRef<number | null | undefined> | number | null | undefined
+
+/** Frozen per-dispatch budget passed to T5a before startActivation. */
+export interface AgentRoundCapSettings {
+  readonly cap: number | null
+  readonly grace: number
+}
+
 /** Read the current disabled-agent list out of either input shape. */
 export function currentDisabledAgents(input: DisabledAgentsInput): readonly string[] {
   if (input === undefined) return []
   const ref = input as VolatileRef<readonly string[]>
   if (typeof ref.get === 'function') return ref.get() ?? []
   return input as readonly string[]
+}
+
+/** Read the whole switch dictionary at execute time so hot swaps apply immediately. */
+export function currentAgentSwitches(input: AgentSwitchesInput): Readonly<Record<string, unknown>> | null | undefined {
+  if (input === undefined || input === null) return undefined
+  const ref = input as VolatileRef<Readonly<Record<string, unknown>> | null | undefined>
+  return typeof ref.get === 'function' ? ref.get() : input as Readonly<Record<string, unknown>>
+}
+
+/** Normalize the live grace value; the schema default is seven rounds. */
+export function currentRoundCapGrace(input: RoundCapGraceInput): number {
+  if (input === undefined || input === null) return 7
+  const ref = input as VolatileRef<number | null | undefined>
+  const value = typeof ref.get === 'function' ? ref.get() : input
+  return typeof value === 'number' && Number.isInteger(value) ? Math.max(0, value) : 7
 }
 
 /** Whether one agent name is toggled off through the `disabledAgents` key. */
@@ -118,6 +153,10 @@ export interface RunAgentConfig {
    * even when the model names it directly.
    */
   disabledAgents?: DisabledAgentsInput
+  /** Live per-agent inline overrides; omitted fields follow composed runtime defaults. */
+  agentSwitches?: AgentSwitchesInput
+  /** Live grace period paired with each resolved per-activation round cap. */
+  roundCapGrace?: RoundCapGraceInput
   /**
    * Experimental built-in `agy` member wiring. Absent means the built-in is
    * never visible (the default); the switch is non-volatile so a flip remounts
@@ -407,6 +446,36 @@ export function splitModel(model: string): { provider?: string; model?: string }
   }
 }
 
+interface ModelEffortInfo {
+  reasoning?: { efforts?: readonly { id: string }[] }
+}
+
+/** Resolve efforts for the composed route; unavailable metadata follows the T2 pass-through contract. */
+async function supportedModelEfforts(
+  ctx: Context,
+  model: string | undefined,
+  signal: AbortSignal,
+): Promise<readonly string[] | undefined> {
+  if (model === undefined) return undefined
+  const route = splitModel(model)
+  if (route.provider === undefined || route.model === undefined) return undefined
+  const llm = (ctx as unknown as {
+    llm?: { resolveModelInfo?: (provider: string, model: string, signal?: AbortSignal) => Promise<ModelEffortInfo | null | undefined> }
+  }).llm
+  if (typeof llm?.resolveModelInfo !== 'function') return undefined
+  try {
+    const info = await llm.resolveModelInfo(route.provider, route.model, signal)
+    return info?.reasoning?.efforts?.map((effort) => effort.id)
+  } catch {
+    return undefined
+  }
+}
+
+/** One shared prefix shape for fresh foreground, background-start, and resume outputs. */
+function switchNoticeBlocks(switches: ResolvedAgentSwitches): ContentBlock[] {
+  return switches.notice === undefined ? [] : [{ type: 'text', text: switches.notice }]
+}
+
 /** Inputs of the request builder, factored apart from the tool's execute closure. */
 export interface BuildStartRequestInput {
   agentName: string
@@ -489,7 +558,8 @@ interface ForegroundRun {
  * The activation result is raced against an abort promise: a rejection is
  * synchronous (never waits for a run that hangs after cancellation), the race
  * settles once, and `dispose()` is idempotent. The child's own output blocks
- * are returned verbatim — no provenance block, no aggregation.
+ * are returned verbatim — no provenance block, no aggregation. The dispatch
+ * caller may prefix the shared inline-switch downgrade notice.
  */
 async function settleForegroundRun(ctx: Context, run: ForegroundRun, agentName: string, signal: AbortSignal): Promise<readonly ContentBlock[]> {
   let disposal: Promise<void> | undefined
@@ -585,10 +655,13 @@ async function activateWithReservedComposition(
   signal: AbortSignal,
   delivery: 'parent' | 'caller',
   parent: Agent,
+  roundCap: AgentRoundCapSettings,
 ): Promise<SubagentActivation> {
   // Identity first: no id reservation, composition record or host call for a
   // nested / unverifiable caller.
   assertTopLevelCaller({ agent: parent })
+  // T5a seam: `roundCap` is frozen by the dispatch caller and must be read here
+  // to pre-register the ledger entry before startActivation publishes the child.
   const childId = randomUUID() as SessionId
   reserveChildComposition(childId, parent.id, {
     persona: request.persona,
@@ -697,9 +770,11 @@ export function runAgentTool(ctx: Context, cfg: RunAgentConfig) {
     `subagent with its own system prompt and returns its result. ` +
     `Pass the exact agent name and a self-contained prompt (the subagent does ` +
     `not see this conversation, so include everything it needs). ` +
+    `Per-agent inline settings can affect the model, thinking level, dispatch mode, ` +
+    `resume behavior, and round cap; explicit per-call arguments still take precedence. ` +
     `If a previous run of the same agent in this conversation was interrupted ` +
-    `(error, cancellation, crash, or token limit), the call automatically resumes ` +
-    `it from its saved partial work instead of restarting; on a resume the prompt is ` +
+    `(error, cancellation, crash, or token limit), the call resumes it from its saved ` +
+    `partial work when the effective resume setting allows; on a resume the prompt is ` +
     `only shown to the subagent as the reworded request (the original task is already ` +
     `in its context). Pass fresh=true to force a clean restart, or resume=true to ` +
     `require a resume.\n` +
@@ -737,7 +812,7 @@ export function runAgentTool(ctx: Context, cfg: RunAgentConfig) {
       background: {
         type: 'boolean',
         description:
-          'Start the agent as a durable background conversation and return its subagent id immediately instead of waiting for the result. Follow up with ask_agent or send_message. Defaults to the agent file\'s background frontmatter, else false. Mutually exclusive with resume.',
+          'Start the agent as a durable background conversation and return its subagent id immediately instead of waiting for the result. Follow up with ask_agent or send_message. Per-agent inline settings may select this mode when the argument is omitted. Mutually exclusive with resume.',
       },
       agyModel: {
         type: 'string',
@@ -835,14 +910,28 @@ export function runAgentTool(ctx: Context, cfg: RunAgentConfig) {
           `or remove it from the disabledAgents list in the plugin entry config`,
         )
       }
-      // Synthesize the effective model/thinking for this dispatch: the file
-      // frontmatter is the BASELINE and a workspace profile pin
-      // (`.dsh-profile` → `$DSH_HOME/model-profiles.json` per-agent override)
-      // may replace it. Both branches below — resume and fresh — consume the
-      // composed values, so a profile switch applies to continuations too.
-      const runtime = composeAgentRuntime(args.agent, {
+      // Compose the model profile first, then apply the live inline switches.
+      // Efforts are resolved from the effective route (not the pre-switch route)
+      // so an unsupported selected level is dropped before any dispatch branch.
+      const composedRuntime = composeAgentRuntime(args.agent, {
         model: agent.meta.model,
         thinking: agent.meta.thinking,
+      })
+      const switchInput = {
+        switches: currentAgentSwitches(cfg.agentSwitches),
+        modelProfile: composedRuntime,
+        frontmatter: agent.meta,
+        defaults: { resume: cfg.resume },
+      }
+      const preliminarySwitches = resolveAgentSwitches(args.agent, switchInput)
+      const efforts = preliminarySwitches.thinking === undefined
+        ? undefined
+        : await supportedModelEfforts(ctx, preliminarySwitches.model, exec.signal)
+      const switches = resolveAgentSwitches(args.agent, { ...switchInput, efforts })
+      const runtime = { model: switches.model, thinking: switches.thinking }
+      const roundCap = Object.freeze({
+        cap: switches.cap,
+        grace: currentRoundCapGrace(cfg.roundCapGrace),
       })
       const label = agent.meta.displayName ?? args.agent
 
@@ -854,10 +943,16 @@ export function runAgentTool(ctx: Context, cfg: RunAgentConfig) {
       // foreground-only: a background dispatch always opens the agent's NEW
       // conversation (foreground calls keep resuming interrupted one-shot
       // runs of the same agent).
-      const wantsBackground = decideBackgroundMode(args.background, agent.meta.background)
+      const dispatchDefault = switches.dispatchSource === 'default'
+        ? undefined
+        : switches.dispatch === 'background'
+      const wantsBackground = decideBackgroundMode(args.background, dispatchDefault)
       if (wantsBackground && args.resume === true) {
+        const switchSource = args.background === undefined && switches.dispatchSource === 'switch'
+          ? ' Background mode came from this agent\'s inline switch settings.'
+          : ''
         throw new Error(
-          `${cfg.toolName}: "background" and "resume" are mutually exclusive — a background dispatch always starts the agent's new conversation`,
+          `${cfg.toolName}: "background" and "resume" are mutually exclusive — a background dispatch always starts the agent's new conversation.${switchSource}`,
         )
       }
       if (wantsBackground) {
@@ -875,7 +970,7 @@ export function runAgentTool(ctx: Context, cfg: RunAgentConfig) {
           thinking: runtime.thinking as ThinkingLevel | undefined,
         })
         const { childId } = typeof ctx.subagents.startActivation === 'function'
-          ? await activateWithReservedComposition(ctx, cfg.provider, label, request, exec.signal, 'parent', parent)
+          ? await activateWithReservedComposition(ctx, cfg.provider, label, request, exec.signal, 'parent', parent, roundCap)
           : await legacySubagents(ctx).startContinuable({
               provider: cfg.provider,
               label,
@@ -892,6 +987,7 @@ export function runAgentTool(ctx: Context, cfg: RunAgentConfig) {
           subagentId: String(childId),
           label,
           output: [
+            ...switchNoticeBlocks(switches),
             {
               type: 'text',
               text:
@@ -906,11 +1002,10 @@ export function runAgentTool(ctx: Context, cfg: RunAgentConfig) {
       }
 
       // Resume decision: continue the parent's latest interrupted run of this
-      // agent from its persisted partial log (see ./resume.ts). An explicit
-      // resume=true overrides a deployment-level 'off'; everything else
-      // follows the configured mode. Lookup is skipped entirely when it
-      // cannot change the outcome.
-      const configuredMode: ResumeMode = cfg.resume ?? 'auto'
+      // agent from its persisted partial log (see ./resume.ts). The resolved
+      // inline switch replaces the deployment default; explicit resume=true
+      // still overrides 'off', and fresh=true still skips lookup entirely.
+      const configuredMode: ResumeMode = switches.resume
       const effectiveMode: ResumeMode =
         configuredMode === 'off' && args.resume === true ? 'opt-in' : configuredMode
       const candidate =
@@ -963,7 +1058,11 @@ export function runAgentTool(ctx: Context, cfg: RunAgentConfig) {
           `the subagent kept its earlier partial work and continued from there.`
         return {
           kind: 'agent-result' as const,
-          output: [{ type: 'text', text: provenance }, ...resumed.output] as unknown as JsonValue[],
+          output: [
+            ...switchNoticeBlocks(switches),
+            { type: 'text', text: provenance },
+            ...resumed.output,
+          ] as unknown as JsonValue[],
         }
       }
 
@@ -987,14 +1086,18 @@ export function runAgentTool(ctx: Context, cfg: RunAgentConfig) {
       const signal = exec.signal
 
       const run = typeof ctx.subagents.startActivation === 'function'
-        ? await activateWithReservedComposition(ctx, cfg.provider, foregroundLabel(label), request, signal, 'caller', parent)
+        ? await activateWithReservedComposition(ctx, cfg.provider, foregroundLabel(label), request, signal, 'caller', parent, roundCap)
         : await startLegacyForeground(ctx, cfg.provider, { ...request, label, signal }, parent)
       return {
         kind: 'agent-result' as const,
         // settleForegroundRun always disposes the run, even when result
         // rejects; a non-`completed` stop reason is surfaced as the error.
         // ContentBlock[] → the tool contract's JsonValue[] (structural cast).
-        output: (await settleForegroundRun(ctx, run, args.agent, signal)) as unknown as JsonValue[],
+        // A downgrade notice intentionally precedes the otherwise-verbatim output.
+        output: [
+          ...switchNoticeBlocks(switches),
+          ...(await settleForegroundRun(ctx, run, args.agent, signal)),
+        ] as unknown as JsonValue[],
       }
     },
   })
