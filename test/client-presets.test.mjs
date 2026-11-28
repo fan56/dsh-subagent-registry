@@ -119,6 +119,13 @@ const bundled = await build({ absWorkingDir: root, entryPoints: ['src/client/ind
 const css = bundled.outputFiles.find(file => file.path.endsWith('.css')).text
 const js = bundled.outputFiles.find(file => file.path.endsWith('.js')).text
 assert.match(css, /--dsw-alias-label-primary/)
+// Minimal Host configForms service: the settings tab only needs these three members.
+const configForms = {
+  get() {
+    const snap = { status: 'ready', value: {}, user: {}, base: undefined, revision: 1, writable: true }
+    return { getSnapshot: () => snap, subscribe: () => () => {}, async set() { return true } }
+  },
+}
 const mountedEffects = []
 const element = (type, props) => ({ type, props })
 const createElement = (type, props, ...children) => ({ type, props: children.length > 0 ? { ...props, children: children.length === 1 ? children[0] : children } : props })
@@ -126,7 +133,7 @@ const react = { createElement, useEffect: effect => { mountedEffects.push(effect
 const module = { exports: {} }
 const styleNodes = []
 const document = { createElement: () => ({ dataset: {}, remove() { styleNodes.splice(styleNodes.indexOf(this), 1) } }), head: { append(node) { styleNodes.push(node) } } }
-runInNewContext(js, { module, exports: module.exports, __PRESETS_CSS__: css, __AGY_CSS__: '', document, require(id) {
+runInNewContext(js, { module, exports: module.exports, __PRESETS_CSS__: css, __AGY_CSS__: '', __SETTINGS_CSS__: '', document, require(id) {
   if (id === 'react') return react
   if (id === 'react/jsx-runtime') return { jsx: element, jsxs: element, Fragment: 'Fragment' }
   if (id === '@deepseek-ai/dsh-client-ui-primitives') return { Button: 'HostButton', Input: 'HostInput', Modal: 'HostModal' }
@@ -139,6 +146,7 @@ const navigation = []
 let listLanguage
 module.exports.apply({
   effect(effect) { cleanups.push(effect()) },
+  configForms,
   slots: { inject(_slot, callback) { cleanups.push(callback()) }, register(options, component) { const key = `${options.name}:${options.key ?? options.id ?? ''}`; registrations.set(key, { options, component }); return () => registrations.delete(key) } },
   layout: { selectPanel(id) { navigation.push(id) } },
   sessions: {
@@ -206,9 +214,11 @@ module.exports.apply({
 // Registration now waits for the one-shot presets-list bootstrap; missing
 // sidebar fields deliberately keep both tabs visible.
 await new Promise(resolve => setImmediate(resolve))
-assert.equal(styleNodes.length, 2)
+assert.equal(styleNodes.length, 3)
 assert.equal(styleNodes[0].textContent, css)
 assert.equal(styleNodes[1].textContent, '')
+assert.equal(styleNodes[2].textContent, '', 'settings tab carries its own scoped style chunk')
+assert.ok(registrations.has('settings.plugins.tab:dsh-subagent-registry'), 'settings tab is always registered')
 const main = registrations.get('main:subagent-presets')
 const sidebar = registrations.get('sidebar.panellist:subagent-presets')
 const agyMain = registrations.get('main:subagent-agy')
@@ -315,6 +325,7 @@ assert.equal(registrations.size, 0)
   listLanguage = 'es'
   module.exports.apply({
     effect(effect) { seamCleanups.push(effect()) },
+    configForms,
     slots: { inject(_slot, callback) { seamCleanups.push(callback()) }, register(options, component) { const key = `${options.name}:${options.key ?? options.id ?? ''}`; seamRegistrations.set(key, { options, component }); return () => seamRegistrations.delete(key) } },
     sessions: { list: { getSnapshot: () => ({ ids: [], byId: {}, projectionsBySession: {} }), subscribe: () => () => {} }, async refreshProjections() {} },
     connection: { rpc: { async call(_channel, endpoint) { assert.equal(endpoint, 'subagent-presets/list'); return { ok: true, value: { ok: true, value: { ...list, language: listLanguage, sidebar: { presets: false, agy: true } } } } } } },
@@ -352,7 +363,7 @@ function mountTabPage(showPresets = true, showAgy = true) {
     useId: () => 'tab-smoke',
   }
   const tabModule = { exports: {} }
-  runInNewContext(js, { module: tabModule, exports: tabModule.exports, __PRESETS_CSS__: css, __AGY_CSS__: '', require(id) {
+  runInNewContext(js, { module: tabModule, exports: tabModule.exports, __PRESETS_CSS__: css, __AGY_CSS__: '', __SETTINGS_CSS__: '', require(id) {
     if (id === 'react') return reactStub
     if (id === 'react/jsx-runtime') return { jsx: element, jsxs: element, Fragment: 'Fragment' }
     if (id === '@deepseek-ai/dsh-client-ui-primitives') return { Button: 'HostButton', Input: 'HostInput', Modal: 'HostModal' }
@@ -513,9 +524,10 @@ function mountLive({ sidebar = { presets: true, agy: true }, failBootstrap = fal
       return { ok: true, value: { ok: true, value: next } }
     } } },
     remote: {},
+    configForms,
   }
   const sandbox = {
-    __PRESETS_CSS__: css, __AGY_CSS__: '', document,
+    __PRESETS_CSS__: css, __AGY_CSS__: '', __SETTINGS_CSS__: '', document,
     setInterval(callback) { const id = ++timerSeq; timers.set(id, callback); return id },
     clearInterval(id) { timers.delete(id) },
     require(id) {

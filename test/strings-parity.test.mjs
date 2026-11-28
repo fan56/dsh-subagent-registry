@@ -2,7 +2,7 @@
 // where ru/es currently reuse English placeholder wording.
 // Run: node --experimental-strip-types test/strings-parity.test.mjs
 import assert from 'node:assert/strict'
-import { agyStringsFor, LANGUAGES, stringsFor } from '../src/client/strings.ts'
+import { agyStringsFor, LANGUAGES, panelVisibilityStringsFor, stringsFor } from '../src/client/strings.ts'
 
 assert.deepEqual([...LANGUAGES], ['zh', 'en', 'ru', 'es'], 'the four shipped languages')
 
@@ -10,6 +10,7 @@ const keySets = (pick) => LANGUAGES.map((lang) => ({ lang, keys: Object.keys(pic
 for (const [name, pick] of [
   ['presets strings', lang => stringsFor(lang)],
   ['agy panel strings', lang => agyStringsFor(lang)],
+  ['panel visibility strings', lang => panelVisibilityStringsFor(lang)],
 ]) {
   const tables = keySets(pick)
   const expected = tables[0].keys
