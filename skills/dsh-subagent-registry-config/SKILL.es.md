@@ -88,9 +88,9 @@ El plugin no tiene espacio de nombres de ajustes; su configuración cuelga del *
         # jevSecretFile: ''        # lista de literales del filtro de secretos salientes (uno por línea)
         # storageDir: ''           # directorio del registro de uso (usage sink); vacío = <dsh home>/storages/ptc-subagent
         # --- miembro agy experimental (desactivado por defecto; véase "Experimental: agy" más abajo) ---
-        # agyEnabled: false        # interruptor general (no volátil): true = registrar el proveedor ACP; 'agy' en use_agent, no en ask_agent
+        # agyEnabled: false        # interruptor general (volátil, se aplica al instante): true = registrar el proveedor ACP; 'agy' en use_agent, no en ask_agent
         # agyPermission: reject    # 'allow' | 'reject': cómo responder a las solicitudes de permiso ACP de agy; 'reject' = no responder por el usuario
-        # agyTimeoutMs: 600000     # plazo máximo por tarea tras el handshake (ms)
+        # agyTimeoutMs: 600000     # plazo máximo por tarea en primer plano (ms); las tareas en segundo plano usan agyBackgroundTimeoutMs
         # agyHandshakeTimeoutMs: 20000 # plazo de initialize + session/new (ms)
         # agyMaxConcurrent: 1      # ejecuciones agy simultáneas por proceso dsh; la 2.ª falla de inmediato con ACP_BUSY (sin cola)
 ```
@@ -142,30 +142,37 @@ integrado.
 Cómo activarlo/desactivarlo: en la sesión, escribe `/registry-config`; el asistente
 hará una pregunta adicional de **interruptor agy**: marcar «agy (Gemini ·
 experimental)» escribe `agyEnabled: true`, desmarcar escribe `false`, y omitir la
-pregunta no cambia nada; el cambio se aplica en el siguiente montaje del plugin
-(reinicio de dsh). La pregunta de instalación opcional no incluye agy: responderla
+pregunta no cambia nada; `agyEnabled` es una clave volátil, el cambio **se aplica al
+instante** (sin remontar ni reiniciar). La pregunta de instalación opcional no incluye agy: responderla
 no afecta a agy ni a codemode. Una vez activado, también puedes marcar agy en
 la pregunta de desactivación para retirarlo de la lista (`disabledAgents`, se aplica
 en caliente y no toca archivos). Si el asistente no se puede abrir (sin interfaz de
 preguntas), edita a mano la sección `config:` de la fila del plugin en
-`~/.dsh/profiles/<profile>/cordis.patch.yml`: añade `agyEnabled: true` y reinicia
-dsh. Claves (en esa misma sección `config:`): `agyEnabled` (por defecto `false`, no
+`~/.dsh/profiles/<profile>/cordis.patch.yml`: añade `agyEnabled: true`, se aplica al
+guardar. Claves (en esa misma sección `config:`): `agyEnabled` (por defecto `false`,
 volátil), `agyPermission` (por defecto `reject`), `agyTimeoutMs` (`600000`),
-`agyHandshakeTimeoutMs` (`20000`), `agyMaxConcurrent` (`1`); las cuatro últimas son
-volátiles y se leen en cada llamada, solo `agyEnabled` requiere reinicio al cambiar.
+`agyHandshakeTimeoutMs` (`20000`), `agyMaxConcurrent` (`1`); todas las claves son
+volátiles y se aplican al instante.
 
 Limitaciones (tal cual, no son TODO ni defectos):
 
-- **Solo primer plano, sin reanudación**: `background` / `resume` / `fresh` fallan
-  con `ACP_FOREGROUND_ONLY`; vuelve a enviar la tarea, no la reanudes.
+- **Segundo plano por defecto, sin reanudación**: si se omite `background`, agy se
+  despacha en segundo plano — la llamada devuelve un id de tarea justo después del
+  handshake y el resultado llega con la notificación de liquidación (sin
+  `ask_agent`; Esc no aborta una tarea en curso); pasa `background: false` en la
+  llamada o configura `agyBackground: false` para el comportamiento antiguo en
+  primer plano. `resume` / `fresh` fallan con `ACP_FOREGROUND_ONLY`; vuelve a
+  enviar la tarea, no la reanudes.
 - **Concurrencia 1**: la segunda llamada falla de inmediato con `ACP_BUSY` (sin
   cola); envía las tareas de una en una.
-- **El resultado solo se devuelve cuando termina el proceso agy**: tiempo de la
-  tarea más la espera de salida, hasta ~9 s; la primera llamada tarda ~20–30 s
-  (arranque en frío ~20 s).
-- **No está en el panel de subagentes y no se puede interrumpir desde él**: la
-  ejecución externa no tiene una sesión dsh local; pulsa Esc para cancelar la
-  llamada de herramienta actual.
+- **Las llamadas en primer plano solo devuelven el resultado cuando termina el
+  proceso agy**: tiempo de la tarea más la espera de salida, hasta ~9 s; la primera
+  llamada tarda ~20–30 s (arranque en frío ~20 s).
+- **La pestaña «Tareas externas» de la página web de subagentes muestra y detiene
+  las tareas en segundo plano**: la ejecución externa no tiene una sesión dsh local;
+  los demás modos esperan la liquidación o el timeout, y una fila puede quedar en
+  «estado desconocido» (sesión padre cerrada, o la liquidación salió de la ventana
+  de los últimos 200 mensajes).
 - **Requiere `agy` instalado y con sesión iniciada en la máquina**: si no está o
   no ha iniciado sesión → no aparece en la lista o el diagnóstico `ACP_AUTH_REQUIRED`.
 - Plataforma: macOS / Linux (Windows sin verificar).

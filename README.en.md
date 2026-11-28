@@ -34,9 +34,11 @@ partial work. No host patching, no code — a markdown file per agent.
   `ptcEnabled` config keys turn it on (below).
 - **⚠️ Experimental — disabled by default: use Gemini plan quota through `agy`** —
   `agyEnabled` defaults to `false`; with it on, `agy` appears in the `use_agent`
-  roster (not in `ask_agent`). It runs on the Google Gemini AI Pro plan quota:
-  the registry ships its own ACP client that talks directly to `agy acp`, with
-  no profile dependency and no DeepSeek quota, and agy usage does not enter
+  roster (not in `ask_agent`). Since 0.26.0 dispatch defaults to background: the
+  call returns a task id at once and the result comes back as a settlement
+  notification (upgrade notes below). It runs on the Google Gemini AI Pro plan
+  quota: the registry ships its own ACP client that talks directly to `agy acp`,
+  with no profile dependency and no DeepSeek quota, and agy usage does not enter
   dsh's usage accounting (see below).
 - **Built on the official subagent machinery** — no reimplementation: every
   custom agent starts through dsh's stock `spawn` provider, so each child is a
@@ -164,7 +166,7 @@ section of the cordis.patch.yml `insert` entry):
 | `disabledAgents` | `[]` (volatile) | **The roster toggle**: listed agent names vanish from the `use_agent`/`ask_agent` rosters and calls by name are refused; **a pure roster filter that never touches agent files**. Volatile writes hot-apply; the `/registry-config` command writes it for you, and the execute path re-checks the live value (a model hard-naming a disabled agent is refused). |
 | `ptcEnabled`    | `false`         | **The opt-in gate**: false (default) registers nothing extra; true registers the `codemode` tool at standing scope (visible to the main agent and every dispatched subagent) on the next plugin mount (dsh restart). Experimental — disabled by default. |
 | six jev keys    | see the ptc section | The volatile jev configuration: `jevEnabled` (default false = zero jev calls) / `jevBackend` (zen) / `jevModel` ('' = backend default) / `jevTimeoutMs` (3000) / `jevSecretFile` ('') / `storageDir` ('' = `<dsh home>/storages/ptc-subagent`). |
-| six `agy*` keys | see the next section | Experimental agy member config (disabled by default): `agyEnabled` (default false, non-volatile) / `agyModel` ('' = agy default) / `agyPermission` (reject) / `agyTimeoutMs` (600000) / `agyHandshakeTimeoutMs` (20000) / `agyMaxConcurrent` (1); the last five are volatile. |
+| ten `agy*` keys | see the next section | Experimental agy member config (disabled by default): `agyEnabled` (default false) / `agyModel` ('' = agy default) / `agyThinking` ('' = agy default) / `agyBackground` (true) / `agyBackgroundTimeoutMs` (3600000) / `agyPermission` (reject) / `agyTimeoutMs` (600000) / `agyHandshakeTimeoutMs` (20000) / `agyMaxConcurrent` (1) / `hideAgyEntry` (false); all ten are volatile and apply immediately. |
 
 ## The /registry-config command
 
@@ -238,14 +240,22 @@ uses its own bundled ACP client to talk directly to the local `agy acp` and runs
 on your **Google Gemini AI Pro plan quota** — no profile dependency, no DeepSeek
 quota, and agy usage does **not** enter dsh's usage accounting. `agy` appears in
 the `use_agent` roster, **not in `ask_agent`** (follow-ups there address
-background dsh subagents; agy is a one-shot foreground dispatch). Since 0.24.0 agy enters the host catalog with `parent` delivery, so each call ends with one settlement notification (including an agy output summary) posted into the parent session and the main model may take an extra turn; this is what makes `list_agents` / the web panel / the host interrupt tools see it. If a local
+background dsh subagents; an external agy task cannot be followed up — its result
+arrives with the settlement notification, see below). agy enters the host catalog
+as an external task: since 0.26.0 dispatch **defaults to background**, the call
+returns a task id right after the handshake, and when the task ends the parent
+session receives one settlement notification (with the output and the result
+header) — this is what makes `list_agents`, the web "External tasks" panel and
+the host interrupt tools see it. If a local
 `~/.dsh/agents/agy.md` exists, the roster lists that ordinary dsh member file
 instead of the built-in agy.
 
 **How to turn it on and off.** In the session, type `/registry-config`: the wizard asks
 one extra **agy switch** question — choose "Enable agy (Experimental)" to write
-`agyEnabled: true`, or "Disable agy" to write `false`; skipping leaves it unchanged
-(the flip takes effect on the next plugin mount / dsh restart). The opt-in
+`agyEnabled: true`, or "Disable agy" to write `false`; skipping leaves it unchanged.
+Since 0.26.0 `agyEnabled` is a volatile key: the flip **applies immediately** (no
+remount or dsh restart needed; note this write path affects the same config key
+for all profiles). The opt-in
 install question has no agy row; answering it never touches agy or codemode.
 Once on, choose "Disable agy" in the same switch to turn it off; you can also
 check `agy` in the disable question to only hide it from the roster
@@ -253,7 +263,7 @@ check `agy` in the disable question to only hide it from the roster
 and a blank selection never clears it). When the wizard cannot
 open (no ask surface), edit the `config:` of the registry row in
 `~/.dsh/profiles/<profile>/cordis.patch.yml` by hand: add `agyEnabled: true`,
-then restart dsh.
+and it applies on save — no restart.
 
 Note: wizard edits rewrite the registry row's `config:` block — comments inside
 that block are lost; put hand-written comments above the `config:` line instead.
@@ -263,12 +273,16 @@ in the default `cordis.patch.yml`):
 
 | Key | Default | Description |
 | --- | --- | --- |
-| `agyEnabled` | `false` | Experimental master switch (non-volatile): `true` registers the ACP provider and puts `agy` in the `use_agent` roster; flipping it needs a dsh restart. |
-| `agyModel` | `''` | Default ACP model family for agy (volatile, read per call): empty = agy's current default, e.g. `claude-sonnet-5-5`. Only families listed in ACP `configOptions.model.options` are accepted (no `-high`/`-low` tier suffix); the reasoning tier stays with agy. Overridden by a per-call `agyModel` argument on `use_agent`. |
+| `agyEnabled` | `false` | Experimental master switch (volatile): `true` registers the ACP provider and puts `agy` in the `use_agent` roster. Since 0.26.0 the flip applies immediately, no remount/restart needed. |
+| `agyBackground` | `true` | Default dispatch mode when `use_agent` omits the `background` argument for agy: `true` = background (returns a task id right after the handshake; the result arrives with the settlement notification); `false` = foreground (waits for the result, the 0.25.x behavior). Volatile. |
+| `agyThinking` | `''` | Default thinking tier: empty = not set (agy decides); one of `low` / `medium` / `high` / `xhigh`. Overridden by a per-call `agyThinking` argument; validation semantics match `agyModel` — failures error out, no silent fallback. Volatile. |
+| `agyBackgroundTimeoutMs` | `3600000` | Background task deadline (ms, 60 min); a timeout settles as a failure with partial output. Background only; foreground uses `agyTimeoutMs`. Volatile. |
+| `agyModel` | `''` | Default ACP model family for agy (volatile, read per call): empty = agy's current default, e.g. `claude-sonnet-5-5`. Only families listed in ACP `configOptions.model.options` are accepted (no `-high`/`-low` tier suffix); the tier is decided by `agyThinking`. Overridden by a per-call `agyModel` argument on `use_agent`. |
 | `agyPermission` | `reject` | How the registry answers agy's ACP permission requests: `reject` = do not answer on the user's behalf (actual permissions are decided by the local agy's own settings); `allow` = answer with allow. Volatile, read per call. |
-| `agyTimeoutMs` | `600000` | Per-task deadline after handshake (ms, 10 min); a timeout returns partial output. Volatile. |
+| `agyTimeoutMs` | `600000` | Foreground task deadline after handshake (ms, 10 min); a timeout returns partial output. Volatile. |
 | `agyHandshakeTimeoutMs` | `20000` | `initialize` + `session/new` handshake deadline (ms). Volatile. |
 | `agyMaxConcurrent` | `1` | Concurrent agy runs per dsh process; the second call fails immediately with `ACP_BUSY` (no queue). Volatile. |
+| `hideAgyEntry` | `false` | Only governs this plugin's own panel surface: `true` hides the "External tasks" tab on the web "Subagents" page (applies live, no refresh; when both this and `hidePresetsEntry` are `true` the sidebar entry is not registered at all). Volatile. |
 
 **Per-call model selection.** Since 0.25.0 `use_agent` accepts an optional `agyModel` argument. It applies only to the built-in agy member and overrides the config key for that call:
 
@@ -276,19 +290,51 @@ in the default `cordis.patch.yml`):
 use_agent({ agent: "agy", prompt: "review this diff", agyModel: "claude-sonnet-5-5" })
 ```
 
-Without the argument the config key `agyModel` applies (empty = agy's own default). The value is a **model family** (e.g. `gemini-4-neon`, `claude-sonnet-5-5`, `gemini-pro-orchestrator-neon`), without a `-high`/`-low` tier suffix; the reasoning tier is not exposed in this release and stays with agy. After `session/new` the registry validates the family against `configOptions.model.options` before sending ACP `session/set_config_option {configId:'model'}`. An unknown family, an RPC error, or a returned `currentValue` mismatch rejects the call and lists the available families — there is no silent fallback to the default model. The settlement header `[agy · <family> · <seconds>s]` shows the value agy actually applied. Passing `agyModel` to any other agent fails loudly with `agyModel only applies to the built-in agy member`. The config key is volatile (no restart needed); the per-call argument is read on every dispatch.
+Without the argument the config key `agyModel` applies (empty = agy's own default). The value is a **model family** (e.g. `gemini-4-neon`, `claude-sonnet-5-5`, `gemini-pro-orchestrator-neon`), without a `-high`/`-low` tier suffix; the thinking tier is decided by `agyThinking` (see below). After `session/new` the registry validates the family against `configOptions.model.options` before sending ACP `session/set_config_option {configId:'model'}`. An unknown family, an RPC error, or a returned `currentValue` mismatch rejects the call and lists the available families — there is no silent fallback to the default model. Passing `agyModel` to any other agent fails loudly with `agyModel only applies to the built-in agy member`. The config key is volatile (no restart needed); the per-call argument is read on every dispatch.
+
+**Per-call tier selection.** Since 0.26.0 `use_agent` also accepts an optional `agyThinking` argument. It applies only to the built-in agy member (passing it to another agent fails with `agyThinking only applies to the built-in agy member`) and overrides the config key for that call:
+
+```
+use_agent({ agent: "agy", prompt: "review this diff in depth", agyThinking: "high" })
+```
+
+The value is one of `low` / `medium` / `high` / `xhigh`, sent as ACP `session/set_config_option {configId:'thought_level'}`; the validation semantics match `agyModel` (a value missing from a non-empty option list is rejected locally; an empty or missing list goes through to the RPC; an RPC failure or a `currentValue` mismatch errors out — no silent fallback). Without the argument the config key `agyThinking` applies (empty = not set at all, agy decides).
+
+**Result header (six segments, external contract).** Every agy settlement — success, failure, timeout, abort — starts with a result header on the first line of the first text block of the output:
+
+```
+[agy · <family> · <elapsed>s · <tier|default> · <tokens> tokens · <toolCalls> tool calls]
+```
+
+The tier segment shows the value agy confirmed (or `default` when unset); missing tokens / tool-call segments show `—` (the tool-call count only counts `tool_call` events and is not capped by the 50-entry transcript limit). The old three-segment header of 0.25.x (`[agy · <family> · <seconds>s]`) still parses; missing segments show `—`. A bare result header does not count as partial output. The header syntax is frozen once shipped — append-only, never changed.
+
+**Background dispatch by default (0.26.0 breaking change, upgrade notes).** When `use_agent` omits the `background` argument for agy, the call no longer waits for the result: right after the handshake (at most `agyHandshakeTimeoutMs`, default 20 s) it returns `{kind:'agent-start', subagentId, …}` — a task id — and the task keeps running in the background. To keep the old behavior (foreground, wait for the result), pass `background:false` per call or set `agyBackground:false` in the config. `resume` / `fresh` still fail with `ACP_FOREGROUND_ONLY` regardless.
+
+**Result and stopping.** While a background task runs:
+
+- **No follow-ups**: `ask_agent` / `send_message` do not apply to an external task id — hitting an external run fails with an explicit error telling you to wait for the settlement notification. The result arrives only through that notification.
+- **Stopping**: on the web, use the stop button in the "External tasks" tab of the "Subagents" page; other faces (ACP, SDK, headless, goal) have no panel and can only wait for settlement or timeout.
+- **Esc / main-turn cancellation does not abort a background agy**: the cancel only stops the main agent's turn; agy keeps running and consuming quota. When the settlement arrives and the parent session is idle, it is woken up into a new turn.
+- **Same-directory concurrent edits**: while the main agent is working in a directory, do not dispatch agy to edit the same directory (two writers clobber each other, and with `agyPermission: allow` this is long unsupervised execution).
+- **Concurrency slot**: a background agy holds one host concurrency slot from before the handshake until settlement (host default cap 8).
 
 **Limitations (as they are, not TODOs or defects).**
 
-- **Foreground only, no resume**: `background: true` / `resume` / `fresh` all fail
-  with `ACP_FOREGROUND_ONLY`; re-dispatch after a failure rather than resuming.
+- **No resume**: `resume` / `fresh` fail with `ACP_FOREGROUND_ONLY`; re-dispatch
+  after a failure rather than resuming.
 - **Concurrency 1**: only one agy run per dsh process at a time; the second call
   fails immediately with `ACP_BUSY` (no queue) — dispatch one at a time.
-- **Each call returns only after the agy process exits**: task time plus exit
-  grace, up to ~9 s; the first call takes ~20–30 s (cold start ~20 s).
-- **Not in the subagent panel and not individually interruptible from it**: agy
-  is an external process with no local dsh Session; press Esc to cancel the
-  current tool call.
+- **Foreground calls return only after the agy process exits**: task time plus exit
+  grace, up to ~9 s; the first call takes ~20–30 s (cold start ~20 s). Background
+  calls return the task id right after the handshake.
+- **Non-web faces are held by in-flight tasks**: ACP / SDK / headless / goal drivers
+  wait for every external run to finish before winding down, so one background task
+  can block them for up to 60 minutes (`agyBackgroundTimeoutMs`; an outer timeout
+  may fire first). For these faces prefer an explicit `background:false` or a
+  smaller `agyBackgroundTimeoutMs`.
+- **Panel rows can be "status unknown"**: two cases — the parent session is closed
+  (the settlement cannot be delivered), or the settlement record has slid out of the
+  most recent 200 messages. Rows in this state have no stop button.
 - **Requires a locally installed and logged-in `agy`**: absent or not logged in
   means no `agy` in the roster, or an `ACP_AUTH_REQUIRED` diagnostic.
 - **Platform**: macOS / Linux; Windows is unverified.
@@ -300,6 +346,28 @@ ACP permission requests and answers them per `agyPermission`; it **does not
 restrict what agy can do** — dispatching it into a directory means it reads and
 writes files and runs commands there, and that directory's hooks run; treat
 review-only scenarios as high risk.
+
+## Inline switches and the external task panel
+
+The web management panel merges into a **single entry with two tabs**: one sidebar
+entry "Subagents" with tab 1 "Subagents" = the preset agent list (inline switches,
+details in the line-2 doc) and tab 2 "External tasks" = the agy external task panel;
+the standalone agy sidebar entry is removed (pins pointing at it are lost). Switches
+apply live: changing `hideAgyEntry` / `hidePresetsEntry` adds or removes the
+corresponding tab immediately, no refresh; with both `true` the sidebar entry is not
+registered at all (decision record:
+`docs/adr/0001-external-tasks-default-background.md`).
+
+Each "External tasks" row shows a status badge (by text, not color alone), creation
+time and elapsed time, and a metric grid (tokens, tool-call count, model, tier;
+running rows show `—`); finished rows (completed / failed / cancelled) expand in
+place to show the settlement body (failed and cancelled rows label the button
+"View details"), with no second request. The two "unknown" row states (parent
+session closed / settlement outside the 200-message window) are described in the
+previous section. Panel data comes from the result header inside settlement
+messages plus an in-controller memory cache — the plugin persists nothing and keeps
+no run table of its own; after a page refresh the cache resets and out-of-window
+rows show "unknown".
 
 ## Bundled skill
 
