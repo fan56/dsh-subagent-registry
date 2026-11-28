@@ -376,6 +376,48 @@ const INVOCATION = { agent: { id: 'root-1' }, rawInput: '', signal: new AbortCon
   }
 }
 
+// --- writeRegistryConfig(plan): conflict retry re-reads and merges the latest value ---
+
+{
+  // Two writers on the same whole-key object. Our plan adds `gamma`; between
+  // attempt 1 (conflict) and attempt 2 another writer flips `beta`. The retry
+  // must be recomputed from the newest snapshot so neither field is lost.
+  const describeValue = {
+    agentSwitches: { alpha: { enabled: true }, beta: { enabled: true } },
+  }
+  let attempts = 0
+  const ctx = fakeCtx({
+    describeValue,
+    mutateImpl: (n) => {
+      attempts++
+      if (n === 1) {
+        describeValue.agentSwitches = {
+          ...describeValue.agentSwitches,
+          beta: { enabled: false },
+        }
+        throw Object.assign(new Error('SETTINGS_CONFLICT'), { code: 'SETTINGS_CONFLICT' })
+      }
+    },
+  })
+  const plan = (current) => [{
+    op: 'set',
+    path: ['agentSwitches'],
+    value: { ...(current.agentSwitches ?? {}), gamma: { enabled: true } },
+  }]
+  const message = await writeRegistryConfig(ctx, plan)
+  assert.equal(message, undefined, 'the retried plan write lands')
+  assert.equal(attempts, 2, 'one conflict retry')
+  assert.equal(ctx.recorded.describeCalls, 2, 'each attempt re-reads the latest snapshot')
+  assert.deepEqual(ctx.recorded.mutations[0].ops[0].value, {
+    alpha: { enabled: true }, beta: { enabled: true }, gamma: { enabled: true },
+  }, 'first attempt used the original snapshot')
+  assert.deepEqual(ctx.recorded.mutations[1].ops[0].value, {
+    alpha: { enabled: true }, beta: { enabled: false }, gamma: { enabled: true },
+  }, 'retry merged the concurrent beta change instead of replaying stale ops')
+  assert.equal(ctx.recorded.mutations[1].expectedRevision, 7, 'retry still carries the refreshed revision')
+  console.log('PASS writeRegistryConfig(plan): conflict retry merges latest value, no lost field')
+}
+
 // --- writeRegistryConfig: missing settings service ---
 
 {

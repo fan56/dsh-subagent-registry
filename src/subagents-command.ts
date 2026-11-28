@@ -105,10 +105,29 @@ interface SettingsFormsLike {
   mutate(ns: string, ops: readonly SettingsPathOpLike[], expectedRevision?: number): Promise<void>
 }
 
-interface SettingsPathOpLike {
+export interface SettingsPathOpLike {
   op: 'set' | 'unset'
   path: readonly string[]
   value?: unknown
+}
+
+/**
+ * A config-write plan: given the latest committed config snapshot, produce the
+ * ops for this attempt. Re-invoked on every attempt (including conflict
+ * retries) so a retry merges against the newest value instead of replaying a
+ * stale batch. Static callers are wrapped as `() => ops` by `writeRegistryConfig`.
+ */
+export type RegistryConfigPlan = (current: Record<string, unknown>) => readonly SettingsPathOpLike[]
+
+/** Apply path ops to a config row; the editor path uses this to merge into its current value. */
+function applyConfigOps(current: Record<string, unknown>, ops: readonly SettingsPathOpLike[]): Record<string, unknown> {
+  const next = { ...current }
+  for (const op of ops) {
+    if (op.path.length !== 1) continue
+    if (op.op === 'set') next[op.path[0]] = op.value
+    else Reflect.deleteProperty(next, op.path[0])
+  }
+  return next
 }
 
 /** Structural `ctx.configEditor` surface for non-volatile config writes. */
@@ -283,52 +302,80 @@ function isSettingsConflict(error: unknown): boolean {
 }
 
 /**
- * Persist one batch of path ops into the plugin's entry config. Volatile-only
- * commits hot-swap the running references without remounting (disabledAgents);
- * a non-volatile change (ptcEnabled) remounts the plugin, which is exactly
- * the codemode register/unregister act. Best-effort: a deployment without the
- * settings service reports the failure; a conflict retries once against a
- * fresh revision.
+ * Persist config into the plugin's entry. Accepts either a plan
+ * (`current => ops`) or a static ops array (legacy callers, wrapped as
+ * `() => ops`). The plan is re-evaluated against a fresh snapshot on every
+ * attempt — including the SETTINGS_CONFLICT retry — so a retry merges into the
+ * newest value instead of replaying a stale batch and clobbering a concurrent
+ * writer's fields. Volatile-only commits hot-swap the running references;
+ * non-volatile ones (ptcEnabled / agyEnabled) go through the config editor.
+ * Best-effort: a deployment without the settings service reports the failure.
  * @returns undefined on success, the failure message otherwise.
  */
-export async function writeRegistryConfig(ctx: Context, ops: readonly SettingsPathOpLike[]): Promise<string | undefined> {
+export async function writeRegistryConfig(
+  ctx: Context,
+  planOrOps: RegistryConfigPlan | readonly SettingsPathOpLike[],
+): Promise<string | undefined> {
   const host = ctx as unknown as { get?(name: string): unknown }
+  const settings = host.get?.('settings') as SettingsFormsLike | undefined
+  const isPlan = typeof planOrOps === 'function'
+  const plan: RegistryConfigPlan = isPlan
+    ? planOrOps as RegistryConfigPlan
+    : () => planOrOps as readonly SettingsPathOpLike[]
+
+  // The first snapshot doubles as attempt 0 for plan callers: one describe,
+  // materialize the plan once for routing, then reuse both in the write loop.
+  const readSnapshot = (): { current: Record<string, unknown>; revision?: number } => {
+    if (settings === undefined) return { current: {} }
+    try {
+      const descriptor = settings.describe().find((d) => d.ns === SUBAGENTS_SETTINGS_NAMESPACE)
+      return {
+        current: (descriptor?.value ?? {}) as Record<string, unknown>,
+        revision: descriptor?.revision,
+      }
+    } catch {
+      return { current: {} }
+    }
+  }
+  const first = isPlan ? readSnapshot() : undefined
+  const routeOps = first === undefined
+    ? planOrOps as readonly SettingsPathOpLike[]
+    : plan(first.current)
+
   // `settings.mutate` is volatile-only on rc hosts: a non-volatile switch
   // (`ptcEnabled` / `agyEnabled`) is rejected before the edit is applied. The
   // config editor owns the whole profile row, so route those writes there.
   // Hosts without it (tests / bare deployments) keep the settings path.
-  if (ops.some((op) => op.path.length === 1 && NON_VOLATILE_SWITCHES.has(op.path[0]))) {
+  if (routeOps.some((op) => op.path.length === 1 && NON_VOLATILE_SWITCHES.has(op.path[0]))) {
     const editor = host.get?.('configEditor') as ConfigEditorLike | undefined
     if (editor !== undefined && typeof editor.edit === 'function' && typeof editor.entries === 'function') {
       // The editor writes whole profile rows by top-level key only. A nested
       // path must fail loudly rather than be silently dropped from the batch.
-      const unsupported = ops.find((op) => op.path.length !== 1)
+      const unsupported = routeOps.find((op) => op.path.length !== 1)
       if (unsupported !== undefined) {
         return `Unsupported config path (${unsupported.path.join('.')}): expected a single config key.`
       }
       const entry = editor.entries().find((row) => row.options?.id === SUBAGENTS_SETTINGS_NAMESPACE)
       if (entry === undefined) return `Plugin entry "${SUBAGENTS_SETTINGS_NAMESPACE}" is not configurable.`
       try {
-        await editor.edit(entry, (current) => {
-          const next = { ...current }
-          for (const op of ops) {
-            if (op.op === 'set') next[op.path[0]] = op.value
-            else Reflect.deleteProperty(next, op.path[0])
-          }
-          return next
-        })
+        // Re-materialize inside the edit callback against the editor's current
+        // row: even this path merges into the latest value, never a stale ops.
+        await editor.edit(entry, (current) => applyConfigOps(current, plan(current)))
         return undefined
       } catch (error) {
         return error instanceof Error ? error.message : String(error)
       }
     }
   }
-  const settings = host.get?.('settings') as SettingsFormsLike | undefined
   if (settings === undefined) return 'Settings service is not available.'
   for (let attempt = 0; ; attempt++) {
-    const descriptor = settings.describe().find((d) => d.ns === SUBAGENTS_SETTINGS_NAMESPACE)
+    const reuseFirst = first !== undefined && attempt === 0
+    const snapshot = reuseFirst ? first : readSnapshot()
+    // Static callers get their exact original ops; plan callers recompute from
+    // the snapshot above on every attempt. Conflict -> next iteration re-reads.
+    const ops = reuseFirst ? routeOps : plan(snapshot.current)
     try {
-      await settings.mutate(SUBAGENTS_SETTINGS_NAMESPACE, ops, descriptor?.revision)
+      await settings.mutate(SUBAGENTS_SETTINGS_NAMESPACE, ops, snapshot.revision)
       return undefined
     } catch (error) {
       if (attempt === 0 && isSettingsConflict(error)) continue

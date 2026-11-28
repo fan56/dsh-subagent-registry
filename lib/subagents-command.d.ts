@@ -73,11 +73,18 @@ export type SubagentsCommandResult = {
     kind: 'error';
     text: string;
 };
-interface SettingsPathOpLike {
+export interface SettingsPathOpLike {
     op: 'set' | 'unset';
     path: readonly string[];
     value?: unknown;
 }
+/**
+ * A config-write plan: given the latest committed config snapshot, produce the
+ * ops for this attempt. Re-invoked on every attempt (including conflict
+ * retries) so a retry merges against the newest value instead of replaying a
+ * stale batch. Static callers are wrapped as `() => ops` by `writeRegistryConfig`.
+ */
+export type RegistryConfigPlan = (current: Record<string, unknown>) => readonly SettingsPathOpLike[];
 /** The plugin's settings namespace = the profile patch entry id. */
 export declare const SUBAGENTS_SETTINGS_NAMESPACE = "dsh-subagent-registry";
 /** The wizard's string table (one entry per locale/<language>.json key). */
@@ -137,15 +144,17 @@ export interface SubagentsStrings {
  */
 export declare function loadSubagentsStrings(language: Language): SubagentsStrings;
 /**
- * Persist one batch of path ops into the plugin's entry config. Volatile-only
- * commits hot-swap the running references without remounting (disabledAgents);
- * a non-volatile change (ptcEnabled) remounts the plugin, which is exactly
- * the codemode register/unregister act. Best-effort: a deployment without the
- * settings service reports the failure; a conflict retries once against a
- * fresh revision.
+ * Persist config into the plugin's entry. Accepts either a plan
+ * (`current => ops`) or a static ops array (legacy callers, wrapped as
+ * `() => ops`). The plan is re-evaluated against a fresh snapshot on every
+ * attempt — including the SETTINGS_CONFLICT retry — so a retry merges into the
+ * newest value instead of replaying a stale batch and clobbering a concurrent
+ * writer's fields. Volatile-only commits hot-swap the running references;
+ * non-volatile ones (ptcEnabled / agyEnabled) go through the config editor.
+ * Best-effort: a deployment without the settings service reports the failure.
  * @returns undefined on success, the failure message otherwise.
  */
-export declare function writeRegistryConfig(ctx: Context, ops: readonly SettingsPathOpLike[]): Promise<string | undefined>;
+export declare function writeRegistryConfig(ctx: Context, planOrOps: RegistryConfigPlan | readonly SettingsPathOpLike[]): Promise<string | undefined>;
 /**
  * Live `ptcEnabled` reader: the settings surface first (it reflects a write
  * even in the window before the loader remounts), the apply-time value as
