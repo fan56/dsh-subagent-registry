@@ -481,7 +481,7 @@ try {
     })
     await assert.rejects(
       tool.execute({ agent: 'agy', message: 'continue' }, EXEC),
-      /ACP_FOREGROUND_ONLY.*不支持追问、resume、fresh/,
+      /ACP_FOREGROUND_ONLY.*Follow-up turns, resume and fresh are not supported/,
       'agy by name is still not a follow-up target',
     )
     console.log('PASS ask_agent agy by name keeps ACP_FOREGROUND_ONLY')

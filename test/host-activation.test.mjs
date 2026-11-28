@@ -112,12 +112,12 @@ try {
   const guidance = guided.sections.find(section => section.text.startsWith('When delegating,'))?.text
   assert.equal(guidance, [
     'When delegating, use a matching role from the `use_agent` roster with a self-contained prompt. Use `subagent_fork` only when inheriting the current conversation is necessary.',
-    'Start independent calls together; use `background=true` for custom agents and continue useful work. Wait in the foreground only when your next step depends on the result.',
-    'Use `ask_agent` to follow up with a background custom agent and wait for its reply.',
+    'Start independent custom-agent calls together; use `background=true` and continue useful work. Wait in the foreground only when your next step depends on the result. Do not batch agy with other calls: dispatch only one agy task at a time.',
+    'Use `ask_agent` to follow up with a background custom agent and wait for its reply; external agy tasks cannot be followed up.',
   ].join('\n\n'))
   assert.doesNotMatch(guidance, /`subagent`/)
   assert.doesNotMatch(textOfAssembly(guided), /Handle simple tasks directly when delegation would add no value/)
-  assert.equal((textOfAssembly(guided).match(/Start independent calls/g) ?? []).length, 1)
+  assert.equal((textOfAssembly(guided).match(/Start independent custom-agent calls/g) ?? []).length, 1)
   assert.deepEqual(guided.tools.filter(tool => !['use_agent', 'ask_agent'].includes(tool.name)), baseline.tools)
   assert.deepEqual(guided.contexts, baseline.contexts)
   assert.deepEqual(guided.variables, baseline.variables)
