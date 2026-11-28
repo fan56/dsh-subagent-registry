@@ -509,9 +509,18 @@ async function supportedModelEfforts(
   if (model === undefined) return undefined
   const route = splitModel(model)
   if (route.provider === undefined || route.model === undefined) return undefined
-  const llm = (ctx as unknown as {
-    llm?: { resolveModelInfo?: (provider: string, model: string, signal?: AbortSignal) => Promise<ModelEffortInfo | null | undefined> }
-  }).llm
+  // A cordis context throws on `ctx.llm` when the service was not injected
+  // into this plugin's fiber (hosts mount the plugin without `inject: ['llm']`).
+  // Unavailable metadata must degrade to the T2 pass-through contract, not
+  // abort the dispatch.
+  let llm: { resolveModelInfo?: (provider: string, model: string, signal?: AbortSignal) => Promise<ModelEffortInfo | null | undefined> } | undefined
+  try {
+    llm = (ctx as unknown as {
+      llm?: { resolveModelInfo?: (provider: string, model: string, signal?: AbortSignal) => Promise<ModelEffortInfo | null | undefined> }
+    }).llm
+  } catch {
+    return undefined
+  }
   if (typeof llm?.resolveModelInfo !== 'function') return undefined
   try {
     const info = await llm.resolveModelInfo(route.provider, route.model, signal)

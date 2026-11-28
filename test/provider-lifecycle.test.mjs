@@ -6,9 +6,13 @@ import assert from 'node:assert/strict'
 import { mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { apply, Config } from '../src/index.ts'
+import { apply, Config } from '../lib/index.js'
 
 const DIR = mkdtempSync(join(tmpdir(), 'provider-lifecycle-'))
+// A real cordis context disposes every effect when its fiber unloads. The mock
+// must do the same: the round-cap child-composition effect owns a 5s poll
+// interval that otherwise keeps the event loop alive after the assertions.
+const createdDisposers = []
 
 function mockCtx({ names = ['spawn'], warnings = [], resolveExecutable } = {}) {
   const providers = new Map(names.map((name) => [name, { name }]))
@@ -23,7 +27,14 @@ function mockCtx({ names = ['spawn'], warnings = [], resolveExecutable } = {}) {
     on(name, listener) { listeners.push({ name, listener }); return () => {} },
     effect(fn, name) {
       const disposer = fn()
-      effects.set(name, typeof disposer === 'function' ? disposer : () => {})
+      let disposed = false
+      const once = () => {
+        if (disposed) return
+        disposed = true
+        if (typeof disposer === 'function') return disposer()
+      }
+      effects.set(name, once)
+      createdDisposers.push(once)
       return () => {}
     },
     subagents: {
@@ -167,5 +178,7 @@ const disposeProvider = (ctx) => ctx.effects.get(PROVIDER_EFFECT)()
   console.log('PASS re-registration: no DUPLICATE_PROVIDER after plugin unload')
 }
 
+// Unload every mock fiber, as cordis does, so poll timers cannot outlive the test.
+for (const dispose of createdDisposers) dispose()
 rmSync(DIR, { recursive: true, force: true })
 console.log('\nAll provider-lifecycle assertions passed.')

@@ -90,8 +90,12 @@ writeFileSync(
   assert.equal(ctx.registeredSkillProviders.length, 1, 'one bundled-skill provider registered')
   assert.equal(ctx.registeredSkillProviders[0].name, 'dsh-subagent-registry-config')
 
-  // The only added listener integrates visible custom agents into delegation guidance.
-  assert.deepEqual(ctx.listeners.map(listener => listener.name), ['system-prompt/assemble'])
+  // Three added listeners: round-cap end bookkeeping, hard-stop parent cleanup,
+  // and delegation guidance. Nothing else leaks onto the event bus.
+  assert.deepEqual(
+    ctx.listeners.map(listener => listener.name),
+    ['subagent/end', 'agent/disposed', 'system-prompt/assemble'],
+  )
   console.log('PASS apply(): tools registered synchronously when the provider exists')
 }
 
