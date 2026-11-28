@@ -116,6 +116,34 @@ export interface Strings {
   confirmTarget: (id: string) => string
   deletedNotice: (id: string) => string
   savedNotice: (id: string) => string
+  switchFollow: string
+  switchFollows: (value: string) => string
+  switchSet: string
+  switchEnable: string
+  switchEnableAria: (name: string, on: boolean) => string
+  switchModel: string
+  switchThinking: string
+  switchDispatch: string
+  switchResume: string
+  switchRounds: string
+  switchForeground: string
+  switchBackground: string
+  switchResumeOn: string
+  switchResumeOff: string
+  switchResumeAuto: string
+  switchResumeOptIn: string
+  switchNoCap: string
+  switchNotApplicable: string
+  switchFixed: string
+  switchSaving: string
+  switchSaveFailed: (name: string, error: string) => string
+  switchUpdatedElsewhere: string
+  switchInvalid: (field: string, reason: string) => string
+  switchAgyBusy: string
+  switchResumeBgHint: string
+  switchBrokenHint: string
+  switchEffortUnsupported: (model: string) => string
+  switchEffectiveHint: string
 }
 
 const zh: Strings = {
@@ -223,6 +251,34 @@ const zh: Strings = {
   confirmTarget: id => `目标：${id}.md`,
   deletedNotice: id => `已删除 ${id}.md`,
   savedNotice: id => `已保存 ${id}.md`,
+  switchFollow: '跟随',
+  switchFollows: value => `跟随 · ${value}`,
+  switchSet: '已指定',
+  switchEnable: '启用',
+  switchEnableAria: (name, on) => `${on ? '停用' : '启用'} ${name}`,
+  switchModel: '模型',
+  switchThinking: '思考档位',
+  switchDispatch: '运行方式',
+  switchResume: '断点续跑',
+  switchRounds: '轮次上限',
+  switchForeground: '前台',
+  switchBackground: '后台',
+  switchResumeOn: '开',
+  switchResumeOff: '关',
+  switchResumeAuto: '自动',
+  switchResumeOptIn: '仅显式 resume',
+  switchNoCap: '不限',
+  switchNotApplicable: '不适用',
+  switchFixed: '固定',
+  switchSaving: '保存中…',
+  switchSaveFailed: (name, error) => `保存 ${name} 的开关失败：${error}`,
+  switchUpdatedElsewhere: '另一方已更新',
+  switchInvalid: (field, reason) => `${field} 无效：${reason}`,
+  switchAgyBusy: 'agy 有任务在运行，先停止再关闭',
+  switchResumeBgHint: '后台运行不支持续跑',
+  switchBrokenHint: '文件解析失败，只能切换启用',
+  switchEffortUnsupported: model => `${model} 不支持思考档位`,
+  switchEffectiveHint: '生效值按服务进程工作目录计算',
 }
 
 // Russian wording reused verbatim from the approved i18n/ru branch.
@@ -331,6 +387,35 @@ const ru: Strings = {
   confirmTarget: id => `Цель: ${id}.md`,
   deletedNotice: id => `Удалён ${id}.md`,
   savedNotice: id => `Сохранён ${id}.md`,
+  // Switch keys: English placeholders pending translation (per user decision).
+  switchFollow: 'Follow',
+  switchFollows: value => `Follow · ${value}`,
+  switchSet: 'Set',
+  switchEnable: 'Enable',
+  switchEnableAria: (name, on) => `${on ? 'Disable' : 'Enable'} ${name}`,
+  switchModel: 'Model',
+  switchThinking: 'Thinking',
+  switchDispatch: 'Dispatch mode',
+  switchResume: 'Resume',
+  switchRounds: 'Round cap',
+  switchForeground: 'Foreground',
+  switchBackground: 'Background',
+  switchResumeOn: 'On',
+  switchResumeOff: 'Off',
+  switchResumeAuto: 'Auto',
+  switchResumeOptIn: 'Explicit resume only',
+  switchNoCap: 'Uncapped',
+  switchNotApplicable: 'Not applicable',
+  switchFixed: 'Fixed',
+  switchSaving: 'Saving…',
+  switchSaveFailed: (name, error) => `Failed to save switches for ${name}: ${error}`,
+  switchUpdatedElsewhere: 'Updated elsewhere',
+  switchInvalid: (field, reason) => `Invalid ${field}: ${reason}`,
+  switchAgyBusy: 'agy still has a running task; stop it before disabling.',
+  switchResumeBgHint: 'Resume is not supported in background mode',
+  switchBrokenHint: 'File parse failed; only the enable switch can be changed',
+  switchEffortUnsupported: model => `${model} does not support thinking levels`,
+  switchEffectiveHint: 'Effective values are computed relative to the service process working directory',
 }
 
 const en: Strings = {
@@ -438,6 +523,34 @@ const en: Strings = {
   confirmTarget: id => `Target: ${id}.md`,
   deletedNotice: id => `Deleted ${id}.md`,
   savedNotice: id => `Saved ${id}.md`,
+  switchFollow: 'Follow',
+  switchFollows: value => `Follow · ${value}`,
+  switchSet: 'Set',
+  switchEnable: 'Enable',
+  switchEnableAria: (name, on) => `${on ? 'Disable' : 'Enable'} ${name}`,
+  switchModel: 'Model',
+  switchThinking: 'Thinking',
+  switchDispatch: 'Dispatch mode',
+  switchResume: 'Resume',
+  switchRounds: 'Round cap',
+  switchForeground: 'Foreground',
+  switchBackground: 'Background',
+  switchResumeOn: 'On',
+  switchResumeOff: 'Off',
+  switchResumeAuto: 'Auto',
+  switchResumeOptIn: 'Explicit resume only',
+  switchNoCap: 'Uncapped',
+  switchNotApplicable: 'Not applicable',
+  switchFixed: 'Fixed',
+  switchSaving: 'Saving…',
+  switchSaveFailed: (name, error) => `Failed to save switches for ${name}: ${error}`,
+  switchUpdatedElsewhere: 'Updated elsewhere',
+  switchInvalid: (field, reason) => `Invalid ${field}: ${reason}`,
+  switchAgyBusy: 'agy still has a running task; stop it before disabling.',
+  switchResumeBgHint: 'Resume is not supported in background mode',
+  switchBrokenHint: 'File parse failed; only the enable switch can be changed',
+  switchEffortUnsupported: model => `${model} does not support thinking levels`,
+  switchEffectiveHint: 'Effective values are computed relative to the service process working directory',
 }
 
 const es: Strings = {
@@ -545,6 +658,35 @@ const es: Strings = {
   confirmTarget: id => `Destino: ${id}.md`,
   deletedNotice: id => `Se ha eliminado ${id}.md`,
   savedNotice: id => `Se ha guardado ${id}.md`,
+  // Switch keys: English placeholders pending translation (per user decision).
+  switchFollow: 'Follow',
+  switchFollows: value => `Follow · ${value}`,
+  switchSet: 'Set',
+  switchEnable: 'Enable',
+  switchEnableAria: (name, on) => `${on ? 'Disable' : 'Enable'} ${name}`,
+  switchModel: 'Model',
+  switchThinking: 'Thinking',
+  switchDispatch: 'Dispatch mode',
+  switchResume: 'Resume',
+  switchRounds: 'Round cap',
+  switchForeground: 'Foreground',
+  switchBackground: 'Background',
+  switchResumeOn: 'On',
+  switchResumeOff: 'Off',
+  switchResumeAuto: 'Auto',
+  switchResumeOptIn: 'Explicit resume only',
+  switchNoCap: 'Uncapped',
+  switchNotApplicable: 'Not applicable',
+  switchFixed: 'Fixed',
+  switchSaving: 'Saving…',
+  switchSaveFailed: (name, error) => `Failed to save switches for ${name}: ${error}`,
+  switchUpdatedElsewhere: 'Updated elsewhere',
+  switchInvalid: (field, reason) => `Invalid ${field}: ${reason}`,
+  switchAgyBusy: 'agy still has a running task; stop it before disabling.',
+  switchResumeBgHint: 'Resume is not supported in background mode',
+  switchBrokenHint: 'File parse failed; only the enable switch can be changed',
+  switchEffortUnsupported: model => `${model} does not support thinking levels`,
+  switchEffectiveHint: 'Effective values are computed relative to the service process working directory',
 }
 
 const tables: Record<Language, Strings> = { zh, en, ru, es }
