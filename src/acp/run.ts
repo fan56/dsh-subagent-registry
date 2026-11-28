@@ -36,6 +36,7 @@ import {
 } from './errors.ts'
 import { createAcpConnection } from './ndjson.ts'
 import { formatAgyResultHeader } from './result-header.ts'
+import type { AgyModelOption } from '../preset-contract.ts'
 
 /** How to answer the child's `session/request_permission` prompts. */
 export type AgyPermissionPolicy = 'allow' | 'reject'
@@ -238,6 +239,40 @@ function configOptionValues(source: unknown, configId: string): readonly string[
     }
   }
   return parsed
+}
+
+// ---------------------------------------------------------------------------
+// Last-seen model options (T7a): the subagents-page agy row suggests the
+// families THIS process has actually observed. Pure side observation — no
+// behavior change to the handshake.
+// ---------------------------------------------------------------------------
+
+/** Last `configOptions.model.options` seen from this process, `{value,name?}` shape. */
+let seenModelOptions: readonly AgyModelOption[] = []
+
+/** The most recent non-empty model options (session/new or set_config_option reply); empty until a run observes any. */
+export function lastSeenModelOptions(): readonly AgyModelOption[] {
+  return seenModelOptions
+}
+
+/** Record the model options carried by a handshake reply (no-op when absent or empty). */
+function recordModelOptions(source: unknown): void {
+  const item = configOption(source, 'model')
+  if (item === null || typeof item !== 'object') return
+  const values = Reflect.get(item, 'options')
+  if (!Array.isArray(values) || values.length === 0) return
+  const parsed: AgyModelOption[] = []
+  for (const value of values) {
+    if (typeof value === 'string' && value !== '') parsed.push({ value })
+    else if (value !== null && typeof value === 'object') {
+      const id = Reflect.get(value, 'value') ?? Reflect.get(value, 'id')
+      if (typeof id === 'string' && id !== '') {
+        const name = Reflect.get(value, 'name')
+        parsed.push({ value: id, ...(typeof name === 'string' && name !== '' ? { name } : {}) })
+      }
+    }
+  }
+  if (parsed.length > 0) seenModelOptions = parsed
 }
 
 /** Read the effective value for a specific `session/set_config_option` configId. */
@@ -494,6 +529,7 @@ export async function startAgyRun(
           const id = session !== null && typeof session === 'object' ? Reflect.get(session, 'sessionId') : undefined
           if (typeof id !== 'string' || id === '') throw classifyAcpError({ protocol: true }, 'new-session')
           sessionId = id
+          recordModelOptions(session)
           const requestedModel = spec.model
           let modelApplied: unknown
           if (requestedModel === undefined || requestedModel === '') {
@@ -514,6 +550,7 @@ export async function startAgyRun(
               modelApplied = await connection.request('session/set_config_option', {
                 sessionId: id, configId: 'model', value: requestedModel,
               }, timeouts.handshakeRequestTimeoutMs)
+              recordModelOptions(modelApplied)
             } catch (error: unknown) {
               if (hasFamilies) throw error
               // Empty/missing options: fail loud with actionable guidance; the

@@ -6,7 +6,7 @@ import type {} from '@deepseek-ai/dsh-client-ui-renderer/client'
 import type { ConnectionHandle } from '@deepseek-ai/dsh-client-connection/client'
 import type {} from '@deepseek-ai/dsh-api-remotes/client'
 import type {} from '@deepseek-ai/dsh-api-session-controller/client'
-import { PRESETS_CHANNEL, PRESETS_ENDPOINT_PREFIX, type Language, type PresetList, type PresetReply } from '../preset-contract.ts'
+import { PRESETS_CHANNEL, PRESETS_ENDPOINT_PREFIX, type Language, type PresetReply, type SubagentList } from '../preset-contract.ts'
 import { PresetsPage } from './PresetsPage.tsx'
 import { PresetsController, type PresetsClient } from './presets-state.ts'
 import { AgyPage } from './AgyPage.tsx'
@@ -20,11 +20,6 @@ declare const __AGY_CSS__: string
 export const PANEL_ID = 'subagent-presets' as MainPanelId
 export const PANEL_LABEL = '子智能体'
 export const inject = ['slots', 'layout', 'connection', 'remote', 'remote.session', 'remote.subagents', 'sessions']
-
-interface SubagentList extends PresetList {
-  agyBackgroundTimeoutMs?: unknown
-  sidebar?: { presets?: unknown; agy?: unknown }
-}
 
 interface PanelVisibility {
   showPresets: boolean

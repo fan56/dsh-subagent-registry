@@ -17,6 +17,8 @@
  */
 
 import { readFile } from 'node:fs/promises'
+import { statSync } from 'node:fs'
+import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import z from '@deepseek-ai/schemastery'
 import type { Context } from '@deepseek-ai/cordis'
@@ -32,11 +34,13 @@ import type { Language } from './preset-contract.ts'
 import { asVolatileRef, type VolatileRef } from './ptc/config.ts'
 import { ACP_CODES, classifyAcpError } from './acp/errors.ts'
 import { AgyAcpProvider } from './acp/provider.ts'
+import { lastSeenModelOptions } from './acp/run.ts'
 import { createCodemodeTool, type CodemodeDeps } from './ptc/runner.ts'
 import { createUsageLog } from './ptc/usage.ts'
 import { ptcConfigOf } from './ptc/config.ts'
 import { resolveUsageDir } from './ptc/paths.ts'
-import { makePtcEnabledReader, registerSubagentsCommand } from './subagents-command.ts'
+import { makePtcEnabledReader, registerSubagentsCommand, writeRegistryConfig } from './subagents-command.ts'
+import { createAgyMemberReader, createAgySwitchWriter, type AgySwitchDeps, type RegistryConfigOp } from './agy-switches.ts'
 
 /** Mirrors dsh-skill's bundled-skill rank (a non-load-bearing ordering hint;
  *  the constant is hardcoded there too). Local copy — see the type-import
@@ -316,6 +320,10 @@ export function apply(ctx: Context, config: RunAgentConfig): void {
   let subprocessService: AgySubprocessLike | undefined
   let agyExecutable: string | undefined
   let agyResolutionReason = 'command not resolved'
+  // T7b hot-sync will own provider registration through syncAgyProvider; until
+  // then this slot carries the one constructed provider so the RPC-side
+  // `agy_busy` check can read the in-flight count (0 when absent/disabled).
+  let agyProviderRef: { active: number } | undefined
   const agyResolver = (_name: string): string | undefined => agyExecutable
   const readSubprocess = (): AgySubprocessLike | undefined =>
     subprocessService ?? (ctx as unknown as { get?(name: string): unknown }).get?.('subprocess') as AgySubprocessLike | undefined
@@ -333,6 +341,37 @@ export function apply(ctx: Context, config: RunAgentConfig): void {
     agy: { enabled: agyEnabled, resolveExecutable: agyResolver },
     // Per-dispatch default model family; a `use_agent` agyModel argument wins.
     get agyModel() { return asVolatileRef(agyRaw.agyModel as string | undefined).get() },
+  }
+  // Live volatile values for the agy member row and its switch writer (T7a):
+  // read fresh on every call so a settings-page edit shows without a remount.
+  const readAgyLive = () => ({
+    enabled: asVolatileRef(agyRaw.agyEnabled as boolean | VolatileRef<boolean>).get() === true,
+    background: asVolatileRef(agyRaw.agyBackground as boolean | VolatileRef<boolean>).get() !== false,
+    model: asVolatileRef(agyRaw.agyModel as string | undefined).get() ?? '',
+    thinking: asVolatileRef(agyRaw.agyThinking as string | undefined).get() ?? '',
+    disabledAgents: asVolatileRef(agyRaw.disabledAgents as readonly string[] | undefined).get() ?? [],
+    backgroundTimeoutMs: asVolatileRef(agyRaw.agyBackgroundTimeoutMs as number | undefined).get() ?? 3_600_000,
+    resume: ((config as { resume?: 'auto' | 'opt-in' | 'off' }).resume ?? 'auto'),
+  })
+  // A user-owned `agy.md` shadows the built-in member whether it parses or is
+  // broken (builtin-agy.ts); existence is the whole test.
+  const hasUserAgyFile = (): boolean => {
+    try { return statSync(join(dir, 'agy.md')).isFile() } catch { return false }
+  }
+  // Host seams for the agy data layer. `onSwitchWritten` stays an explicit
+  // no-op until T7b wires `syncAgyProvider` into it.
+  const agySwitchDeps: AgySwitchDeps = {
+    language,
+    readLive: readAgyLive,
+    resolveAgyCommand: () => agyExecutable,
+    resolveAgyCommandFailureReason: () => agyExecutable === undefined ? agyResolutionReason : undefined,
+    hasSubprocessService: () => readSubprocess() !== undefined,
+    hasUserAgyFile,
+    observedModelOptions: lastSeenModelOptions,
+    providerActive: () => agyProviderRef?.active ?? 0,
+    persistOps: (ops: readonly RegistryConfigOp[]) => writeRegistryConfig(ctx, ops),
+    refreshRoster: () => refreshRoster(),
+    onSwitchWritten: () => {},
   }
   // One-time seeding of the bundled default roster (workhorse / oldfox /
   // rubber-duck) into the configured agents dir: a fresh install starts
@@ -380,7 +419,22 @@ export function apply(ctx: Context, config: RunAgentConfig): void {
   // call time through ctx.subagents.startActivation, so no further check is needed.
   let refreshRoster = async (): Promise<void> => {}
   // Web is optional: CLI/TUI mounts must keep their dispatch tools without Connection.
-  ctx.inject?.(['connection', 'webServer'], web => registerPresetsRpc(web, dir, () => refreshRoster(), () => runConfig.language))
+  // The agy closures are built from the ROOT ctx (readBuiltinMembers reads the
+  // resolver closures above; setAgySwitch persists through writeRegistryConfig):
+  // rpc.handle runs on the provider's shadow context, so only this inject call
+  // site — which closes over the root scope — can hand them to presets-rpc.
+  ctx.inject?.(['connection', 'webServer'], web => registerPresetsRpc(
+    web,
+    dir,
+    () => refreshRoster(),
+    () => runConfig.language,
+    {
+      readBuiltinMembers: createAgyMemberReader(agySwitchDeps),
+      setAgySwitch: createAgySwitchWriter(agySwitchDeps),
+      getAgyBackgroundTimeoutMs: () => readAgyLive().backgroundTimeoutMs,
+      isAgyTabVisible: () => !(asVolatileRef(agyRaw.hideAgyEntry as boolean | VolatileRef<boolean>).get() === true),
+    },
+  ))
   // The /registry-config management command (roster toggle + opt-in installs + the
   // codemode switch). Guarded on the host's commands service: a host without
   // it keeps the manual config recipe as the only surface. The command shares
@@ -540,6 +594,7 @@ export function apply(ctx: Context, config: RunAgentConfig): void {
         warn: (line) => warnAgy(ctx, line),
       },
     })
+    agyProviderRef = provider
     ctx.effect(() => {
       if (ctx.subagents.getProvider?.('registry-acp') !== undefined) {
         warnAgy(ctx,
