@@ -103,6 +103,81 @@ Updates preserve unknown fields, comments and untouched body text, reject extern
 
 Build and install the client artifact; an existing process may need a restart to load this new plugin entry. Once loaded, preset CRUD needs no restart.
 
+## Inline agent switches
+
+Every agent card on the Subagents page carries a row of **inline switches** that
+apply as soon as they are written (each dispatch reads the live values; no
+restart): enable, model, thinking, dispatch mode, resume, round cap — six in
+total. Switch values live in the profile's own `agentSwitches` config key
+(volatile) and **never rewrite agent files**; an unset switch shows
+"Follow · <current effective value>" and takes its value from the agent file,
+the model profile and the deployment defaults. Writes go through the presets
+`switch-set` endpoint; deleting an agent from the page prunes its leftover
+entries, and re-creating the same name does not restore the old values.
+
+- **Enable**: the roster toggle (writes `disabledAgents`) — a disabled agent
+  vanishes from the `use_agent`/`ask_agent` rosters and hard-named calls are
+  refused. A binary switch; there is no "Follow".
+- **Model**: a full `provider/model`; a provider-only value counts as "Follow".
+- **Thinking**: the same whitelist as the agent file
+  (`off/low/medium/high/xhigh/max`); if the composed tier is not supported by
+  the effective model it is dropped automatically and the dispatch result
+  carries a leading explanation.
+- **Dispatch mode**: `foreground` / `background`; the call's explicit
+  `background` still wins.
+- **Resume**: on = `auto` (explicitly opens auto-resume for this agent),
+  off = `off`; the plugin-wide `resume` mode and the call's arguments still
+  win. Background dispatches always start clean, so the switch has no say
+  there.
+- **Round cap**: a positive integer standing in for the agent file's
+  `maxRounds`; "Follow" = uncapped (or the file's `maxRounds`).
+
+**Priority** (highest to lowest): call arguments > inline switches > model
+profile > agent file > deployment defaults.
+
+**The round-cap wrap-up ladder**: at the cap a wrap-up reminder is injected
+once, the child then gets `roundCapGrace` more rounds (default `7`; `0` = remind
+only, never force-stop); if it is still running after the grace rounds it is
+force-stopped — the partial output produced so far is handed back to the caller
+with an explicit "stopped at the round cap" marker, and background runs report
+it through the host's settlement notice. The budget is per activation: resume
+and `ask_agent` follow-ups each register afresh with a new budget.
+
+**Boundaries and known limitations (as they are, not TODOs or defects):**
+
+- A switch only substitutes the effective value and **cannot clear the agent
+  file's configuration** (an intentional limitation): clearing a switch (back
+  to "Follow") just returns to reading the file/defaults; the frontmatter is
+  untouched. To change the file's value, use the edit form.
+- "Enable" is binary — there is no "Follow" state.
+- Within the same process and profile, the five value switches (model /
+  thinking / dispatch / resume / round cap) also apply to TUI-session
+  dispatches; round-cap enforcement is ownership-gated and never double-runs
+  against the TUI's hard-stop ladder (below).
+- The round cap only applies to children dispatched by this plugin whose caller
+  is not a TUI session (on the web profile this plugin is the enforcement owner;
+  TUI-owned children stay with the host TUI's hard-stop ladder, see
+  docs/AGENT-FORMAT.md). Children woken through **non-plugin host paths** (host
+  `send_message`, cold resume) run uncapped.
+- A child stuck in a single long tool call stops accumulating rounds and
+  **never expires** (same as the TUI; a wall-clock timeout is a different
+  feature).
+- The counting ledger is in memory only: **after a plugin remount, in-flight
+  children are no longer capped** (remount deliberately does not cancel runs
+  the user is working with — cancelling hurts more than losing the cap).
+- A run force-stopped by the round cap is **no longer auto-resumed** (a
+  semantic change); an explicit `resume: true` still resumes it, with a fresh
+  budget.
+- The "effective value" shown in the UI is a snapshot taken when the list was
+  loaded and is **computed against the service process's working directory**;
+  with several profiles sharing the agents dir, other processes may compute
+  different effective values.
+- **The agy row**: enable writes `agyEnabled` (volatile, applies live, affects
+  every profile), model writes `agyModel`, thinking writes `agyThinking`, all
+  through the same `switch-set` endpoint. agy is an external task: it runs in
+  the background by default and dispatch mode / round cap are not switchable
+  there (fixed entries); everything else is decided by agy.
+
 ## Define your own
 
 Drop a file into `~/.dsh/agents/`:
@@ -162,9 +237,12 @@ section of the cordis.patch.yml `insert` entry):
 | `resume`        | `auto`          | Resume mode: `auto` / `opt-in` / `off`.                                                           |
 | `language`      | `zh`            | UI language: `zh` (Chinese, the default) / `en` (English) / `ru` (Русский) / `es` (Español). Affects the web management panel texts, the bundled skill body and its model-facing routing description, and the agent templates seeded on first install (`templates/agents/<language>/`); restart dsh after changing. Existing agent files are never rewritten. |
 | `disabledAgents` | `[]` (volatile) | **The roster toggle**: listed agent names vanish from the `use_agent`/`ask_agent` rosters and calls by name are refused; **a pure roster filter that never touches agent files**. Volatile writes hot-apply; the `/registry-config` command writes it for you, and the execute path re-checks the live value (a model hard-naming a disabled agent is refused). |
+| `agentSwitches` | `{}` (volatile) | **The inline-switch store**: per agent name, the set values of the five switches — `model` (full `provider/model`) / `thinking` (reasoning tier) / `dispatch` (`foreground`/`background`) / `resume` (`on`/`off`) / `maxRounds` (positive integer); omitted fields follow the agent file and defaults. See "Inline agent switches". |
+| `roundCapGrace` | `7` (volatile) | Wrap-up grace rounds after the round cap: one reminder fires at the cap, the child gets this many more rounds, then it is force-stopped and its marked partial output is returned; `0` = remind only, never force-stop. |
+| `hidePresetsEntry` | `false` (volatile) | Hides the Subagents tab in the sidebar (host-owned entries are unaffected); when both this and `hideAgyEntry` are true the sidebar entry is not registered. Applies live, no reload. |
 | `ptcEnabled`    | `false`         | **The opt-in gate**: false (default) registers nothing extra; true registers the `codemode` tool at standing scope (visible to the main agent and every dispatched subagent) on the next plugin mount (dsh restart). Experimental — disabled by default. |
 | six jev keys    | see the ptc section | The volatile jev configuration: `jevEnabled` (default false = zero jev calls) / `jevBackend` (zen) / `jevModel` ('' = backend default) / `jevTimeoutMs` (3000) / `jevSecretFile` ('') / `storageDir` ('' = `<dsh home>/storages/ptc-subagent`). |
-| six `agy*` keys | see the next section | Experimental agy member config (disabled by default): `agyEnabled` (default false, non-volatile) / `agyModel` ('' = agy default) / `agyPermission` (reject) / `agyTimeoutMs` (600000) / `agyHandshakeTimeoutMs` (20000) / `agyMaxConcurrent` (1); the last five are volatile. |
+| six `agy*` keys | see the next section | Experimental agy member config (disabled by default): `agyEnabled` (default false, volatile, applies live, affects every profile) / `agyModel` ('' = agy default) / `agyPermission` (reject) / `agyTimeoutMs` (600000) / `agyHandshakeTimeoutMs` (20000) / `agyMaxConcurrent` (1); all volatile. |
 
 ## The /registry-config command
 
@@ -244,16 +322,17 @@ instead of the built-in agy.
 
 **How to turn it on and off.** In the session, type `/registry-config`: the wizard asks
 one extra **agy switch** question — choose "Enable agy (Experimental)" to write
-`agyEnabled: true`, or "Disable agy" to write `false`; skipping leaves it unchanged
-(the flip takes effect on the next plugin mount / dsh restart). The opt-in
+`agyEnabled: true`, or "Disable agy" to write `false`; skipping leaves it unchanged.
+The opt-in
 install question has no agy row; answering it never touches agy or codemode.
 Once on, choose "Disable agy" in the same switch to turn it off; you can also
 check `agy` in the disable question to only hide it from the roster
 (`disabledAgents`, hot-applies, touches no files — that list is hand-edited only,
 and a blank selection never clears it). When the wizard cannot
-open (no ask surface), edit the `config:` of the registry row in
-`~/.dsh/profiles/<profile>/cordis.patch.yml` by hand: add `agyEnabled: true`,
-then restart dsh.
+open (no ask surface), `agyEnabled` can also be changed in the host /settings
+page's plugin config form (a volatile key, applies live), or by editing the
+`config:` of the registry row in `~/.dsh/profiles/<profile>/cordis.patch.yml`
+by hand: add `agyEnabled: true`.
 
 Note: wizard edits rewrite the registry row's `config:` block — comments inside
 that block are lost; put hand-written comments above the `config:` line instead.
@@ -263,7 +342,7 @@ in the default `cordis.patch.yml`):
 
 | Key | Default | Description |
 | --- | --- | --- |
-| `agyEnabled` | `false` | Experimental master switch (non-volatile): `true` registers the ACP provider and puts `agy` in the `use_agent` roster; flipping it needs a dsh restart. |
+| `agyEnabled` | `false` | Experimental master switch (volatile): `true` registers the ACP provider and puts `agy` in the `use_agent` roster; applies live (affects every profile). |
 | `agyModel` | `''` | Default ACP model family for agy (volatile, read per call): empty = agy's current default, e.g. `claude-sonnet-5-5`. Only families listed in ACP `configOptions.model.options` are accepted (no `-high`/`-low` tier suffix); the reasoning tier stays with agy. Overridden by a per-call `agyModel` argument on `use_agent`. |
 | `agyPermission` | `reject` | How the registry answers agy's ACP permission requests: `reject` = do not answer on the user's behalf (actual permissions are decided by the local agy's own settings); `allow` = answer with allow. Volatile, read per call. |
 | `agyTimeoutMs` | `600000` | Per-task deadline after handshake (ms, 10 min); a timeout returns partial output. Volatile. |

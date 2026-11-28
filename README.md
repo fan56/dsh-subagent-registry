@@ -90,6 +90,55 @@
 
 本次客户端包需要重新构建和安装；已有进程若未重载插件需重启以加载新的客户端入口。加载入口后，预设 CRUD 本身不需要重启。
 
+## 行内开关（Agent switches）
+
+「子智能体」页的每张 agent 卡片带一行**行内开关**，写入即改即生效（后续派发读活值，
+不需要重启）：启用、模型、思考档位、运行方式、断点续跑、轮次上限六项。开关值保存在
+本 profile 的插件配置键 `agentSwitches` 里（volatile），**永不改写 agent 文件**；
+未指定的开关显示「跟随 · <当前生效值>」，按 agent 文件、模型 profile 与部署默认取值。
+写入走 presets 的 `switch-set` 端点；经本页删除 agent 时会一并剪除它遗留的开关条目，
+同名重建不会恢复旧值。
+
+- **启用**：就是名册开关（写 `disabledAgents`）——关掉的 agent 从
+  `use_agent`/`ask_agent` 名册隐藏、按名调用被拒。二值开关，没有「跟随」。
+- **模型**：完整的 `provider/model`；只给 provider 名的值按「跟随」处理。
+- **思考档位**：与 agent 文件同一白名单（`off/low/medium/high/xhigh/max`）；合成出的
+  档位不被生效模型支持时自动去掉档位，并在该次派发结果前置一条说明。
+- **运行方式**：`foreground` / `background`；调用参数 `background` 仍然优先。
+- **断点续跑**：开 = `auto`（对该 agent 显式放开自动续跑）、关 = `off`；插件全局
+  `resume` 档位与调用参数仍然优先。后台派发本来就干净启动，该开关不参与。
+- **轮次上限**：正整数，替代 agent 文件的 `maxRounds`；「跟随」= 不限（或文件里的
+  `maxRounds`）。
+
+**优先级**（高到低）：调用参数 > 行内开关 > 模型 profile > agent 文件 > 部署默认。
+
+**轮次上限的收尾梯**：child 跑到上限时注入一次收尾提醒，之后给 `roundCapGrace`
+（默认 `7`；`0` = 只提醒、永不强停）轮宽限；宽限用完仍未结束则强制停止——已产生的
+部分输出交回调用方并带「到轮次上限被截断」的标记，后台运行经宿主结算通知投回父会话。
+预算按每次激活计：续跑与 `ask_agent` 跟进各自重新登记、拿一份新预算。
+
+**边界与已知限制（如实写，不是 TODO / 缺陷）：**
+
+- 开关只能替代生效值，**不能清除 agent 文件里的配置**（有意限制）：清掉开关（回到
+  「跟随」）只是恢复按文件/默认取值，frontmatter 原样保留；要改文件里的值请用编辑表单。
+- 「启用」是二值开关，没有「跟随」态。
+- 同一进程、同一 profile 下，模型/档位/运行方式/续跑/轮次上限五项开关同样作用于
+  TUI 会话的派发；轮次上限的执行有归属门控，不会与 TUI 的硬停梯重复执行（见下）。
+- 轮次上限只对本插件派出、调用方非 TUI 的 child 执行（web profile 的执行方是本插件，
+  TUI 派出的 child 仍由宿主 TUI 的硬停梯执行，见 docs/AGENT-FORMAT.md）；经宿主
+  `send_message`、冷恢复等**非插件路径唤醒的 child 不设上限**。
+- child 卡在单个长工具调用上时轮数不再增长，**永不到期**（与 TUI 相同；墙钟超时是
+  另一个特性）。
+- 计数台账只在内存：**插件重挂后，在途 child 不再受限**（有意不在重挂时取消用户正在
+  跑的 child——取消比失去上限伤害更大）。
+- 被轮次上限强停的运行**不再自动续跑**（语义变更）；显式 `resume: true` 仍可续跑，
+  并拿一份新预算。
+- 界面显示的「生效值」是列表时刻的快照，**按服务进程的工作目录计算**；多 profile
+  共享 agents 目录时，其他进程的生效值可能不同。
+- **agy 行**：启用写 `agyEnabled`（volatile，即改即生效，影响全体 profile）、模型写
+  `agyModel`、思考档位写 `agyThinking`，经同一 `switch-set` 入口写入。agy 是外部任务：
+  默认后台运行，运行方式与轮次上限不提供开关（固定项），其余细节由 agy 决定。
+
 ## 定义自己的 agent
 
 往 `~/.dsh/agents/` 丢一个文件：
@@ -140,9 +189,12 @@ Frontmatter 字段：`name`（必填）、`description`、`display_name`、`mode
 | `resume`        | `auto`          | 续跑档位：`auto` / `opt-in` / `off`。                                                             |
 | `language`      | `zh`            | 界面语言：`zh`（中文，默认）/ `en`（English）/ `ru`（Русский）/ `es`（Español）。作用于 web 管理面板文案、内置技能正文与模型路由描述、首次播种的预置 agent 模板（`templates/agents/<language>/`）；改后重启 dsh 生效，已存在的 agent 文件不会被改写。 |
 | `disabledAgents` | `[]`（volatile） | **名册开关**：名单里的 agent 从 `use_agent`/`ask_agent` 名册隐藏、按名调用被拒；**只过滤名册，永不改动 agent 文件**。volatile 写热生效；`/registry-config` 命令可代写，执行期还会按活值再查（模型硬调停用名会被拒绝）。 |
+| `agentSwitches` | `{}`（volatile） | **行内开关存储**：按 agent 名保存已指定的开关值，五项——`model`（完整 `provider/model`）/`thinking`（档位）/`dispatch`（`foreground`/`background`）/`resume`（`on`/`off`）/`maxRounds`（正整数）；缺省字段 = 跟随 agent 文件与默认。详见「行内开关」一节。 |
+| `roundCapGrace` | `7`（volatile） | 轮次上限的收尾宽限轮数：到上限先提醒一次，再宽限这么多轮，之后强停并交回带标记的部分输出；`0` = 只提醒、永不强停。 |
+| `hidePresetsEntry` | `false`（volatile） | 隐藏侧栏「子智能体」tab（宿主自带入口不受影响）；与 `hideAgyEntry` 都为 true 时侧栏入口不注册。实时生效、免刷新。 |
 | `ptcEnabled`    | `false`         | **opt-in 门控**：false（默认）不注册任何额外工具；true 在插件下次挂载（重启 dsh）时按 standing scope 注册 `codemode` 工具（主代理与派发子代理都可见）。Experimental（试验性功能，默认关闭）。 |
 | `jevEnabled` 等 六键 | 见 ptc 章节 | jev 能力的 volatile 配置：`jevEnabled`（默认 false = 零 jev 调用）/`jevBackend`（zen）/`jevModel`（'' = 后端默认）/`jevTimeoutMs`（3000）/`jevSecretFile`（''）/`storageDir`（'' = `<dsh home>/storages/ptc-subagent`）。 |
-| `agyEnabled` 等六键 | 见下节 | 实验性 agy 成员的配置（默认关闭）：`agyEnabled`（默认 false，非 volatile）/`agyModel`（'' = agy 默认）/`agyPermission`（reject）/`agyTimeoutMs`（600000）/`agyHandshakeTimeoutMs`（20000）/`agyMaxConcurrent`（1）；后五键 volatile。 |
+| `agyEnabled` 等六键 | 见下节 | 实验性 agy 成员的配置（默认关闭）：`agyEnabled`（默认 false，volatile，即改即生效，影响全体 profile）/`agyModel`（'' = agy 默认）/`agyPermission`（reject）/`agyTimeoutMs`（600000）/`agyHandshakeTimeoutMs`（20000）/`agyMaxConcurrent`（1）；均为 volatile。 |
 
 ## /registry-config 命令
 
@@ -207,12 +259,13 @@ dsh 成员文件，而不是内置 agy。
 
 **怎么开关。** 推荐在会话里输入 `/registry-config`：向导会多问一条 **agy 开关**问题，
 在里面选「开启 agy（实验性）」写入 `agyEnabled: true`，选「关闭 agy」写回 `false`，
-跳过该题则不改动（翻转在插件下次挂载 / 重启 dsh 时生效）。opt-in 安装问题里没有
+跳过该题则不改动。opt-in 安装问题里没有
 agy 行，回答它不会碰 agy 或 codemode。打开后可在同一条开关里再选「关闭 agy」
 关掉；也可在「停用开关」里勾选 agy 只把它从名册隐藏（`disabledAgents`，热生效、
 不动任何文件；该名单只能手改，空选择不会清空）。向导打不开（无 ask
-面板）时，手改 `~/.dsh/profiles/<profile>/cordis.patch.yml` 里 registry 行的
-`config:`，加 `agyEnabled: true`，再重启 dsh。
+面板）时，`agyEnabled` 也可以在宿主 /settings 页的插件配置表单里改（volatile 键，
+即改即生效），或手改 `~/.dsh/profiles/<profile>/cordis.patch.yml` 里 registry 行的
+`config:`，加 `agyEnabled: true`。
 
 注意：用向导改配置会重写 registry 行的 `config:` 块，块内注释会丢；手写注释请写在
 `config:` 行上方。
@@ -221,7 +274,7 @@ agy 行，回答它不会碰 agy 或 codemode。打开后可在同一条开关�
 
 | 键 | 默认 | 说明 |
 | --- | --- | --- |
-| `agyEnabled` | `false` | 实验性总开关（非 volatile）：`true` = 注册 ACP provider 并让「agy」进入 `use_agent` 名册；翻转要重启 dsh。 |
+| `agyEnabled` | `false` | 实验性总开关（volatile）：`true` = 注册 ACP provider 并让「agy」进入 `use_agent` 名册；即改即生效（影响全体 profile）。 |
 | `agyModel` | `''` | agy 默认模型族（volatile，逐次调用读取）：空 = 用 agy 当前默认模型；例如 `claude-sonnet-5-5`。只接受 ACP `configOptions.model.options` 里的族名（不带 `-high`/`-low` 后缀），档位仍由 agy 决定。可被 `use_agent` 的按次 `agyModel` 参数覆盖。 |
 | `agyPermission` | `reject` | agy 发 ACP 权限请求时 registry 如何应答：`reject` = 不代替用户回答（实际权限由本机 agy 自身设置决定）；`allow` = 代为放行。volatile，逐次调用读取。 |
 | `agyTimeoutMs` | `600000` | 握手之后单次任务总时限（毫秒，10 分钟），超时返回部分输出。volatile。 |
