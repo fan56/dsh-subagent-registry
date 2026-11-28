@@ -35,12 +35,12 @@ import {
   assert.equal(AGY_THINKING_NOT_AGY_MESSAGE, 'agyThinking only applies to the built-in agy member')
 
   const foreground = classifyAcpError({ code: ACP_CODES.FOREGROUND_ONLY }, 'process')
-  assert.equal(foreground.message, '不支持追问、resume、fresh')
+  assert.equal(foreground.message, 'Follow-up turns, resume and fresh are not supported')
   assert.match(foreground.nextStep, /Do not use resume \/ fresh/)
   assert.doesNotMatch(foreground.nextStep, /background/, 'background is no longer forbidden')
 
   const busy = classifyAcpError({ code: ACP_CODES.BUSY }, 'process')
-  assert.match(busy.nextStep, /可在 web「外部任务」页停止；其他 face 等结算或超时/)
+  assert.match(busy.nextStep, /Stop it from the web "External tasks" page; other faces wait for settlement or timeout/)
   console.log('PASS dispatch copy: no follow-up/resume/fresh, busy stop guidance, thinking validation constants')
 }
 

@@ -341,6 +341,13 @@ export function apply(ctx: Context, config: RunAgentConfig): void {
     agy: { enabled: agyEnabled, resolveExecutable: agyResolver },
     // Per-dispatch default model family; a `use_agent` agyModel argument wins.
     get agyModel() { return asVolatileRef(agyRaw.agyModel as string | undefined).get() },
+    // Defense in depth for the remaining volatile agy keys: expose the plain
+    // value, never the VolatileRef object (a ref is truthy even when the
+    // setting is false, so a consumer reading it as a boolean would misfire).
+    // asVolatileRef passes an already-plain value through unchanged, so this
+    // composes with consumer-side unwrapping.
+    get agyBackground() { return asVolatileRef(agyRaw.agyBackground as boolean | VolatileRef<boolean>).get() },
+    get agyThinking() { return asVolatileRef(agyRaw.agyThinking as string | VolatileRef<string>).get() },
   }
   // Live volatile values for the agy member row and its switch writer (T7a):
   // read fresh on every call so a settings-page edit shows without a remount.

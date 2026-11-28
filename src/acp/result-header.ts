@@ -42,11 +42,14 @@ function isThinking(value: unknown): value is AgyThinkingLevel {
 }
 
 function isCount(value: unknown): value is number {
-  return typeof value === 'number' && Number.isInteger(value) && value >= 0
+  // Safe-integer bound, matching the producer side (run.ts promptTokens).
+  return typeof value === 'number' && Number.isSafeInteger(value) && value >= 0
 }
 
 function seconds(value: number): string {
-  return (Number.isFinite(value) ? value : 0).toFixed(1)
+  // Clamp negatives (a backwards clock jump between startedAt and settle):
+  // "-0.5s" is a segment the parser's ELAPSED_RE would reject.
+  return (Number.isFinite(value) ? Math.max(0, value) : 0).toFixed(1)
 }
 
 /**
@@ -65,7 +68,11 @@ export function formatAgyResultHeader(input: AgyResultHeaderInput): string {
 /**
  * Parse the first line of a text block. Segments are recognised by lexical
  * shape, so any of the last three may be absent without shifting the others.
- * Malformed input returns `null`; it never throws.
+ * Unknown segments after the model are ignored (§2.2 is append-only: an old
+ * panel must keep the fields it knows when a newer producer appends one);
+ * duplicated or displaced known segments, a missing model and a missing
+ * elapsed value still reject the whole line. Malformed input returns `null`;
+ * it never throws.
  *
  * Known limitation: a model name equal to a thinking tier is consumed as the
  * thinking segment, and a model name containing `]` is kept verbatim (the
@@ -101,11 +108,13 @@ export function parseAgyResultHeader(text: string): ParsedAgyResultHeader | null
     } else if (TOOL_CALLS_RE.test(part)) {
       if (parsed.toolCalls !== null) return null
       parsed.toolCalls = Number.parseInt(TOOL_CALLS_RE.exec(part)![1], 10)
-    } else if (!modelTaken) {
+    } else if (!modelTaken && part !== '') {
+      // The first non-empty unknown slot is the model; an empty segment (e.g.
+      // "[agy ·  · 1.0s]") leaves the model unset, which rejects below.
       parsed.model = part
       modelTaken = true
     } else {
-      return null
+      // Unknown trailing segment from a newer producer — keep what we know.
     }
   }
 

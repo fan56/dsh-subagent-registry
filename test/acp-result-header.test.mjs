@@ -96,9 +96,46 @@ const tierModel = formatAgyResultHeader({ model: 'high', elapsedSeconds: 5 })
 assert.equal(tierModel, '[agy · high · 5.0s]')
 assert.equal(parseAgyResultHeader(tierModel), null)
 
-// Malformed inputs return null rather than throwing.
-for (const bad of ['', 'agy · m · 1s', '[agy · m]', '[other · m · 1s]', '[agy · 1s]', '[agy · m · 1s · junk · extra]', undefined, null, 42]) {
+// Malformed inputs return null rather than throwing. (An unknown trailing
+// segment no longer rejects the line — see the forward-compatibility case.)
+for (const bad of ['', 'agy · m · 1s', '[agy · m]', '[other · m · 1s]', '[agy · 1s]', undefined, null, 42]) {
   assert.equal(parseAgyResultHeader(bad), null, `bad input ${String(bad)}`)
+}
+
+// L1.1: a negative elapsed (clock moved backwards between startedAt and
+// settle) clamps to 0.0s instead of producing a "-0.5s" segment the parser
+// itself would reject.
+{
+  const skewed = formatAgyResultHeader({ model: 'm', elapsedSeconds: -0.5 })
+  assert.equal(skewed, '[agy · m · 0.0s]')
+  assert.equal(parseAgyResultHeader(skewed).elapsedSeconds, 0)
+}
+
+// L1.4: non-safe-integer counts drop the segment (same bound as run.ts).
+{
+  const huge = 2 ** 53
+  assert.equal(formatAgyResultHeader({ model: 'm', elapsedSeconds: 1, tokens: huge, toolCalls: huge }), '[agy · m · 1.0s]')
+}
+
+// L1.2: an empty model segment invalidates the whole line — the same semantics
+// as a missing model, matching the existing whole-line-null failure shape.
+assert.equal(parseAgyResultHeader('[agy ·  · 1.0s]'), null)
+assert.equal(parseAgyResultHeader('[agy · · 1.0s]'), null)
+
+// L1.3: unknown appended segments are ignored (§2.2 is append-only) so an old
+// panel keeps every field it recognises from a newer producer's header.
+{
+  const future = parseAgyResultHeader('[agy · m · 1.0s · high · 5 tokens · 2 tool calls · future-segment]')
+  assert.deepEqual(future, { model: 'm', elapsedSeconds: 1.0, thinking: 'high', tokens: 5, toolCalls: 2 })
+  const bare = parseAgyResultHeader('[agy · m · 1.0s · future-segment]')
+  assert.equal(bare.model, 'm')
+  assert.equal(bare.elapsedSeconds, 1.0)
+  assert.equal(bare.thinking, null)
+  // Segment-order mistakes are still rejected: duplicated known segments and a
+  // model slot displaced by a known-shaped segment.
+  assert.equal(parseAgyResultHeader('[agy · m · 1.0s · 2.0s]'), null, 'duplicate elapsed rejected')
+  assert.equal(parseAgyResultHeader('[agy · high · 1.0s]'), null, 'model displaced by a thinking tier rejected')
+  assert.equal(parseAgyResultHeader('[agy · m · 1.0s · 3 tokens · 7 tokens]'), null, 'duplicate tokens rejected')
 }
 
 console.log('Agy result-header format/parse checks passed (round-trip, gaps, legacy, pure header, limits).')

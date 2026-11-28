@@ -124,7 +124,7 @@ const ACP_COPY: Record<AcpCode, AcpCopy> = {
   },
   ACP_BUSY: {
     title: 'An agy task is already running',
-    nextStep: 'Wait for it to finish and re-dispatch; dsh does not queue. 可在 web「外部任务」页停止；其他 face 等结算或超时。',
+    nextStep: 'Wait for it to finish and re-dispatch; dsh does not queue. Stop it from the web "External tasks" page; other faces wait for settlement or timeout.',
   },
   ACP_AUTH_REQUIRED: {
     title: 'agy is not logged in or the login expired',
@@ -150,7 +150,7 @@ const ACP_COPY: Record<AcpCode, AcpCopy> = {
     nextStep: 'Check the agy version and retry.',
   },
   ACP_FOREGROUND_ONLY: {
-    title: '不支持追问、resume、fresh',
+    title: 'Follow-up turns, resume and fresh are not supported',
     nextStep: 'Do not use resume / fresh; re-dispatch the task.',
   },
 }

@@ -57,7 +57,7 @@ export interface AgyRunSpec {
   handshakeTimeoutMs?: number
   /** Foreground task deadline from `agyTimeoutMs`; default 10min. */
   agyTimeoutMs?: number
-  /** Background task deadline from `agyBackgroundTimeoutMs`; default 10min. */
+  /** Background task deadline from `agyBackgroundTimeoutMs`; default 60min. */
   agyBackgroundTimeoutMs?: number
   /** Legacy task-deadline fallback for callers that have not adopted the split keys. */
   timeoutMs?: number
@@ -84,6 +84,8 @@ export interface AgyRunDeps {
 
 export const DEFAULT_HANDSHAKE_TIMEOUT_MS = 20_000
 export const DEFAULT_TASK_TIMEOUT_MS = 600_000
+/** Background task deadline default (§2.1): 60 minutes, unlike the 10-minute foreground default. */
+export const DEFAULT_BACKGROUND_TASK_TIMEOUT_MS = 3_600_000
 export const DEFAULT_EOF_GRACE_MS = 6_000
 export const DEFAULT_GRACE_MS = 3_000
 const HANDSHAKE_REQUEST_GRACE_MS = 5_000
@@ -107,8 +109,12 @@ export function timeoutPlan(spec: Pick<AgyRunSpec,
   'background' | 'handshakeTimeoutMs' | 'agyTimeoutMs' | 'agyBackgroundTimeoutMs' | 'timeoutMs'
 >): AgyTimeoutPlan {
   const handshakeTimeoutMs = spec.handshakeTimeoutMs ?? DEFAULT_HANDSHAKE_TIMEOUT_MS
-  const taskTimeoutMs = (spec.background ? spec.agyBackgroundTimeoutMs : spec.agyTimeoutMs)
-    ?? spec.timeoutMs ?? DEFAULT_TASK_TIMEOUT_MS
+  // The legacy `timeoutMs` still wins over either default; only the final
+  // fallback differs: 60 minutes in the background, 10 minutes in the
+  // foreground.
+  const taskTimeoutMs = spec.background
+    ? spec.agyBackgroundTimeoutMs ?? spec.timeoutMs ?? DEFAULT_BACKGROUND_TASK_TIMEOUT_MS
+    : spec.agyTimeoutMs ?? spec.timeoutMs ?? DEFAULT_TASK_TIMEOUT_MS
   const handshakeRequestTimeoutMs = handshakeTimeoutMs + HANDSHAKE_REQUEST_GRACE_MS
   const promptRequestTimeoutMs = taskTimeoutMs + PROMPT_REQUEST_GRACE_MS
   return {
@@ -327,7 +333,10 @@ export async function startAgyRun(
   const log = deps.log ?? (() => {})
   const warn = deps.warn ?? log
   if (request.signal.aborted) throw classifyAcpError({ code: ACP_CODES.ABORTED }, 'process')
-  if (spec.thinking !== undefined && !(THINKING_LEVELS as readonly string[]).includes(spec.thinking)) {
+  // `''` is the schema default for agyThinking — treat it like unset, matching
+  // the model branch where `''` means "use agy's own default".
+  const requestedThinkingSpec = spec.thinking === '' ? undefined : spec.thinking
+  if (requestedThinkingSpec !== undefined && !(THINKING_LEVELS as readonly string[]).includes(requestedThinkingSpec)) {
     throw new AcpConfigError('new-session', AGY_THINKING_INVALID_MESSAGE)
   }
   const timeouts = timeoutPlan(spec)
@@ -386,7 +395,9 @@ export async function startAgyRun(
   const flags = { cancelled: false, promptAt: undefined as number | undefined }
   let diagnostic: string | undefined
   let sessionId: string | undefined
-  let model = spec.model ?? 'agy'
+  // `spec.model || 'agy'`: an empty model string renders as the fallback in the
+  // result header instead of an empty segment the parser would reject.
+  let model = spec.model || 'agy'
   let thinking: string | undefined
   let stage: AcpStage = 'initialize'
 
@@ -574,7 +585,7 @@ export async function startAgyRun(
             model = current ?? requestedModel
           }
 
-          const requestedThinking = spec.thinking
+          const requestedThinking = requestedThinkingSpec
           if (requestedThinking !== undefined) {
             // Model changes can alter thought_level options. Prefer the model
             // response, but fall back to session/new when it omits the entry.
@@ -597,8 +608,15 @@ export async function startAgyRun(
                 sessionId: id, configId: 'thought_level', value: requestedThinking,
               }, timeouts.handshakeRequestTimeoutMs)
             } catch (error: unknown) {
-              const original = toError(error) as ReturnType<typeof classifyAcpError>
-              const { rpcCode, rpcMessage } = remoteFacts(original.fact)
+              // Only a remote JSON-RPC rejection (classified AGENT_ERROR, the
+              // same precedent as the model branch's `hasFamilies` rethrow) is
+              // a thinking-tier problem worth a config fact. Early exit,
+              // protocol break, auth, transport timeout and cancel keep their
+              // own codes — diagnosticError passes an AcpConfigError through
+              // verbatim, so swallowing them here would misreport a dead child
+              // or a lost login as a bad tier.
+              if (!(error instanceof AcpError) || error.code !== ACP_CODES.AGENT_ERROR) throw error
+              const { rpcCode, rpcMessage } = remoteFacts(error.fact)
               throw new AcpConfigError('new-session',
                 `agy set_config_option rejected thinking "${truncateUtf8(requestedThinking, MODEL_VALUE_MAX_BYTES)}"` +
                 `${rpcCode === undefined ? '' : ` (jsonrpc code ${rpcCode})`}; 请用 agy models 核对可用档位`,

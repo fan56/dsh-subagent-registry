@@ -815,4 +815,62 @@ async function stopAll(children) {
   console.log('PASS thinking: order, object/empty options, model re-read, enum/local/RPC/mismatch failures')
 }
 
+// 16b. H2: a non-config failure during the thought_level RPC keeps its own code.
+{
+  // The fixture answers the thinking RPC with a -32602 rejection; rewriting it
+  // to -32000 makes the transport classify the same failure as auth. That
+  // error must surface as ACP_AUTH_REQUIRED, not as the "rejected thinking"
+  // config guidance (which would tell the model to pick another tier).
+  const auth = requestWith()
+  const ah = makeSpec('thinking-rpc-error', {
+    thinking: 'high',
+    transformLine: (line) => line.includes('-32602') ? line.replace('-32602', '-32000') : line,
+  })
+  await assert.rejects(startAgyRun(auth.request, ah.spec, ah.deps), (error) => {
+    assert.equal(error.code, ACP_CODES.AUTH_REQUIRED, 'auth during thought_level setup is not relabeled a config error')
+    assert.doesNotMatch(acpErrorText(error), /rejected thinking/, 'no misleading tier guidance')
+    return true
+  })
+  await stopAll(ah.children)
+  console.log('PASS thinking H2: non-config failure (auth) in set_config_option keeps ACP_AUTH_REQUIRED')
+}
+
+// 16c. M2.2: thinking '' (the schema default) is unset, like model ''.
+{
+  const { request } = requestWith()
+  const h = makeSpec('ok', { thinking: '' })
+  const run = await startAgyRun(request, h.spec, h.deps)
+  const result = await run.result
+  assert.equal(result.stopReason, 'completed')
+  assert.equal(h.sent.some((msg) => msg.method === 'session/set_config_option' && msg.params.configId === 'thought_level'), false,
+    'empty thinking sends no thought_level RPC')
+  assert.equal(headerOf(result).thinking, 'default')
+  await finish(run)
+  console.log('PASS thinking empty string: treated as unset, header shows default')
+}
+
+// 16d. M2.1: the background deadline defaults to 60 minutes; the foreground stays at 10.
+{
+  assert.equal(timeoutPlan({ background: true }).taskTimeoutMs, 3_600_000, 'background default is 60 minutes')
+  assert.equal(timeoutPlan({ background: false }).taskTimeoutMs, 600_000, 'foreground default is 10 minutes')
+  assert.equal(timeoutPlan({}).taskTimeoutMs, 600_000, 'no background flag is foreground')
+  assert.equal(timeoutPlan({ background: true, timeoutMs: 1_500 }).taskTimeoutMs, 1_500,
+    'the legacy timeoutMs still wins over the background default')
+  assert.equal(timeoutPlan({ background: true, agyBackgroundTimeoutMs: 45_000 }).taskTimeoutMs, 45_000,
+    'an explicit background deadline is kept')
+  console.log('PASS timeout defaults: background 60min, foreground 10min, explicit and legacy values preserved')
+}
+
+// 16e. L1.2: spec.model '' renders the 'agy' fallback in the header, never an empty segment.
+{
+  const { request } = requestWith()
+  const h = makeSpec('ok', { model: '' })
+  const run = await startAgyRun(request, h.spec, h.deps)
+  const result = await run.result
+  assert.equal(result.stopReason, 'completed')
+  assert.equal(headerOf(result).model, 'agy', 'empty model string falls back to agy')
+  await finish(run)
+  console.log('PASS empty model: header shows the agy fallback')
+}
+
 console.log('ALL acp-run tests passed')
