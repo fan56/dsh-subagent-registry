@@ -207,6 +207,28 @@ comes from the result header inside settlement messages plus an in-controller me
 no run table of its own; after a page refresh the cache resets and out-of-window
 rows show "unknown".
 
+## The in-conversation subagent status dock
+
+Beside the manager page there is a compact dock pinned **above the composer**
+(the same dock area as the todo panel, right below it). It lists only the current
+Session's **direct children**, one two-line card each: name plus a summary
+(settlement summary, latest activity, or a time hint), with status and elapsed
+time on the right.
+
+- Three states only: **running / ended / unknown**. Neither `running=false` nor
+  `subagentTiming.lastTurnCompleted` counts as a settlement (a continuable child
+  is idle between turns), so without evidence the card says "unknown" rather
+  than claiming "ended".
+- Running cards persist; ended and unknown cards disappear **one minute** after
+  their last evidence, and the dock renders nothing once no card remains. At
+  most five cards, running first, then newest evidence, with a `+N` overflow
+  line.
+- Clicking a local child opens its transcript; an `external` (agy) card jumps to
+  the External tasks tab. A host without the Session navigation service, or a
+  hidden tab, disables the card and names the reason in its tooltip.
+- It follows the panel visibility switches: hiding both "Subagents" tabs also
+  unregisters the dock.
+
 ## Define your own
 
 Drop a file into `~/.dsh/agents/`:

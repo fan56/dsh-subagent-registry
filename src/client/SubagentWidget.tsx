@@ -1,0 +1,122 @@
+import { useEffect, useState, useSyncExternalStore } from 'react'
+import type { SubagentAddress } from '@deepseek-ai/dsh-subagent/client'
+// Type-only: contributes the `conversation.input.dock` SlotMap entry this dock registers into.
+import type {} from '@deepseek-ai/dsh-client-ui-conversation/client'
+import { StateDot, type StateDotState } from '@deepseek-ai/dsh-client-ui-primitives'
+import type { SubagentWidgetController } from './subagent-widget-state.ts'
+import type { SubagentWidgetRow, SubagentWidgetStatus } from './subagent-widget-status.ts'
+import { subagentWidgetStringsFor } from './subagent-widget-strings.ts'
+import css from './SubagentWidget.module.css'
+
+export interface SubagentWidgetInjected {
+  controller: SubagentWidgetController
+  canOpenLocal: () => boolean
+  openLocal: (address: SubagentAddress) => void
+  canOpenAgy: () => boolean
+  openAgy: () => void
+}
+
+/** The dock slot injects `sessionId` as a standard prop (session scope). */
+export type SubagentWidgetDockProps = { readonly sessionId: string } & SubagentWidgetInjected
+
+export function formatDuration(milliseconds: number): string {
+  const seconds = Math.max(0, Math.floor(milliseconds / 1_000))
+  if (seconds < 60) return `${seconds}s`
+  const minutes = Math.floor(seconds / 60)
+  if (minutes < 60) return `${minutes}m ${seconds % 60}s`
+  return `${Math.floor(minutes / 60)}h ${minutes % 60}m`
+}
+
+function dotState(status: SubagentWidgetStatus): StateDotState {
+  if (status === 'running') return 'ongoing'
+  if (status === 'ended') return 'done'
+  return 'idle'
+}
+
+function detailOf(row: SubagentWidgetRow, now: number, t: ReturnType<typeof subagentWidgetStringsFor>): string {
+  if (row.detail !== undefined && row.detail.trim() !== '') return row.detail
+  const age = formatDuration(Math.max(0, now - row.evidenceAt))
+  if (row.status === 'ended') return t.endedAgo(age)
+  if (row.status === 'running') return t.updatedAgo(age)
+  return t.unknownHint
+}
+
+/** A finished run's duration is frozen; only live rows keep counting. */
+function elapsedOf(row: SubagentWidgetRow, now: number): number {
+  const until = row.status === 'running' ? now : row.evidenceAt
+  return Math.max(0, until - row.createdAt)
+}
+
+/** Session-scoped dock entry; the controller owns all reads and timers. */
+export function SubagentWidgetDock({
+  sessionId,
+  controller,
+  canOpenLocal,
+  openLocal,
+  canOpenAgy,
+  openAgy,
+}: SubagentWidgetDockProps) {
+  const [notice, setNotice] = useState<string>()
+  useEffect(() => {
+    controller.setSession(sessionId)
+    controller.open()
+    return () => { controller.close() }
+  }, [controller, sessionId])
+  const snapshot = useSyncExternalStore(controller.subscribe, controller.getSnapshot, controller.getSnapshot)
+  if (snapshot.rows.length === 0) return null
+  const t = subagentWidgetStringsFor(snapshot.language)
+  const statusLabel = (status: SubagentWidgetStatus): string => status === 'running' ? t.running : status === 'ended' ? t.ended : t.unknown
+
+  return (
+    <section className={css.root} data-testid="subagent-widget" aria-label={t.title}>
+      <div className={css.body}>
+        <div className={css.header}>
+          <span className={css.title}>{t.title}</span>
+          <span className={css.count} aria-live="polite">{t.count(snapshot.runningCount, snapshot.totalCount)}</span>
+        </div>
+        {notice !== undefined && <div className={css.notice} role="status">{notice}</div>}
+        <div className={css.list}>
+          {snapshot.rows.map(row => {
+            const external = row.mode === 'external'
+            const canOpen = external ? canOpenAgy() : canOpenLocal()
+            const unavailable = external ? t.agyDetailsHidden : t.detailsUnavailable
+            const open = (): void => {
+              if (!canOpen) { setNotice(unavailable); return }
+              setNotice(undefined)
+              try {
+                if (external) openAgy()
+                else openLocal({ parentSessionId: sessionId, childSessionId: row.id, mode: row.mode } as SubagentAddress)
+              } catch {
+                setNotice(unavailable)
+              }
+            }
+            return (
+              <button
+                key={row.id}
+                type="button"
+                className={css.card}
+                data-status={row.status}
+                aria-disabled={canOpen ? undefined : true}
+                title={canOpen ? undefined : unavailable}
+                onClick={open}
+              >
+                <span className={css.glyph} aria-hidden="true">
+                  <StateDot state={dotState(row.status)} />
+                </span>
+                <span className={css.identity}>
+                  <span className={css.rowTitle}>{row.title}</span>
+                  <span className={css.detail}>{detailOf(row, snapshot.observedAt, t)}</span>
+                </span>
+                <span className={css.meta}>
+                  <span className={css.status}>{statusLabel(row.status)}</span>
+                  <span className={css.elapsed}>{formatDuration(elapsedOf(row, snapshot.observedAt))}</span>
+                </span>
+              </button>
+            )
+          })}
+          {snapshot.hiddenCount > 0 && <div className={css.more}>{t.more(snapshot.hiddenCount)}</div>}
+        </div>
+      </div>
+    </section>
+  )
+}

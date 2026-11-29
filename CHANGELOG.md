@@ -4,6 +4,12 @@ All notable changes to this project will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Added
+- **Compact subagent status dock above the composer.** A third surface beside the Subagents page: the current Session's direct children as two-line cards in the `conversation.input.dock` slot (order `5`, i.e. right below the todo panel and above the goal bar). It reads the parent Session's `subagentCatalog` projection plus the Session Controller's live status — no log polling on the render path — and folds durable `subagent-settled` notices read through one bounded history page. Rows are `running` / `ended` / `unknown` only: `running=false` and `subagentTiming.lastTurnCompleted` are deliberately NOT treated as settlement (a continuable child is idle between turns), so an unproven state renders as `unknown` instead of a false `ended`. Running rows persist; ended and unknown rows disappear one minute after their last evidence, and the whole widget renders nothing when no row remains. At most five cards, running first, then newest evidence, with a `+N` overflow line. A local child opens its transcript through the Workspace navigation service; an `external` (agy) row opens the External tasks panel; when that service or the panel tab is unavailable the card is disabled and names the reason. The dock follows the existing panel visibility switches: hiding both「子智能体」tabs also unregisters the widget.
+- Tests: `test/client-subagent-widget.test.mjs` (reduction, expiry, external deadline, cap, controller reads) and `test/client-subagent-widget-ui.test.mjs` (rendered empty state, statuses, routing, disabled details, overflow).
+
 ## [0.26.0] - 2026-11-29
 
 ### Added

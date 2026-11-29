@@ -3,6 +3,7 @@
 // Run: node --experimental-strip-types test/strings-parity.test.mjs
 import assert from 'node:assert/strict'
 import { agyStringsFor, LANGUAGES, panelVisibilityStringsFor, stringsFor } from '../src/client/strings.ts'
+import { subagentWidgetStringsFor } from '../src/client/subagent-widget-strings.ts'
 
 assert.deepEqual([...LANGUAGES], ['zh', 'en', 'ru', 'es'], 'the four shipped languages')
 
@@ -11,6 +12,7 @@ for (const [name, pick] of [
   ['presets strings', lang => stringsFor(lang)],
   ['agy panel strings', lang => agyStringsFor(lang)],
   ['panel visibility strings', lang => panelVisibilityStringsFor(lang)],
+  ['subagent widget strings', lang => subagentWidgetStringsFor(lang)],
 ]) {
   const tables = keySets(pick)
   const expected = tables[0].keys
