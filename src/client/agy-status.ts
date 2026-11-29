@@ -22,6 +22,10 @@ export interface AgyCatalogRow {
 export interface AgySettlement {
   readonly senderSessionId: string
   readonly stopReason?: string
+  /** Durable event time of the parent notice, when supplied by the history adapter. */
+  readonly settledAt?: number
+  /** First text block: the host's one-line settlement summary. */
+  readonly summary?: string
   /**
    * Text blocks after the summary block, in original order. Includes partial
    * output, the closing-message marker and diagnostic; this module does not
@@ -95,15 +99,20 @@ export function outcomeOf(stopReason: string | undefined): 'completed' | 'failed
   return 'failed'
 }
 
+/** Read one text block, ignoring non-text content. */
+function textOf(block: unknown): string | undefined {
+  if (block === null || typeof block !== 'object') return undefined
+  const candidate = block as { type?: unknown; text?: unknown }
+  return candidate.type === 'text' && typeof candidate.text === 'string' ? candidate.text : undefined
+}
+
 /** Collect the text values of the content blocks after the summary block (index 0). */
 function bodyAfterSummary(content: unknown): readonly string[] {
   if (!Array.isArray(content)) return []
   const body: string[] = []
   for (let index = 1; index < content.length; index++) {
-    const block = content[index]
-    if (block === null || typeof block !== 'object') continue
-    const candidate = block as { type?: unknown; text?: unknown }
-    if (candidate.type === 'text' && typeof candidate.text === 'string') body.push(candidate.text)
+    const text = textOf(content[index])
+    if (text !== undefined) body.push(text)
   }
   return body
 }
@@ -120,10 +129,13 @@ export function parseSettlement(eventData: unknown): AgySettlement | undefined {
   if (source === null || typeof source !== 'object') return undefined
   const candidate = source as { kind?: unknown; senderSessionId?: unknown; stopReason?: unknown }
   if (candidate.kind !== 'subagent-settled' || typeof candidate.senderSessionId !== 'string' || candidate.senderSessionId === '') return undefined
+  const content = (eventData as { content?: unknown }).content
+  const summary = Array.isArray(content) ? textOf(content[0]) : undefined
   return {
     senderSessionId: candidate.senderSessionId,
     stopReason: typeof candidate.stopReason === 'string' ? candidate.stopReason : undefined,
-    body: bodyAfterSummary((eventData as { content?: unknown }).content),
+    ...summary === undefined ? {} : { summary },
+    body: bodyAfterSummary(content),
   }
 }
 

@@ -8,6 +8,8 @@ export type PanelVisibilityField = typeof PANEL_VISIBILITY_FIELDS[number];
 export interface PanelVisibilityConfig {
     hidePresetsEntry?: boolean;
     hideAgyEntry?: boolean;
+    /** Row cap of the in-conversation dock (1–10, default 3). */
+    widgetMaxRows?: number;
     /** Plugin-level UI language; the browser locale is only a fallback. */
     language?: Language;
 }
@@ -25,3 +27,12 @@ export interface PanelVisibilityTabFace {
  * through without any local state to go stale.
  */
 export declare function checkedOf(snapshot: ConfigFormSnapshot<PanelVisibilityConfig>, field: PanelVisibilityField): boolean;
+/** The dock row-cap config key and its selectable values. */
+export declare const WIDGET_MAX_ROWS_FIELD = "widgetMaxRows";
+export declare const WIDGET_MAX_ROWS_OPTIONS: readonly number[];
+/**
+ * The one derivation of the row cap: an explicit user-layer value wins, then
+ * the schema-resolved value, then the schema default. Junk clamps instead of
+ * throwing, so a hand-edited config never breaks the settings page.
+ */
+export declare function maxRowsOf(snapshot: ConfigFormSnapshot<PanelVisibilityConfig>): number;

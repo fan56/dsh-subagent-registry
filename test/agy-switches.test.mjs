@@ -241,6 +241,7 @@ for (const patch of [{ dispatch: 'background' }, { resume: 'on' }, { maxRounds: 
     await registerPresetsRpc(mockCtx, dir, async () => { refreshes++ }, () => 'zh', {
       readBuiltinMembers, setAgySwitch,
       getAgyBackgroundTimeoutMs: () => 1_234_567,
+      getWidgetMaxRows: () => 3,
       isPresetsTabVisible: () => true,
       isAgyTabVisible: () => true,
     })
@@ -292,6 +293,7 @@ for (const patch of [{ dispatch: 'background' }, { resume: 'on' }, { maxRounds: 
     await registerPresetsRpc(hiddenCtx, dir, async () => { refreshes++ }, () => 'zh', {
       readBuiltinMembers, setAgySwitch,
       getAgyBackgroundTimeoutMs: () => 1_234_567,
+      getWidgetMaxRows: () => 3,
       isPresetsTabVisible: () => false,
       isAgyTabVisible: () => true,
     })

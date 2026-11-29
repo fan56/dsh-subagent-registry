@@ -13,9 +13,20 @@ interface PanelVisibility {
     language: Language;
 }
 export type SubagentTab = 'presets' | 'agy';
+/** An out-of-band request to show one tab, e.g. the dock jumping to External tasks. */
+export interface TabRequest {
+    readonly tab: SubagentTab;
+    readonly seq: number;
+}
+export interface TabRequestSource {
+    subscribe(listener: () => void): () => void;
+    getSnapshot(): TabRequest;
+}
 export interface SubagentPageProps extends PanelVisibility {
     controller: PresetsController;
     agyController: AgyController;
+    /** Present in the live registration so an already-mounted panel still switches tabs. */
+    tabRequest?: TabRequestSource;
     /** Tab to start on after a conditional re-registration; kept outside the panel so a remount does not lose it. */
     initialActive?: SubagentTab;
     /** Reports the active tab back to the registration effect for the next remount. */
@@ -25,7 +36,7 @@ export declare function SubagentIcon({ size }: {
     size?: number;
 }): import("react").ReactSVGElement;
 /** Single sidebar entry with two accessible tabs; PresetsPage stays unchanged. */
-export declare function SubagentPage({ controller, agyController, showPresets, showAgy, language, initialActive, onActiveChange }: SubagentPageProps): import("react").DetailedReactHTMLElement<{
+export declare function SubagentPage({ controller, agyController, tabRequest, showPresets, showAgy, language, initialActive, onActiveChange }: SubagentPageProps): import("react").DetailedReactHTMLElement<{
     style: {
         display: "flex";
         flexDirection: "column";

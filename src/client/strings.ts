@@ -822,6 +822,8 @@ export interface PanelVisibilityStrings {
   hidePresetsDesc: string
   hideAgyTitle: string
   hideAgyDesc: string
+  maxRowsTitle: string
+  maxRowsDesc: string
   disabledHint: string
   writeFailed: string
 }
@@ -832,6 +834,8 @@ const panelVisibilityZh: PanelVisibilityStrings = {
   hidePresetsDesc: '即时生效；对应配置键 hidePresetsEntry（默认 false）。',
   hideAgyTitle: '隐藏「外部任务」tab',
   hideAgyDesc: '即时生效；对应配置键 hideAgyEntry（默认 false）。',
+  maxRowsTitle: '状态条最多显示几个子代理',
+  maxRowsDesc: '超出部分折叠为「+N」；对应配置键 widgetMaxRows（默认 3，范围 1–10）。',
   disabledHint: '配置尚未就绪或不可写，开关暂不可用。',
   writeFailed: '写入失败，开关已恢复为配置值。请重试。',
 }
@@ -842,6 +846,8 @@ const panelVisibilityEn: PanelVisibilityStrings = {
   hidePresetsDesc: 'Applies immediately; config key hidePresetsEntry (default false).',
   hideAgyTitle: 'Hide the "External tasks" tab',
   hideAgyDesc: 'Applies immediately; config key hideAgyEntry (default false).',
+  maxRowsTitle: 'Subagent rows shown in the dock',
+  maxRowsDesc: 'Extra rows collapse into "+N"; config key widgetMaxRows (default 3, range 1–10).',
   disabledHint: 'Settings are not ready or writable; the switches are disabled.',
   writeFailed: 'Write failed; the switch was restored to its configured value. Please retry.',
 }

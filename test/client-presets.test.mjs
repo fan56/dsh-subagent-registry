@@ -133,7 +133,7 @@ const react = { createElement, useEffect: effect => { mountedEffects.push(effect
 const module = { exports: {} }
 const styleNodes = []
 const document = { createElement: () => ({ dataset: {}, remove() { styleNodes.splice(styleNodes.indexOf(this), 1) } }), head: { append(node) { styleNodes.push(node) } } }
-runInNewContext(js, { module, exports: module.exports, __PRESETS_CSS__: css, __AGY_CSS__: '', __SETTINGS_CSS__: '', document, require(id) {
+runInNewContext(js, { module, exports: module.exports, __PRESETS_CSS__: css, __AGY_CSS__: '', __SETTINGS_CSS__: '', __WIDGET_CSS__: '', document, require(id) {
   if (id === 'react') return react
   if (id === 'react/jsx-runtime') return { jsx: element, jsxs: element, Fragment: 'Fragment' }
   if (id === '@deepseek-ai/dsh-client-ui-primitives') return { Button: 'HostButton', Input: 'HostInput', Modal: 'HostModal' }
@@ -216,10 +216,11 @@ module.exports.apply(clientCtx)
 // Registration now waits for the one-shot presets-list bootstrap; missing
 // sidebar fields deliberately keep both tabs visible.
 await new Promise(resolve => setImmediate(resolve))
-assert.equal(styleNodes.length, 3)
+assert.equal(styleNodes.length, 4)
 assert.equal(styleNodes[0].textContent, css)
 assert.equal(styleNodes[1].textContent, '')
 assert.equal(styleNodes[2].textContent, '', 'settings tab carries its own scoped style chunk')
+assert.equal(styleNodes[3].textContent, '', 'subagent widget carries its own scoped style chunk')
 assert.ok(registrations.has('settings.plugins.tab:dsh-subagent-registry'), 'settings tab is always registered')
 const main = registrations.get('main:subagent-presets')
 const sidebar = registrations.get('sidebar.panellist:subagent-presets')
@@ -231,11 +232,31 @@ assert.equal(sidebar.options.label, '子智能体')
 assert.equal(sidebar.options.order, 50)
 assert.equal(agyMain, undefined, 'A7 removes the independent agy main-panel entry')
 assert.equal(agySidebar, undefined, 'A7 keeps only one sidebar entry')
+const widget = registrations.get('conversation.input.dock:subagent-status')
+assert.ok(widget, 'the compact subagent widget rides the todo dock slot')
+assert.equal(widget.options.order, 6, 'widget sits below the todo panel (order 0), clear of the host worktree entry (order 5) and above the goal bar (order 10)')
+const widgetProps = widget.options.inject()
+assert.equal(typeof widgetProps.openAgy, 'function', 'the dock can jump to the external-tasks tab')
+
+assert.equal(widgetProps.canOpenLocal(), false, 'no uiWorkspace injection means details stay disabled')
+assert.equal(widgetProps.canOpenAgy(), true, 'the agy tab is visible, so external details are reachable')
+assert.equal(typeof widgetProps.controller.setSession, 'function')
 const icon = sidebar.component({ size: 16 })
 assert.equal(icon.type, 'svg')
 assert.equal(icon.props.width, 16)
 assert.equal(icon.props.height, 16)
 const pageProps = main.options.inject()
+const tabRequests = []
+assert.ok(pageProps.tabRequest, 'the dock and the page share one tab-request source')
+const stopTabWatch = pageProps.tabRequest.subscribe(() => tabRequests.push(pageProps.tabRequest.getSnapshot()))
+assert.equal(pageProps.tabRequest.getSnapshot().seq, 0, 'no request before the first click')
+widgetProps.openAgy()
+assert.equal(pageProps.tabRequest.getSnapshot().tab, 'agy')
+assert.equal(pageProps.tabRequest.getSnapshot().seq, 1, 'a jump request is observable even when the panel is already mounted')
+widgetProps.openAgy()
+assert.equal(pageProps.tabRequest.getSnapshot().seq, 2, 'a repeated jump still notifies subscribers')
+assert.equal(tabRequests.length, 2)
+stopTabWatch()
 assert.equal(pageProps.showPresets, true, 'missing sidebar.presets falls back to showing the presets tab')
 assert.equal(pageProps.showAgy, true, 'missing sidebar.agy falls back to showing the external-tasks tab')
 const pageController = pageProps.controller
@@ -365,7 +386,7 @@ function mountTabPage(showPresets = true, showAgy = true) {
     useId: () => 'tab-smoke',
   }
   const tabModule = { exports: {} }
-  runInNewContext(js, { module: tabModule, exports: tabModule.exports, __PRESETS_CSS__: css, __AGY_CSS__: '', __SETTINGS_CSS__: '', require(id) {
+  runInNewContext(js, { module: tabModule, exports: tabModule.exports, __PRESETS_CSS__: css, __AGY_CSS__: '', __SETTINGS_CSS__: '', __WIDGET_CSS__: '', require(id) {
     if (id === 'react') return reactStub
     if (id === 'react/jsx-runtime') return { jsx: element, jsxs: element, Fragment: 'Fragment' }
     if (id === '@deepseek-ai/dsh-client-ui-primitives') return { Button: 'HostButton', Input: 'HostInput', Modal: 'HostModal' }
@@ -543,7 +564,7 @@ function mountLive({ sidebar = { presets: true, agy: true }, failBootstrap = fal
     }),
   }
   const sandbox = {
-    __PRESETS_CSS__: css, __AGY_CSS__: '', __SETTINGS_CSS__: '', document,
+    __PRESETS_CSS__: css, __AGY_CSS__: '', __SETTINGS_CSS__: '', __WIDGET_CSS__: '', document,
     setInterval(callback) { const id = ++timerSeq; timers.set(id, callback); return id },
     clearInterval(id) { timers.delete(id) },
     require(id) {
@@ -612,6 +633,7 @@ function mountLive({ sidebar = { presets: true, agy: true }, failBootstrap = fal
   await new Promise(resolve => setImmediate(resolve))
   assert.equal(live.registrations.has('main:subagent-presets'), false, 'both tabs hidden unregisters the main panel')
   assert.equal(live.registrations.has('sidebar.panellist:subagent-presets'), false, 'both tabs hidden unregisters the sidebar entry')
+  assert.equal(live.registrations.has('conversation.input.dock:subagent-status'), false, 'the widget follows the panel visibility switch')
 
   // Any recovery rebuilds the whole entry.
   live.setSidebar({ presets: true, agy: false })
@@ -619,6 +641,7 @@ function mountLive({ sidebar = { presets: true, agy: true }, failBootstrap = fal
   await new Promise(resolve => setImmediate(resolve))
   assert.equal(live.registrations.has('main:subagent-presets'), true)
   assert.equal(live.registrations.has('sidebar.panellist:subagent-presets'), true)
+  assert.equal(live.registrations.has('conversation.input.dock:subagent-status'), true, 'recovery re-registers the dock widget')
   assert.deepEqual(live.tabs(), ['子智能体'])
   live.dispose()
   assert.equal(live.registrations.size, 0)

@@ -1,29 +1,34 @@
-import { createElement, useEffect, useRef, useState, type KeyboardEvent } from 'react'
+import { createElement, useEffect, useRef, useState, useSyncExternalStore, type KeyboardEvent } from 'react'
 import type { Context } from '@deepseek-ai/cordis'
 import type { MainPanelId } from '@deepseek-ai/dsh-client-ui-layout/client'
 import type {} from '@deepseek-ai/dsh-client-ui-sidebar/client'
 import type {} from '@deepseek-ai/dsh-client-ui-renderer/client'
 import type { ConnectionHandle } from '@deepseek-ai/dsh-client-connection/client'
-import type {} from '@deepseek-ai/dsh-api-remotes/client'
+import type { ModelCatalog, RemoteResult } from '@deepseek-ai/dsh-api-remotes/client'
 import type {} from '@deepseek-ai/dsh-api-session-controller/client'
+import type { SubagentAddress, SubagentCatalogEntry } from '@deepseek-ai/dsh-subagent/client'
 // Type-only: pulls the SlotMap entry for `settings.plugins.tab` and the
 // ctx.configForms Context merge (the form service is a cordis service, never a
 // value import from the settings plugin).
 import type {} from '@deepseek-ai/dsh-client-ui-settings/client'
+import type {} from '@deepseek-ai/dsh-client-ui-conversation/client'
 import { PRESETS_CHANNEL, PRESETS_ENDPOINT_PREFIX, type Language, type PresetReply, type SubagentList } from '../preset-contract.ts'
 import { PresetsPage } from './PresetsPage.tsx'
 import { PresetsController, type PresetsClient } from './presets-state.ts'
 import { AgyPage } from './AgyPage.tsx'
 import { AGY_LIST_TIMEOUT_FIELD, AgyController, type AgyClient, type AgySettlementPage } from './agy-state.ts'
-import { parseSettlement, type AgyCatalogRow, type AgySettlement } from './agy-status.ts'
+import { parseSettlement, type AgySettlement } from './agy-status.ts'
 import { agyStringsFor, LANGUAGES, panelVisibilityStringsFor } from './strings.ts'
 import { PanelVisibilityTab } from './PanelVisibilityTab.tsx'
 import type { PanelVisibilityConfig, PanelVisibilityTabFace } from './panel-visibility-state.ts'
+import { SubagentWidgetDock } from './SubagentWidget.tsx'
+import { SubagentWidgetController, type SubagentWidgetClient, type SubagentWidgetProjection } from './subagent-widget-state.ts'
 
 // Supplied by build-client.mjs inside the ModuleLoader factory, never a global stylesheet.
 declare const __PRESETS_CSS__: string
 declare const __AGY_CSS__: string
 declare const __SETTINGS_CSS__: string
+declare const __WIDGET_CSS__: string
 export const PANEL_ID = 'subagent-presets' as MainPanelId
 export const PANEL_LABEL = '子智能体'
 /** Settings namespace, spelled here rather than imported: client code must not pull a Host module into the browser bundle. */
@@ -43,9 +48,22 @@ interface PanelVisibility {
 
 export type SubagentTab = 'presets' | 'agy'
 
+/** An out-of-band request to show one tab, e.g. the dock jumping to External tasks. */
+export interface TabRequest {
+  readonly tab: SubagentTab
+  readonly seq: number
+}
+
+export interface TabRequestSource {
+  subscribe(listener: () => void): () => void
+  getSnapshot(): TabRequest
+}
+
 export interface SubagentPageProps extends PanelVisibility {
   controller: PresetsController
   agyController: AgyController
+  /** Present in the live registration so an already-mounted panel still switches tabs. */
+  tabRequest?: TabRequestSource
   /** Tab to start on after a conditional re-registration; kept outside the panel so a remount does not lose it. */
   initialActive?: SubagentTab
   /** Reports the active tab back to the registration effect for the next remount. */
@@ -89,6 +107,31 @@ function currentSessionIdOf(ctx: Context & { readonly connection: ConnectionHand
   return rows.find(row => (row.retainedBy.mainView ?? 0) > 0)?.id
 }
 
+/** Validate the browser-safe direct-child projection at the host boundary. */
+function readSubagentCatalog(ctx: Context, sessionId: string): SubagentCatalogEntry[] {
+  const values = ctx.sessions.list.getSnapshot().projectionsBySession[sessionId]?.values as unknown as Record<string, unknown> | undefined
+  const raw = values?.subagentCatalog
+  if (!Array.isArray(raw)) return []
+  const rows: SubagentCatalogEntry[] = []
+  for (const value of raw) {
+    if (value === null || typeof value !== 'object') continue
+    const candidate = value as { id?: unknown; createdAt?: unknown; mode?: unknown; label?: unknown; name?: unknown }
+    if (typeof candidate.id !== 'string' || candidate.id === '') continue
+    if (typeof candidate.createdAt !== 'number' || !Number.isFinite(candidate.createdAt)) continue
+    const label = typeof candidate.label === 'string' ? candidate.label : undefined
+    const name = typeof candidate.name === 'string' ? candidate.name : undefined
+    const base = { id: candidate.id as SubagentCatalogEntry['id'], createdAt: candidate.createdAt }
+    switch (candidate.mode) {
+      case 'one-shot': rows.push({ ...base, mode: 'one-shot', ...label === undefined ? {} : { label } }); break
+      case 'continuable': rows.push({ ...base, mode: 'continuable', label: label ?? '', ...name === undefined ? {} : { name } }); break
+      case 'external': rows.push({ ...base, mode: 'external', ...label === undefined ? {} : { label }, ...name === undefined ? {} : { name } }); break
+      case 'unknown': rows.push({ ...base, mode: 'unknown', ...label === undefined ? {} : { label } }); break
+      default: break
+    }
+  }
+  return rows
+}
+
 /** One page RPC supplies both settlement bodies and the loaded-history window. */
 async function readSettlementPage(ctx: Context & { readonly connection: ConnectionHandle }, sessionId: string): Promise<AgySettlementPage> {
   const request = { address: { kind: 'session', sessionId }, maxMessages: 200 } as Parameters<typeof ctx.remote.session.page>[0]
@@ -101,7 +144,10 @@ async function readSettlementPage(ctx: Context & { readonly connection: Connecti
     if (typeof time === 'number' && Number.isFinite(time) && (earliestTime === null || time < earliestTime)) earliestTime = time
     if (record.event.type !== 'user/message') continue
     const settlement = parseSettlement(record.event.data)
-    if (settlement !== undefined) found.push(settlement)
+    if (settlement !== undefined) found.push({
+      ...settlement,
+      ...typeof time === 'number' && Number.isFinite(time) ? { settledAt: time } : {},
+    })
   }
   return { settlements: found, hasMore: result.value.hasMore, earliestTime }
 }
@@ -114,17 +160,8 @@ function agyClientOf(
   return {
     currentSessionId: () => currentSessionIdOf(ctx),
     catalog(sessionId) {
-      const values = ctx.sessions.list.getSnapshot().projectionsBySession[sessionId]?.values as unknown as Record<string, unknown> | undefined
-      const raw = values?.subagentCatalog
-      if (!Array.isArray(raw)) return []
-      const rows: AgyCatalogRow[] = []
-      for (const value of raw) {
-        if (value === null || typeof value !== 'object') continue
-        const candidate = value as Partial<AgyCatalogRow>
-        if (candidate.mode !== 'external' || typeof candidate.id !== 'string' || typeof candidate.createdAt !== 'number') continue
-        rows.push({ id: candidate.id, createdAt: candidate.createdAt, mode: 'external', label: candidate.label, name: candidate.name })
-      }
-      return rows
+      return readSubagentCatalog(ctx, sessionId).flatMap(row =>
+        row.mode === 'external' ? [{ id: row.id, createdAt: row.createdAt, mode: 'external' as const, label: row.label, name: row.name }] : [])
     },
     async page(sessionId) {
       return readSettlementPage(ctx, sessionId)
@@ -146,8 +183,107 @@ function agyClientOf(
   }
 }
 
+
+/** Resolve a child's recorded model route to the catalog's own display labels. */
+function modelLabelReader(ctx: Context & { readonly connection: ConnectionHandle }) {
+  // `ctx.remote` is `ClientRemote` from @deepseek-ai/dsh-api-gateway, a package
+  // this repo does not depend on: a bare `pnpm install` closure (CI's host-matrix
+  // job builds without the global dsh CLI) makes the member `any`, which erases
+  // the chain's parameter types. Name the method's real type here so the labels
+  // below stay typed against either closure. The read stays lazy: a fixture
+  // Context may carry no `remote` at all until the first projection asks.
+  const catalog = () => (ctx.remote.session.modelCatalog as () => Promise<RemoteResult<ModelCatalog>>)()
+  let loading: Promise<ReadonlyMap<string, { name: string; effort: (id: string | undefined) => string | undefined }>> | undefined
+  const load = () => loading ??= catalog().then(result => {
+    const labels = new Map<string, { name: string; effort: (id: string | undefined) => string | undefined }>()
+    if (!result.ok) return labels
+    for (const group of result.value.groups) {
+      for (const entry of group.models) {
+        const efforts = new Map((entry.reasoning?.efforts ?? []).map(item => [item.id, item.name]))
+        const fallback = entry.reasoning?.defaultEffort
+        labels.set(`${group.id}\u0000${entry.id}`, {
+          name: entry.name,
+          effort: id => {
+            const wanted = id ?? fallback
+            return wanted === undefined ? undefined : efforts.get(wanted) ?? wanted
+          },
+        })
+      }
+    }
+    return labels
+  }).catch(() => new Map<string, { name: string; effort: (id: string | undefined) => string | undefined }>())
+  return async (provider: string, model: string, effortId: string | undefined): Promise<{ model: string; effort?: string }> => {
+    const entry = (await load()).get(`${provider}\u0000${model}`)
+    const effort = entry?.effort(effortId)
+    return { model: entry?.name ?? model, ...effort === undefined ? {} : { effort } }
+  }
+}
+
+function readModelSelection(value: unknown): { provider: string; model: string; reasoningEffort?: string } | undefined {
+  if (value === null || typeof value !== 'object') return undefined
+  const record = value as Record<string, unknown>
+  const candidate: unknown = record.lastUsed ?? record.next
+  if (candidate === null || typeof candidate !== 'object') return undefined
+  const selection = candidate as Record<string, unknown>
+  if (typeof selection.provider !== 'string' || typeof selection.model !== 'string') return undefined
+  return {
+    provider: selection.provider,
+    model: selection.model,
+    ...typeof selection.reasoningEffort === 'string' ? { reasoningEffort: selection.reasoningEffort } : {},
+  }
+}
+
+function readSessionStats(value: unknown): { turns?: number; steps?: number } {
+  if (value === null || typeof value !== 'object') return {}
+  const record = value as Record<string, unknown>
+  const count = (field: string): number | undefined => {
+    const raw = record[field]
+    return typeof raw === 'number' && Number.isFinite(raw) ? raw : undefined
+  }
+  const turns = count('turns')
+  const steps = count('steps')
+  return { ...turns === undefined ? {} : { turns }, ...steps === undefined ? {} : { steps } }
+}
+
+/** One child's model route and whole-log counts, read without opening its history. */
+async function readChildProjection(
+  ctx: Context & { readonly connection: ConnectionHandle },
+  labels: ReturnType<typeof modelLabelReader>,
+  sessionId: string,
+): Promise<SubagentWidgetProjection> {
+  const request = { sessionId } as Parameters<typeof ctx.remote.session.projections>[0]
+  const result = await ctx.remote.session.projections(request)
+  if (!result.ok || result.value === null) return {}
+  const values = result.value.values as unknown as Record<string, unknown>
+  const selection = readModelSelection(values.modelSelection)
+  const stats = readSessionStats(values.sessionStats)
+  return { ...stats, ...selection === undefined ? {} : await labels(selection.provider, selection.model, selection.reasoningEffort) }
+}
+
+/** Adapt the same live session face for the compact widget, without log polling. */
+function widgetClientOf(
+  ctx: Context & { readonly connection: ConnectionHandle },
+  backgroundTimeoutMs: () => number | undefined,
+): SubagentWidgetClient {
+  const labels = modelLabelReader(ctx)
+  return {
+    catalog: sessionId => readSubagentCatalog(ctx, sessionId),
+    projections: sessionId => readChildProjection(ctx, labels, sessionId),
+    session(sessionId) {
+      const row = ctx.sessions.list.getSnapshot().byId[sessionId]
+      return row === undefined ? undefined : { running: row.running, updatedAt: row.updatedAt }
+    },
+    page: sessionId => readSettlementPage(ctx, sessionId),
+    async refresh(sessionId) {
+      await ctx.sessions.refreshProjections(sessionId as Parameters<typeof ctx.sessions.refreshProjections>[0])
+    },
+    backgroundTimeoutMs,
+    subscribe: listener => ctx.sessions.list.subscribe(listener),
+  }
+}
+
 /** Single sidebar entry with two accessible tabs; PresetsPage stays unchanged. */
-export function SubagentPage({ controller, agyController, showPresets, showAgy, language, initialActive, onActiveChange }: SubagentPageProps) {
+export function SubagentPage({ controller, agyController, tabRequest, showPresets, showAgy, language, initialActive, onActiveChange }: SubagentPageProps) {
   type TabKey = SubagentTab
   const resolveActive = (wanted: TabKey): TabKey => {
     if (wanted === 'presets' && !showPresets) return showAgy ? 'agy' : 'presets'
@@ -162,6 +298,20 @@ export function SubagentPage({ controller, agyController, showPresets, showAgy, 
     const next = resolveActive(active)
     if (next !== active) { setActive(next); onActiveChange?.(next) }
   }, [active, showPresets, showAgy])
+  // A dock click can target this panel while it is already mounted: the request
+  // counter (not a boolean) re-fires for repeated clicks on the same tab.
+  const requested = useSyncExternalStore(
+    tabRequest?.subscribe ?? (() => () => {}),
+    tabRequest?.getSnapshot ?? (() => ({ tab: 'presets' as TabKey, seq: 0 })),
+    tabRequest?.getSnapshot ?? (() => ({ tab: 'presets' as TabKey, seq: 0 })),
+  )
+  const requestedSeq = requested.seq
+  useEffect(() => {
+    if (requestedSeq === 0) return
+    const next = resolveActive(requested.tab)
+    setActive(next)
+    onActiveChange?.(next)
+  }, [requestedSeq])
   if (!showPresets && !showAgy) return null
   const t = agyStringsFor(language)
   const tabKeys: TabKey[] = []
@@ -239,6 +389,34 @@ export function apply(ctx: Context & { readonly connection: ConnectionHandle }):
   const fallbackLanguage: Language = browserLanguage?.toLowerCase().startsWith('en') ? 'en' : 'zh'
   let agyBackgroundTimeoutMs: number | undefined
   const agyController = new AgyController(agyClientOf(ctx, () => agyBackgroundTimeoutMs), fallbackLanguage)
+  // One controller per plugin activation: the dock is mounted by the single
+  // Conversation root, and its open/close pair tracks that mount.
+  const widgetController = new SubagentWidgetController(widgetClientOf(ctx, () => agyBackgroundTimeoutMs), fallbackLanguage)
+  // One tab-request source for the whole entry: a seq counter makes a repeated
+  // "show External tasks" click observable, even on an already-mounted panel.
+  let tabRequest: TabRequest = { tab: 'presets', seq: 0 }
+  const tabRequestListeners = new Set<() => void>()
+  const tabRequestSource: TabRequestSource = {
+    subscribe(listener) {
+      tabRequestListeners.add(listener)
+      return () => { tabRequestListeners.delete(listener) }
+    },
+    getSnapshot: () => tabRequest,
+  }
+  const requestTab = (tab: SubagentTab): void => {
+    tabRequest = { tab, seq: tabRequest.seq + 1 }
+    for (const listener of [...tabRequestListeners]) listener()
+  }
+  let openLocalSubagent: ((address: SubagentAddress) => void) | undefined
+  // Optional: a host without the Workspace UI keeps the widget, with details disabled.
+  ctx.inject?.(['uiWorkspace'], (workspaceCtx: Context) => {
+    workspaceCtx.effect(() => {
+      openLocalSubagent = address => (workspaceCtx as unknown as {
+        readonly uiWorkspace: { openSession(target: SubagentAddress): void }
+      }).uiWorkspace.openSession(address)
+      return () => { openLocalSubagent = undefined }
+    }, 'subagent-registry: widget detail navigation')
+  })
   // Bridge from the optional config-form service to the unconditional sidebar
   // effect: notifications are forwarded to every subscriber, so a settings-page
   // toggle resyncs the entry immediately without any shadow visibility state.
@@ -313,6 +491,13 @@ export function apply(ctx: Context & { readonly connection: ConnectionHandle }):
     document.head.append(style)
     return () => { style.remove() }
   }, 'subagent-registry: settings tab style')
+  ctx.effect(() => {
+    const style = document.createElement('style')
+    style.dataset.plugin = '@aiwayds/dsh-subagent-registry:widget'
+    style.textContent = __WIDGET_CSS__
+    document.head.append(style)
+    return () => { style.remove(); widgetController.dispose() }
+  }, 'subagent-registry: widget style and controller')
 
   ctx.effect(() => {
     let disposed = false
@@ -336,7 +521,7 @@ export function apply(ctx: Context & { readonly connection: ConnectionHandle }):
       const disposeMain = ctx.slots.inject('main', () => ctx.slots.register({
         name: 'main', key: PANEL_ID,
         inject: () => ({
-          controller, agyController,
+          controller, agyController, tabRequest: tabRequestSource,
           showPresets: visibility.showPresets, showAgy: visibility.showAgy, language: visibility.language,
           initialActive: activeTab,
           onActiveChange: (tab: SubagentTab) => { activeTab = tab },
@@ -347,6 +532,23 @@ export function apply(ctx: Context & { readonly connection: ConnectionHandle }):
         name: 'sidebar.panellist', id: PANEL_ID, label: PANEL_LABEL, order: 50,
       }, SubagentIcon))
       if (typeof disposeSidebar === 'function') disposers.push(disposeSidebar)
+      // Wrapped: a host that never declares the composer dock must lose only this
+      // widget, never the manager page or the sidebar entry beside it.
+      const disposeWidget = ctx.slots.inject('conversation.input.dock', () => { try { return ctx.slots.register({
+        name: 'conversation.input.dock', id: 'subagent-status', order: 6,
+        inject: () => ({
+          controller: widgetController,
+          canOpenLocal: () => openLocalSubagent !== undefined,
+          openLocal: (address: SubagentAddress) => { openLocalSubagent?.(address) },
+          canOpenAgy: () => visibility.showAgy,
+          openAgy: () => {
+            activeTab = 'agy'
+            requestTab('agy')
+            ctx.layout.selectPanel(PANEL_ID)
+          },
+        }),
+      }, SubagentWidgetDock) } catch { return undefined } })
+      if (typeof disposeWidget === 'function') disposers.push(disposeWidget)
       registered = true
       appliedKey = keyOf(visibility)
     }
@@ -367,6 +569,8 @@ export function apply(ctx: Context & { readonly connection: ConnectionHandle }):
       const suppliedLanguage = value.language
       const language = suppliedLanguage && (LANGUAGES as readonly string[]).includes(suppliedLanguage) ? suppliedLanguage : fallbackLanguage
       agyController.setLanguage(language)
+      widgetController.setLanguage(language)
+      widgetController.setMaxRows(value.widgetMaxRows)
       return {
         showPresets: value.sidebar?.presets !== false,
         showAgy: value.sidebar?.agy !== false,

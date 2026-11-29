@@ -33,6 +33,7 @@ import type { SessionId } from '@deepseek-ai/dsh-session'
 import type { SkillCandidate, SkillDefinition, SkillProvider } from '@deepseek-ai/dsh-skill'
 import type { SubprocessHandle, SubprocessSpawnSpec } from '@deepseek-ai/dsh-subprocess'
 import type { Language } from './preset-contract.ts'
+import { SUBAGENT_WIDGET_MAX_ROWS_DEFAULT, SUBAGENT_WIDGET_ROW_MAX, SUBAGENT_WIDGET_ROW_MIN, normalizeWidgetMaxRows } from './preset-contract.ts'
 import { createUserMessage } from '@deepseek-ai/dsh-llm'
 import { asVolatileRef, type VolatileRef } from './ptc/config.ts'
 import { ACP_CODES, classifyAcpError } from './acp/errors.ts'
@@ -246,7 +247,8 @@ export const inject = ['tools', 'subagents', 'agents', 'skills', 'systemPrompt']
  * (`roundCapGrace`, default `7`), and the Subagents-tab visibility switch
  * (`hidePresetsEntry`, default `false`) are volatile. Agent-switch values stay
  * schema-wide; strict value validation belongs to the switch-set RPC and the
- * read-side normalizer. Twenty-eight keys in total.
+ * read-side normalizer. `widgetMaxRows` (volatile, default `3`, 1–10) caps the
+ * in-conversation dock's rows. Twenty-nine keys in total.
  */
 const AgentSwitch = z.object({
   model: z.string().description('Non-empty provider/model route; strict validation occurs in switch-set RPC.'),
@@ -285,6 +287,8 @@ export const Config = z.object({
   agyHandshakeTimeoutMs: z.natural().min(1).default(20000).description('Timeout in milliseconds for the agy ACP handshake.').volatile(),
   agyMaxConcurrent: z.natural().min(1).default(1).description('Maximum number of concurrent agy runs.').volatile(),
   hideAgyEntry: z.boolean().default(false).description('Hide the External tasks tab; host-owned entries are unaffected.').volatile(),
+  widgetMaxRows: z.natural().min(SUBAGENT_WIDGET_ROW_MIN).max(SUBAGENT_WIDGET_ROW_MAX).default(SUBAGENT_WIDGET_MAX_ROWS_DEFAULT)
+    .description('Maximum subagent rows the in-conversation dock shows before the +N overflow line.').volatile(),
 })
 
 /** The host subprocess seam shape this plugin touches (structural, no hard import). */
@@ -648,6 +652,7 @@ export function apply(ctx: Context, config: RunAgentConfig): void {
     // Both tabs read their hide switches live (oldfox P0-1: hidePresetsEntry
     // was a server-side dead key — the presets tab stayed advertised even when
     // the switch hid it).
+    getWidgetMaxRows: () => normalizeWidgetMaxRows(asVolatileRef(agyRaw.widgetMaxRows as number | VolatileRef<number> | undefined).get()),
     isPresetsTabVisible: () => !(asVolatileRef(agyRaw.hidePresetsEntry as boolean | VolatileRef<boolean>).get() === true),
     isAgyTabVisible: () => !(asVolatileRef(agyRaw.hideAgyEntry as boolean | VolatileRef<boolean>).get() === true),
   }

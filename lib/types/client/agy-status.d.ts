@@ -19,6 +19,10 @@ export interface AgyCatalogRow {
 export interface AgySettlement {
     readonly senderSessionId: string;
     readonly stopReason?: string;
+    /** Durable event time of the parent notice, when supplied by the history adapter. */
+    readonly settledAt?: number;
+    /** First text block: the host's one-line settlement summary. */
+    readonly summary?: string;
     /**
      * Text blocks after the summary block, in original order. Includes partial
      * output, the closing-message marker and diagnostic; this module does not
