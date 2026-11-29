@@ -190,8 +190,9 @@ function modelLabelReader(ctx: Context & { readonly connection: ConnectionHandle
   // this repo does not depend on: a bare `pnpm install` closure (CI's host-matrix
   // job builds without the global dsh CLI) makes the member `any`, which erases
   // the chain's parameter types. Name the method's real type here so the labels
-  // below stay typed against either closure.
-  const catalog = ctx.remote.session.modelCatalog as () => Promise<RemoteResult<ModelCatalog>>
+  // below stay typed against either closure. The read stays lazy: a fixture
+  // Context may carry no `remote` at all until the first projection asks.
+  const catalog = () => (ctx.remote.session.modelCatalog as () => Promise<RemoteResult<ModelCatalog>>)()
   let loading: Promise<ReadonlyMap<string, { name: string; effort: (id: string | undefined) => string | undefined }>> | undefined
   const load = () => loading ??= catalog().then(result => {
     const labels = new Map<string, { name: string; effort: (id: string | undefined) => string | undefined }>()
