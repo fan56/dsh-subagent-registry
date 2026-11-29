@@ -30,7 +30,7 @@ export interface SubagentWidgetRow {
     readonly createdAt: number;
     /** End time for settled rows; last evidence time for unknown rows. */
     readonly evidenceAt: number;
-    /** Running rows never expire; ended/unknown rows disappear after one minute. */
+    /** Running rows never expire; a settled row lingers only a few seconds. */
     readonly expiresAt?: number;
 }
 export interface SubagentWidgetReduction {
@@ -41,7 +41,12 @@ export interface SubagentWidgetReduction {
 }
 /** Default cap; the dock passes the configured value (clamped by the caller). */
 export declare const SUBAGENT_WIDGET_MAX_ROWS = 3;
-export declare const SUBAGENT_WIDGET_RETENTION_MS = 60000;
+/**
+ * How long a row that is no longer running stays visible after its evidence.
+ * The dock answers "what is running right now", so a finished child is shown
+ * just long enough to register ("it ended"), then it leaves the composer alone.
+ */
+export declare const SUBAGENT_WIDGET_ENDED_LINGER_MS = 5000;
 /**
  * Fold direct children, session status and durable settlement notices.
  *

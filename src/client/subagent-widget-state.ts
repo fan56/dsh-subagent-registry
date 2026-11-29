@@ -5,8 +5,8 @@ import { normalizeWidgetMaxRows } from '../preset-contract.ts'
 import type { AgySettlement } from './agy-status.ts'
 import type { AgySettlementPage } from './agy-state.ts'
 import {
+  SUBAGENT_WIDGET_ENDED_LINGER_MS,
   SUBAGENT_WIDGET_MAX_ROWS,
-  SUBAGENT_WIDGET_RETENTION_MS,
   reduceSubagentWidget,
   type SubagentSessionFact,
   type SubagentWidgetRow,
@@ -266,8 +266,8 @@ export class SubagentWidgetController {
    * A local child that stopped running without a settlement yet: only the history
    * page can prove it ended. The Host neither bumps the parent's `updatedAt` when
    * a settlement notice lands nor reports a trustworthy child `updatedAt`, so the
-   * window runs from the stop this controller observed; after one retention window
-   * an unprovable row stops asking.
+   * window runs from the stop this controller observed. It ends with the row
+   * itself: once the linger is over there is nothing left to label.
    */
   private proofPending(
     catalog: readonly SubagentCatalogEntry[] | undefined = this.lastCatalog,
@@ -280,7 +280,7 @@ export class SubagentWidgetController {
       if (fact === undefined || fact.running === true) continue
       if (this.settlements.has(row.id)) continue
       const stoppedAt = this.stoppedAt.get(row.id)
-      if (stoppedAt !== undefined && now < stoppedAt + SUBAGENT_WIDGET_RETENTION_MS) return true
+      if (stoppedAt !== undefined && now < stoppedAt + SUBAGENT_WIDGET_ENDED_LINGER_MS) return true
     }
     return false
   }
@@ -331,17 +331,17 @@ export class SubagentWidgetController {
 
   private repaint(): void {
     if (!this.active) return
-    if (this.now() - this.lastPageAttemptAt >= PAGE_MIN_INTERVAL_MS
+    const now = this.now()
+    // Age the rows first: a settled row's short linger must end on time even when
+    // this tick also owes the history page a read.
+    if (this.sessionId !== undefined && this.lastCatalog !== undefined && this.snapshot.rows.length > 0) {
+      this.reduce(now)
+      this.hydrate()
+    }
+    if (now - this.lastPageAttemptAt >= PAGE_MIN_INTERVAL_MS
       && (this.pendingSoftPage || this.proofPending())) {
       void this.load(false)
-      return
     }
-    if (this.sessionId === undefined || this.lastCatalog === undefined) return
-    // Nothing to age while the dock is empty or every card is running with no
-    // expiring evidence: skip the publish entirely.
-    if (this.snapshot.rows.length === 0) return
-    this.reduce(this.now())
-    this.hydrate()
   }
 
   load(withRefresh: boolean): Promise<void> {

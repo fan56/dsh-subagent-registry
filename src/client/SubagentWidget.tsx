@@ -28,9 +28,19 @@ export function formatDuration(milliseconds: number): string {
 }
 
 function dotState(status: SubagentWidgetStatus): StateDotState {
+  // Running rows spin through the host primitive's animation; a finished run is
+  // not a state change to animate but a result, so it gets a check mark instead.
   if (status === 'running') return 'ongoing'
-  if (status === 'ended') return 'done'
   return 'idle'
+}
+
+/** A 12px result mark for settled rows: the glyph slot's answer, not another dot. */
+function CheckGlyph() {
+  return (
+    <svg className={css.check} viewBox="0 0 12 12" width="12" height="12" aria-hidden="true" focusable="false">
+      <path d="M2.5 6.4 5 8.9 9.6 3.5" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round" />
+    </svg>
+  )
 }
 
 /** A finished run's duration is frozen; only live rows keep counting. */
@@ -101,7 +111,7 @@ export function SubagentWidgetDock({
                 onClick={open}
               >
                 <span className={css.glyph} aria-hidden="true">
-                  <StateDot state={dotState(row.status)} />
+                  {row.status === 'ended' ? <CheckGlyph /> : <StateDot state={dotState(row.status)} />}
                 </span>
                 <span className={css.identity}>
                   <span className={css.rowTitle}>{row.title}</span>

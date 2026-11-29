@@ -94,8 +94,8 @@ export declare class SubagentWidgetController {
      * A local child that stopped running without a settlement yet: only the history
      * page can prove it ended. The Host neither bumps the parent's `updatedAt` when
      * a settlement notice lands nor reports a trustworthy child `updatedAt`, so the
-     * window runs from the stop this controller observed; after one retention window
-     * an unprovable row stops asking.
+     * window runs from the stop this controller observed. It ends with the row
+     * itself: once the linger is over there is nothing left to label.
      */
     private proofPending;
     /**

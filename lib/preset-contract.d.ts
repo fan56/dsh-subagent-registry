@@ -81,7 +81,15 @@ export interface SubagentList extends PresetList {
         presets?: unknown;
         agy?: unknown;
     };
+    /** Live row cap for the in-conversation dock; see {@link normalizeWidgetMaxRows}. */
+    widgetMaxRows?: unknown;
 }
+/** Bounds of the dock row cap, shared by the config schema, the RPC and the widget. */
+export declare const SUBAGENT_WIDGET_ROW_MIN = 1;
+export declare const SUBAGENT_WIDGET_ROW_MAX = 10;
+export declare const SUBAGENT_WIDGET_MAX_ROWS_DEFAULT = 3;
+/** Clamp any config/RPC value into the dock's row-cap range; junk falls back to the default. */
+export declare function normalizeWidgetMaxRows(value: unknown): number;
 export interface SavePreset {
     id: string;
     /** null creates a file; a read revision updates that exact file. */

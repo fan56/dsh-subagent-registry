@@ -102,6 +102,12 @@
   height: 18px;
 }
 
+/* Settled rows replace the spinner slot with a result mark in the success tone. */
+.check {
+  display: block;
+  color: var(--dsw-alias-state-success-primary, var(--dsw-alias-brand-primary));
+}
+
 .identity {
   display: flex;
   align-items: baseline;

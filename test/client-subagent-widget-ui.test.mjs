@@ -1,5 +1,5 @@
-// Rendered-dock checks for the compact subagent widget: rows, statuses, cap,
-// expiry labels, disabled details and the empty state.
+// Rendered-dock checks for the compact subagent widget: rows, statuses, glyphs,
+// cap, disabled details and the empty state.
 // Run: node --experimental-strip-types test/client-subagent-widget-ui.test.mjs
 import assert from 'node:assert/strict'
 import { build } from 'esbuild'
@@ -89,8 +89,9 @@ assert.ok(text.includes('Hy4 flash Free · high'), 'the model route renders besi
 assert.ok(text.includes('2 turns · 7 steps'), 'turn and step counts render on the same line')
 assert.equal(text.filter(value => value === 'Running').length, 1, 'status is labelled once per row')
 assert.ok(text.includes('Running') && text.includes('Ended'))
-assert.ok(nodes.some(node => node.type === 'StateDot' && node.props.state === 'ongoing'))
-assert.ok(nodes.some(node => node.type === 'StateDot' && node.props.state === 'done'))
+assert.ok(nodes.some(node => node.type === 'StateDot' && node.props.state === 'ongoing'), 'a running row spins in the glyph slot')
+assert.ok(nodes.some(node => node.type === 'svg' && node.props.viewBox === '0 0 12 12'), 'an ended row replaces the spinner with a check')
+assert.ok(!nodes.some(node => node.type === 'StateDot' && node.props.state === 'done'), 'no finished dot where the check belongs')
 
 // External agy rows open the agy panel; unavailable local details disable the card.
 props.opened = false

@@ -228,7 +228,10 @@ totals on the ended row.
   `subagentTiming.lastTurnCompleted` counts as a settlement (a continuable child
   is idle between turns), so without evidence the card says "unknown" rather
   than claiming "ended".
-- Running cards persist; ended and unknown cards disappear **one minute** after
+- The glyph leads each row: a running child spins a ring (the host
+  `StateDot` ongoing motion, honouring `prefers-reduced-motion`), a settled child
+  shows a check mark, and "unknown" keeps the neutral dot.
+- Running cards persist; ended and unknown cards disappear **five seconds** after
   their last evidence, and the dock renders nothing once no card remains. An
   "unknown" row needs real evidence — the child's own `updatedAt`, or the moment
   this dock watched it stop running — so a child that stopped hours ago with a

@@ -34,7 +34,7 @@ export interface SubagentWidgetRow {
   readonly createdAt: number
   /** End time for settled rows; last evidence time for unknown rows. */
   readonly evidenceAt: number
-  /** Running rows never expire; ended/unknown rows disappear after one minute. */
+  /** Running rows never expire; a settled row lingers only a few seconds. */
   readonly expiresAt?: number
 }
 
@@ -47,7 +47,12 @@ export interface SubagentWidgetReduction {
 
 /** Default cap; the dock passes the configured value (clamped by the caller). */
 export const SUBAGENT_WIDGET_MAX_ROWS = SUBAGENT_WIDGET_MAX_ROWS_DEFAULT
-export const SUBAGENT_WIDGET_RETENTION_MS = 60_000
+/**
+ * How long a row that is no longer running stays visible after its evidence.
+ * The dock answers "what is running right now", so a finished child is shown
+ * just long enough to register ("it ended"), then it leaves the composer alone.
+ */
+export const SUBAGENT_WIDGET_ENDED_LINGER_MS = 5_000
 
 function finiteTime(value: number | undefined): number | undefined {
   return typeof value === 'number' && Number.isFinite(value) ? value : undefined
@@ -129,7 +134,7 @@ export function reduceSubagentWidget(
       if (evidenceAt === 0) continue
     }
 
-    const expiresAt = status === 'running' ? undefined : evidenceAt + SUBAGENT_WIDGET_RETENTION_MS
+    const expiresAt = status === 'running' ? undefined : evidenceAt + SUBAGENT_WIDGET_ENDED_LINGER_MS
     if (expiresAt !== undefined && now >= expiresAt) continue
     const title = ('name' in row ? row.name : undefined) || row.label || row.id
     // A settlement summary describes the ENDED run only; a resumed child must

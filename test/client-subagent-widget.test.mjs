@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import {
-  SUBAGENT_WIDGET_MAX_ROWS, SUBAGENT_WIDGET_RETENTION_MS, reduceSubagentWidget,
+  SUBAGENT_WIDGET_ENDED_LINGER_MS, SUBAGENT_WIDGET_MAX_ROWS, reduceSubagentWidget,
 } from '../src/client/subagent-widget-status.ts'
 import { SubagentWidgetController } from '../src/client/subagent-widget-state.ts'
 import { AGY_STALE_GRACE_MS } from '../src/client/agy-status.ts'
@@ -19,9 +19,9 @@ let reduced = reduceSubagentWidget(
   {
     running: { running: true, updatedAt: NOW - 100 },
     idle: { running: false, updatedAt: NOW - 2_000 },
-    settled: { running: false, updatedAt: NOW - 5_000 },
+    settled: { running: false, updatedAt: NOW - 4_000 },
   },
-  [settlement('settled', NOW - 5_000, 'result summary')],
+  [settlement('settled', NOW - 3_000, 'result summary')],
   NOW,
 )
 assert.deepEqual(reduced.rows.map(row => [row.id, row.status]), [
@@ -37,12 +37,12 @@ assert.equal(reduced.totalCount, 3)
 reduced = reduceSubagentWidget(
   [local('child')],
   { child: { running: false, updatedAt: NOW - 1_000 } },
-  [settlement('child', NOW - 5_000)],
+  [settlement('child', NOW - 4_000)],
   NOW,
 )
 assert.equal(reduced.rows[0].status, 'unknown')
 
-// Ended and unknown cards expire after one minute; running cards do not.
+// Every non-running card expires after the linger; running cards do not.
 reduced = reduceSubagentWidget(
   [local('running'), local('settled'), local('idle')],
   {
@@ -51,7 +51,7 @@ reduced = reduceSubagentWidget(
     idle: { running: false, updatedAt: NOW - 2_000 },
   },
   [settlement('settled', NOW - 2_000)],
-  NOW + SUBAGENT_WIDGET_RETENTION_MS,
+  NOW + SUBAGENT_WIDGET_ENDED_LINGER_MS,
 )
 assert.deepEqual(reduced.rows.map(row => row.id), ['running'])
 
@@ -66,7 +66,7 @@ reduced = reduceSubagentWidget(
   new Map([['projected', NOW - 1_000]]),
 )
 assert.deepEqual(reduced.rows.map(row => [row.id, row.status]), [['projected', 'unknown']])
-assert.equal(reduced.rows[0].expiresAt, NOW - 1_000 + SUBAGENT_WIDGET_RETENTION_MS)
+assert.equal(reduced.rows[0].expiresAt, NOW - 1_000 + SUBAGENT_WIDGET_ENDED_LINGER_MS)
 
 // External rows use the caller deadline, then settle explicitly when a notice arrives.
 const timeout = 600_000
@@ -233,20 +233,18 @@ controller.dispose()
   assert.equal(pageCalls, 2, 'the stop edge reads the page once')
   assert.equal(blocked.getSnapshot().rows[0]?.status, 'unknown')
 
-  // Still inside the window: the tick keeps asking, throttled to one page per 3 s.
-  clock += 4_000
+  // Still inside the linger: the tick keeps asking, throttled to one page per 3 s.
+  clock += 2_000
   await blocked.load(false)
-  assert.equal(pageCalls, 3, 'the retry is still armed inside the window')
-  clock += 3_000
+  assert.equal(pageCalls, 2, 'the retry waits out the 3 s throttle')
+  clock += 2_000
   await blocked.load(false)
-  assert.equal(pageCalls, 4)
+  assert.equal(pageCalls, 3, 'the retry is armed inside the linger')
 
-  // Window over with no notice: the row has expired and the controller stops.
-  clock += SUBAGENT_WIDGET_RETENTION_MS
+  // Linger over with no notice: the row is gone and the controller stops asking.
+  clock += 2_000
   await blocked.load(false)
-  clock += SUBAGENT_WIDGET_RETENTION_MS
-  await blocked.load(false)
-  assert.equal(pageCalls, 4, 'an unprovable row stops asking after the retention window')
+  assert.equal(pageCalls, 3, 'an unprovable row stops asking once its linger ends')
   assert.deepEqual(blocked.getSnapshot().rows, [])
   blocked.dispose()
 }
@@ -414,18 +412,33 @@ controller.dispose()
   assert.equal(reduced.totalCount, 0)
   reduced = reduceSubagentWidget(
     [local('recent')],
-    { recent: { running: false, updatedAt: NOW - 30_000 } },
+    { recent: { running: false, updatedAt: NOW - 2_000 } },
     [],
     NOW,
   )
   assert.equal(reduced.rows[0]?.status, 'unknown', 'a real updatedAt inside the window still shows')
   reduced = reduceSubagentWidget(
     [local('stale')],
-    { stale: { running: false, updatedAt: NOW - SUBAGENT_WIDGET_RETENTION_MS - 1 } },
+    { stale: { running: false, updatedAt: NOW - SUBAGENT_WIDGET_ENDED_LINGER_MS - 1 } },
     [],
     NOW,
   )
   assert.deepEqual(reduced.rows, [], 'a stale updatedAt expired long ago')
+}
+
+// A settled row leaves the dock five seconds after it ended — the dock reports
+// what is running now, so the finished row only stays long enough to be read.
+{
+  const settledAt = NOW - 2_000
+  const settledInput = { gone: { running: false, updatedAt: settledAt - 100 } }
+  reduced = reduceSubagentWidget([local('gone')], settledInput, [settlement('gone', settledAt)], settledAt + SUBAGENT_WIDGET_ENDED_LINGER_MS - 1)
+  assert.deepEqual(reduced.rows.map(row => [row.id, row.status]), [['gone', 'ended']], 'visible just before the linger ends')
+  reduced = reduceSubagentWidget([local('gone')], settledInput, [settlement('gone', settledAt)], settledAt + SUBAGENT_WIDGET_ENDED_LINGER_MS)
+  assert.deepEqual(reduced.rows, [], 'gone exactly five seconds after it ended')
+  // A child that settled before the dock mounted has nothing to report.
+  reduced = reduceSubagentWidget([local('earlier')], { earlier: { running: false, updatedAt: NOW - 60_000 } }, [settlement('earlier', NOW - 60_000)], NOW)
+  assert.deepEqual(reduced.rows, [], 'history is not resurrected as a row')
+  assert.equal(SUBAGENT_WIDGET_ENDED_LINGER_MS, 5_000, 'the dock keeps a finished row for five seconds')
 }
 
 // Controller mount: history stays hidden, but a run the dock watches still ends.
@@ -445,14 +458,14 @@ controller.dispose()
   await mounted.load(true)
   assert.deepEqual(mounted.getSnapshot().rows.map(row => row.id), ['fresh'], 'an old idle child never mounts as a row')
 
-  // The watched child stops without a settlement: one minute of "unknown", then gone.
+  // The watched child stops without a settlement: a moment of "unknown", then gone.
   state.set('fresh', { running: false, updatedAt: 0 })
   clock += 1_000
   await mounted.load(false)
   assert.equal(mounted.getSnapshot().rows[0]?.status, 'unknown')
-  clock += SUBAGENT_WIDGET_RETENTION_MS + 1
+  clock += SUBAGENT_WIDGET_ENDED_LINGER_MS + 1
   await mounted.load(false)
-  assert.deepEqual(mounted.getSnapshot().rows, [], 'the unknown row expires one minute after the observed stop')
+  assert.deepEqual(mounted.getSnapshot().rows, [], 'the unknown row expires after its short linger')
   mounted.dispose()
 }
 
