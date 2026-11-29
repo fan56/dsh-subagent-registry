@@ -27,7 +27,9 @@ let reduced = reduceSubagentWidget(
 assert.deepEqual(reduced.rows.map(row => [row.id, row.status]), [
   ['running', 'running'], ['settled', 'ended'], ['idle', 'unknown'],
 ])
-assert.equal(reduced.rows.find(row => row.id === 'settled').detail, 'result summary')
+// The host's local settlement text is fixed boilerplate ("… finished and will do
+// no further work …"), so a local ended card keeps its roster label instead.
+assert.equal(reduced.rows.find(row => row.id === 'settled').detail, undefined)
 assert.equal(reduced.runningCount, 1)
 assert.equal(reduced.totalCount, 3)
 
@@ -61,6 +63,7 @@ reduced = reduceSubagentWidget([external('stale', staleCreatedAt), external('fre
 assert.deepEqual(reduced.rows.map(row => [row.id, row.status]), [['fresh', 'running'], ['stale', 'unknown']])
 reduced = reduceSubagentWidget([external('stale', staleCreatedAt)], {}, [settlement('stale', NOW - 10)], NOW, timeout)
 assert.equal(reduced.rows[0].status, 'ended')
+assert.equal(reduced.rows[0].detail, 'done', 'an external task keeps its notice summary')
 
 // Five visible cards maximum; running rows win and the header counts include hidden rows.
 const many = Array.from({ length: 8 }, (_, index) => local(`child-${index}`, NOW - index))
@@ -138,8 +141,48 @@ controller.dispose()
   await throttled.load(false)
   assert.equal(pageCalls, 2, 'the deferred page read is not dropped')
   assert.equal(throttled.getSnapshot().rows.find(row => row.id === 'b').status, 'ended')
-  assert.equal(throttled.getSnapshot().rows.find(row => row.id === 'b').detail, 'late result')
   throttled.dispose()
+}
+
+// Regression: the host does not bump the parent's `updatedAt` when a child settles,
+// so the child's own running -> stopped edge must trigger the proof read.
+{
+  let clock = NOW
+  let pageCalls = 0
+  const parentUpdatedAt = NOW
+  const rows = new Map([['c', { running: true, updatedAt: NOW - 10 }]])
+  const flip = new SubagentWidgetController({
+    catalog: () => [local('c')],
+    session: id => id === 'parent' ? { running: true, updatedAt: parentUpdatedAt } : rows.get(id),
+    refresh: async () => {},
+    page: async () => {
+      pageCalls += 1
+      return {
+        settlements: pageCalls === 1 ? [] : [settlement('c', clock - 1, 'flip result')],
+        hasMore: false,
+        earliestTime: clock - 100,
+      }
+    },
+    backgroundTimeoutMs: () => timeout,
+    subscribe: () => () => {},
+  }, 'en', () => clock)
+  flip.setSession('parent')
+  await flip.load(true)
+  assert.equal(pageCalls, 1)
+  assert.equal(flip.getSnapshot().rows[0].status, 'running')
+
+  // Only the child's own status moved: no parent update, no catalog change.
+  clock += 20_000
+  rows.set('c', { running: false, updatedAt: NOW - 10 })
+  await flip.load(false)
+  assert.equal(pageCalls, 2, 'a stopped child re-reads the page without a parent update')
+  assert.equal(flip.getSnapshot().rows[0].status, 'ended')
+
+  // Unprovable rows stop paging once the card has expired instead of polling forever.
+  clock += SUBAGENT_WIDGET_RETENTION_MS + 1_000
+  await flip.load(false)
+  assert.equal(pageCalls, 2, 'an expired row stops asking for proof')
+  flip.dispose()
 }
 
 console.log('client-subagent-widget: PASS — conservative settlement, expiry, external timeout, cap, counts and controller reads')

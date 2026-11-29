@@ -4,6 +4,7 @@ import type { Language } from '../preset-contract.ts'
 import type { AgySettlement } from './agy-status.ts'
 import type { AgySettlementPage } from './agy-state.ts'
 import {
+  SUBAGENT_WIDGET_RETENTION_MS,
   reduceSubagentWidget,
   type SubagentSessionFact,
   type SubagentWidgetRow,
@@ -172,9 +173,31 @@ export class SubagentWidgetController {
     this.publish(next)
   }
 
+  /**
+   * A local child that stopped running without a settlement yet: only the history
+   * page can prove it ended. The host does not bump the parent's `updatedAt` when
+   * a settlement notice lands, so this edge (and a still-listed unknown row) is
+   * the only signal the controller gets; retrying stops when the row expires.
+   */
+  private proofPending(
+    catalog: readonly SubagentCatalogEntry[] | undefined = this.lastCatalog,
+    facts: Readonly<Record<string, SubagentSessionFact | undefined>> = this.lastSessions,
+  ): boolean {
+    if (catalog === undefined) return false
+    for (const row of catalog) {
+      const fact = facts[row.id]
+      if (fact === undefined || fact.running === true) continue
+      if (this.settlements.has(row.id)) continue
+      if (this.now() < fact.updatedAt + SUBAGENT_WIDGET_RETENTION_MS) return true
+      if (this.snapshot.rows.some(visible => visible.id === row.id)) return true
+    }
+    return false
+  }
+
   private repaint(): void {
     if (!this.active) return
-    if (this.pendingSoftPage && this.now() - this.lastPageReadAt >= PAGE_MIN_INTERVAL_MS) {
+    if (this.now() - this.lastPageReadAt >= PAGE_MIN_INTERVAL_MS
+      && (this.pendingSoftPage || this.proofPending())) {
       void this.load(false)
       return
     }
@@ -206,7 +229,7 @@ export class SubagentWidgetController {
         if (parentUpdatedAt !== this.lastParentUpdatedAt) this.pendingSoftPage = true
         const shouldPage = this.pageLoadedSession !== sessionId
           || this.lastCatalogKey !== nextCatalogKey
-          || this.pendingSoftPage && now - this.lastPageReadAt >= PAGE_MIN_INTERVAL_MS
+          || (this.pendingSoftPage || this.proofPending(catalog, facts)) && now - this.lastPageReadAt >= PAGE_MIN_INTERVAL_MS
         let error = this.snapshot.error
         if (shouldPage) {
           try {

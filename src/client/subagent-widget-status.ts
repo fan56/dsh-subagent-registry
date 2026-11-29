@@ -112,9 +112,13 @@ export function reduceSubagentWidget(
     if (expiresAt !== undefined && now >= expiresAt) continue
     const title = ('name' in row ? row.name : undefined) || row.label || row.id
     // A settlement summary describes the ENDED run only; a resumed child must
-    // not show its previous round's result as live detail.
+    // not show its previous round's result as live detail. Local children carry
+    // the host's fixed "… finished and will do no further work …" sentence in that
+    // slot, which is boilerplate in whichever language the UI is not, so only an
+    // external (agy) task keeps its notice text as the second line.
+    const summary = row.mode === 'external' ? settlement?.summary : undefined
     const detail = status === 'ended'
-      ? settlement?.summary ?? (row.label !== undefined && row.label !== title ? row.label : undefined)
+      ? summary ?? (row.label !== undefined && row.label !== title ? row.label : undefined)
       : row.label !== undefined && row.label !== title ? row.label : undefined
     visible.push({ id: row.id, title, detail, mode: row.mode, status, createdAt: row.createdAt, evidenceAt, expiresAt })
   }

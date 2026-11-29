@@ -57,6 +57,13 @@ export declare class SubagentWidgetController {
     private factsOf;
     private timeoutMs;
     private reduce;
+    /**
+     * A local child that stopped running without a settlement yet: only the history
+     * page can prove it ended. The host does not bump the parent's `updatedAt` when
+     * a settlement notice lands, so this edge (and a still-listed unknown row) is
+     * the only signal the controller gets; retrying stops when the row expires.
+     */
+    private proofPending;
     private repaint;
     load(withRefresh: boolean): Promise<void>;
 }

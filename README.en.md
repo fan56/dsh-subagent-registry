@@ -211,9 +211,9 @@ rows show "unknown".
 
 Beside the manager page there is a compact dock pinned **above the composer**
 (the same dock area as the todo panel, right below it). It lists only the current
-Session's **direct children**, one two-line card each: name plus a summary
-(settlement summary, latest activity, or a time hint), with status and elapsed
-time on the right.
+Session's **direct children**, one two-line card each: name plus a detail line
+(a local child shows its roster label, an `external` agy task its settlement
+summary), with status and elapsed time on the right.
 
 - Three states only: **running / ended / unknown**. Neither `running=false` nor
   `subagentTiming.lastTurnCompleted` counts as a settlement (a continuable child
