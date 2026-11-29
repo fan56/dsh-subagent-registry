@@ -4,7 +4,7 @@ import type { MainPanelId } from '@deepseek-ai/dsh-client-ui-layout/client'
 import type {} from '@deepseek-ai/dsh-client-ui-sidebar/client'
 import type {} from '@deepseek-ai/dsh-client-ui-renderer/client'
 import type { ConnectionHandle } from '@deepseek-ai/dsh-client-connection/client'
-import type {} from '@deepseek-ai/dsh-api-remotes/client'
+import type { ModelCatalog, RemoteResult } from '@deepseek-ai/dsh-api-remotes/client'
 import type {} from '@deepseek-ai/dsh-api-session-controller/client'
 import type { SubagentAddress, SubagentCatalogEntry } from '@deepseek-ai/dsh-subagent/client'
 // Type-only: pulls the SlotMap entry for `settings.plugins.tab` and the
@@ -186,8 +186,14 @@ function agyClientOf(
 
 /** Resolve a child's recorded model route to the catalog's own display labels. */
 function modelLabelReader(ctx: Context & { readonly connection: ConnectionHandle }) {
+  // `ctx.remote` is `ClientRemote` from @deepseek-ai/dsh-api-gateway, a package
+  // this repo does not depend on: a bare `pnpm install` closure (CI's host-matrix
+  // job builds without the global dsh CLI) makes the member `any`, which erases
+  // the chain's parameter types. Name the method's real type here so the labels
+  // below stay typed against either closure.
+  const catalog = ctx.remote.session.modelCatalog as () => Promise<RemoteResult<ModelCatalog>>
   let loading: Promise<ReadonlyMap<string, { name: string; effort: (id: string | undefined) => string | undefined }>> | undefined
-  const load = () => loading ??= ctx.remote.session.modelCatalog().then(result => {
+  const load = () => loading ??= catalog().then(result => {
     const labels = new Map<string, { name: string; effort: (id: string | undefined) => string | undefined }>()
     if (!result.ok) return labels
     for (const group of result.value.groups) {
