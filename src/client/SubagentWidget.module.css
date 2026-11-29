@@ -1,4 +1,4 @@
-/* Compact todo-like dock. Only host theme tokens; light/dark follow the shell. */
+/* One-line dock rows. Only host theme tokens; light/dark follow the shell. */
 .root {
   box-sizing: border-box;
   flex: none;
@@ -31,21 +31,21 @@
 .body {
   display: flex;
   flex-direction: column;
-  gap: 8px;
-  padding: 6px 12px 10px;
+  gap: 3px;
+  padding: 4px 10px 6px;
 }
 
 .header {
   display: flex;
   align-items: center;
-  gap: 10px;
+  gap: 8px;
   min-width: 0;
 }
 
 .title {
   flex: none;
-  font-size: 13px;
-  line-height: 24px;
+  font-size: 12px;
+  line-height: 18px;
   font-weight: 500;
   color: var(--dsw-alias-label-primary);
 }
@@ -54,8 +54,8 @@
   flex: 1 1 auto;
   min-width: 0;
   overflow: hidden;
-  font-size: 12px;
-  line-height: 20px;
+  font-size: 11px;
+  line-height: 16px;
   color: var(--dsw-alias-label-tertiary);
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -64,22 +64,23 @@
 .list {
   display: flex;
   flex-direction: column;
-  gap: 6px;
-  max-height: 330px;
+  gap: 1px;
+  max-height: 240px;
   overflow-y: auto;
 }
 
+/* Rows are divider-less so the dock stays visually light; hover carries the hit area. */
 .card {
   display: grid;
-  grid-template-columns: 16px minmax(0, 1fr) auto;
-  align-items: center;
-  gap: 10px;
+  grid-template-columns: 14px minmax(0, 1fr) auto;
+  align-items: baseline;
+  gap: 8px;
   width: 100%;
   min-width: 0;
-  padding: 7px 9px;
-  border: 1px solid var(--dsw-alias-border-l1);
-  border-radius: var(--dsw-radius-md);
-  background: var(--dsw-alias-bg-layer-1);
+  padding: 2px 6px;
+  border: 0;
+  border-radius: var(--dsw-radius-sm, 4px);
+  background: transparent;
   color: inherit;
   font: inherit;
   text-align: left;
@@ -89,7 +90,7 @@
 .card:hover:not(:disabled) { background: var(--dsw-alias-bg-layer-2); }
 .card:focus-visible {
   outline: var(--dsw-focus-ring-width, 2px) solid var(--dsw-focus-ring-color, var(--dsw-alias-brand-primary));
-  outline-offset: 2px;
+  outline-offset: -2px;
 }
 .card[aria-disabled='true'] { cursor: default; }
 .card[aria-disabled='true'] .rowTitle { color: var(--dsw-alias-label-secondary); }
@@ -97,18 +98,21 @@
 .glyph {
   display: grid;
   place-items: center;
-  width: 16px;
-  height: 16px;
+  width: 14px;
+  height: 18px;
 }
 
 .identity {
   display: flex;
-  flex-direction: column;
-  gap: 2px;
+  align-items: baseline;
+  gap: 6px;
   min-width: 0;
+  overflow: hidden;
 }
 
 .rowTitle {
+  flex: 0 1 auto;
+  min-width: 0;
   overflow: hidden;
   font-size: 13px;
   line-height: 18px;
@@ -118,11 +122,25 @@
   white-space: nowrap;
 }
 
+/* Roster label: the first field to give way when the line runs out of room. */
 .detail {
+  flex: 0 1 auto;
+  min-width: 0;
   overflow: hidden;
-  font-size: 12px;
-  line-height: 17px;
+  font-size: 11px;
+  line-height: 16px;
   color: var(--dsw-alias-label-secondary);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.model {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  font-size: 11px;
+  line-height: 16px;
+  color: var(--dsw-alias-label-tertiary);
   text-overflow: ellipsis;
   white-space: nowrap;
 }
@@ -130,35 +148,32 @@
 .meta {
   display: flex;
   flex: none;
-  flex-direction: column;
-  align-items: flex-end;
-  gap: 2px;
+  align-items: baseline;
+  gap: 6px;
+  font-size: 11px;
+  line-height: 16px;
 }
 
-.status {
-  font-size: 11px;
-  line-height: 15px;
-  color: var(--dsw-alias-label-secondary);
-}
+.status { color: var(--dsw-alias-label-secondary); }
 .card[data-status='running'] .status { color: var(--dsw-alias-brand-primary); }
 .card[data-status='ended'] .status { color: var(--dsw-alias-state-success-primary, var(--dsw-alias-brand-primary)); }
 
 .elapsed {
   font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
-  font-size: 11px;
-  line-height: 15px;
   color: var(--dsw-alias-label-tertiary);
 }
 
+.counts { color: var(--dsw-alias-label-tertiary); }
+
 .more {
-  padding: 2px 9px;
-  font-size: 12px;
-  line-height: 18px;
+  padding: 1px 6px;
+  font-size: 11px;
+  line-height: 16px;
   color: var(--dsw-alias-label-tertiary);
 }
 
 .notice {
-  font-size: 12px;
-  line-height: 18px;
+  font-size: 11px;
+  line-height: 16px;
   color: var(--dsw-alias-state-warn-primary);
 }

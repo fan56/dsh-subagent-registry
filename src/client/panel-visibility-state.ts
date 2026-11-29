@@ -1,6 +1,12 @@
 /** Pure derivation shared by the settings tab and its tests — no React, no UI state. */
 import type { ConfigFormSnapshot } from '@deepseek-ai/dsh-client-ui-settings/client'
 import type { Language } from '../preset-contract.ts'
+import {
+  SUBAGENT_WIDGET_MAX_ROWS_DEFAULT,
+  SUBAGENT_WIDGET_ROW_MAX,
+  SUBAGENT_WIDGET_ROW_MIN,
+  normalizeWidgetMaxRows,
+} from '../preset-contract.ts'
 
 /** Each switch maps to exactly one config key — the only source of its value. */
 export const PANEL_VISIBILITY_FIELDS = ['hidePresetsEntry', 'hideAgyEntry'] as const
@@ -10,6 +16,8 @@ export type PanelVisibilityField = typeof PANEL_VISIBILITY_FIELDS[number]
 export interface PanelVisibilityConfig {
   hidePresetsEntry?: boolean
   hideAgyEntry?: boolean
+  /** Row cap of the in-conversation dock (1–10, default 3). */
+  widgetMaxRows?: number
   /** Plugin-level UI language; the browser locale is only a fallback. */
   language?: Language
 }
@@ -39,4 +47,24 @@ export function checkedOf(snapshot: ConfigFormSnapshot<PanelVisibilityConfig>, f
     if (typeof effective === 'boolean') return effective
   }
   return false
+}
+
+/** The dock row-cap config key and its selectable values. */
+export const WIDGET_MAX_ROWS_FIELD = 'widgetMaxRows'
+export const WIDGET_MAX_ROWS_OPTIONS: readonly number[] = Array.from(
+  { length: SUBAGENT_WIDGET_ROW_MAX - SUBAGENT_WIDGET_ROW_MIN + 1 },
+  (_, index) => SUBAGENT_WIDGET_ROW_MIN + index,
+)
+
+/**
+ * The one derivation of the row cap: an explicit user-layer value wins, then
+ * the schema-resolved value, then the schema default. Junk clamps instead of
+ * throwing, so a hand-edited config never breaks the settings page.
+ */
+export function maxRowsOf(snapshot: ConfigFormSnapshot<PanelVisibilityConfig>): number {
+  const read = (layer: unknown): unknown => layer !== null && typeof layer === 'object'
+    ? (layer as PanelVisibilityConfig)[WIDGET_MAX_ROWS_FIELD]
+    : undefined
+  const raw = read(snapshot.user) ?? read(snapshot.value)
+  return raw === undefined ? SUBAGENT_WIDGET_MAX_ROWS_DEFAULT : normalizeWidgetMaxRows(raw)
 }

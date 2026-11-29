@@ -3,9 +3,19 @@ import type { SubagentCatalogEntry } from '@deepseek-ai/dsh-subagent/client';
 import type { Language } from '../preset-contract.ts';
 import type { AgySettlementPage } from './agy-state.ts';
 import { type SubagentSessionFact, type SubagentWidgetRow } from './subagent-widget-status.ts';
+/** A child's own projections, read without opening its conversation. */
+export interface SubagentWidgetProjection {
+    /** Display label from the Host model catalog, or the raw model id as a fallback. */
+    readonly model?: string;
+    readonly effort?: string;
+    readonly turns?: number;
+    readonly steps?: number;
+}
 export interface SubagentWidgetClient {
     catalog(sessionId: string): readonly SubagentCatalogEntry[];
     session(sessionId: string): SubagentSessionFact | undefined;
+    /** One non-activating projection read of a direct child; failures stay best-effort. */
+    projections(sessionId: string): Promise<SubagentWidgetProjection>;
     page(sessionId: string): Promise<AgySettlementPage>;
     refresh(sessionId: string): Promise<void>;
     backgroundTimeoutMs(): number | undefined;
@@ -25,6 +35,13 @@ export declare class SubagentWidgetController {
     private snapshot;
     private readonly listeners;
     private readonly settlements;
+    /** Latest child projection per row; the session list itself carries no stats. */
+    private readonly projections;
+    private readonly projectionReadAt;
+    private readonly projectionFinal;
+    /** Children this dock saw running; only their stop edge is admissible evidence. */
+    private readonly seenRunning;
+    private readonly projectionPending;
     private readonly client;
     /** Clock seam: tests drive throttling and expiry without waiting in real time. */
     private readonly now;
@@ -42,6 +59,8 @@ export declare class SubagentWidgetController {
     private pageLoadedSession?;
     private lastParentUpdatedAt?;
     private lastPageAttemptAt;
+    /** Configured visible-row cap; the settings page can change it live. */
+    private maxRows;
     /** A parent update asked for a page read that the throttle deferred. */
     private pendingSoftPage;
     /**
@@ -54,6 +73,8 @@ export declare class SubagentWidgetController {
     getSnapshot: () => SubagentWidgetSnapshot;
     subscribe: (listener: () => void) => (() => void);
     setLanguage: (language: Language) => void;
+    /** Apply the configured row cap; a live change re-renders the open dock at once. */
+    setMaxRows: (rows: unknown) => void;
     private publish;
     setSession(sessionId: string | undefined): void;
     open(): void;
@@ -63,7 +84,11 @@ export declare class SubagentWidgetController {
     private factsOf;
     private timeoutMs;
     private reduce;
-    /** Record the stop edge of every local child; a running child clears its window. */
+    /**
+     * Record the stop edge of a child this dock actually watched run. First sight
+     * of an already-idle child is NOT a stop: that would stamp a fresh timestamp
+     * on hours-old history and keep resurrecting `unknown` rows on every mount.
+     */
     private trackStops;
     /**
      * A local child that stopped running without a settlement yet: only the history
@@ -73,6 +98,13 @@ export declare class SubagentWidgetController {
      * an unprovable row stops asking.
      */
     private proofPending;
+    /**
+     * Read the child's own projections (model selection and whole-log turn/step
+     * counts) without opening its conversation. The session list carries neither,
+     * so a running child is re-read at {@link PROJECTION_POLL_MS} and a stopped one
+     * exactly once, to freeze its final totals.
+     */
+    private hydrate;
     private repaint;
     load(withRefresh: boolean): Promise<void>;
 }

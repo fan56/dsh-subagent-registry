@@ -33,14 +33,6 @@ function dotState(status: SubagentWidgetStatus): StateDotState {
   return 'idle'
 }
 
-function detailOf(row: SubagentWidgetRow, now: number, t: ReturnType<typeof subagentWidgetStringsFor>): string {
-  if (row.detail !== undefined && row.detail.trim() !== '') return row.detail
-  const age = formatDuration(Math.max(0, now - row.evidenceAt))
-  if (row.status === 'ended') return t.endedAgo(age)
-  if (row.status === 'running') return t.updatedAgo(age)
-  return t.unknownHint
-}
-
 /** A finished run's duration is frozen; only live rows keep counting. */
 function elapsedOf(row: SubagentWidgetRow, now: number): number {
   const until = row.status === 'running' ? now : row.evidenceAt
@@ -66,6 +58,14 @@ export function SubagentWidgetDock({
   if (snapshot.rows.length === 0) return null
   const t = subagentWidgetStringsFor(snapshot.language)
   const statusLabel = (status: SubagentWidgetStatus): string => status === 'running' ? t.running : status === 'ended' ? t.ended : t.unknown
+  // One line per child, so each field keeps its own span: a long roster label
+  // truncates first and the live figures stay readable.
+  const modelLabel = (row: SubagentWidgetRow): string | undefined => {
+    if (row.model === undefined) return undefined
+    return row.effort === undefined ? row.model : `${row.model} · ${row.effort}`
+  }
+  const counts = (row: SubagentWidgetRow): string | undefined =>
+    row.turns === undefined || row.steps === undefined ? undefined : t.turnsAndSteps(row.turns, row.steps)
 
   return (
     <section className={css.root} data-testid="subagent-widget" aria-label={t.title}>
@@ -97,7 +97,7 @@ export function SubagentWidgetDock({
                 className={css.card}
                 data-status={row.status}
                 aria-disabled={canOpen ? undefined : true}
-                title={canOpen ? undefined : unavailable}
+                title={canOpen ? (row.status === 'unknown' ? t.unknownHint : undefined) : unavailable}
                 onClick={open}
               >
                 <span className={css.glyph} aria-hidden="true">
@@ -105,11 +105,13 @@ export function SubagentWidgetDock({
                 </span>
                 <span className={css.identity}>
                   <span className={css.rowTitle}>{row.title}</span>
-                  <span className={css.detail}>{detailOf(row, snapshot.observedAt, t)}</span>
+                  {row.detail !== undefined && row.detail.trim() !== '' && <span className={css.detail} title={row.detail}>{row.detail}</span>}
+                  {modelLabel(row) !== undefined && <span className={css.model} title={modelLabel(row)}>{modelLabel(row)}</span>}
                 </span>
                 <span className={css.meta}>
                   <span className={css.status}>{statusLabel(row.status)}</span>
                   <span className={css.elapsed}>{formatDuration(elapsedOf(row, snapshot.observedAt))}</span>
+                  {counts(row) !== undefined && <span className={css.counts}>{counts(row)}</span>}
                 </span>
               </button>
             )

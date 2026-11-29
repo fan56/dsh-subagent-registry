@@ -274,6 +274,8 @@ export interface PresetsRpcAgyDeps {
   readBuiltinMembers: () => readonly BuiltinMemberRow[]
   setAgySwitch: (patch: AgySwitchPatch) => Promise<BuiltinMemberRow>
   getAgyBackgroundTimeoutMs: () => number
+  /** Live cap on the in-conversation dock's rows (1–10, default 3). */
+  getWidgetMaxRows: () => number
   /** false when `hidePresetsEntry` is set (the Subagents tab is hidden). */
   isPresetsTabVisible: () => boolean
   /** false when `hideAgyEntry` is set (the External tasks tab is hidden). */
@@ -360,6 +362,7 @@ export async function registerPresetsRpc(
               builtinMembers: agyDeps.readBuiltinMembers(),
               agyBackgroundTimeoutMs: agyDeps.getAgyBackgroundTimeoutMs(),
               sidebar: { presets: agyDeps.isPresetsTabVisible(), agy: agyDeps.isAgyTabVisible() },
+              widgetMaxRows: agyDeps.getWidgetMaxRows(),
             }
           } else if (endpoint === 'save') {
             value = await store.save(payload)

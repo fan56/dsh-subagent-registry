@@ -22,7 +22,7 @@ import { agyStringsFor, LANGUAGES, panelVisibilityStringsFor } from './strings.t
 import { PanelVisibilityTab } from './PanelVisibilityTab.tsx'
 import type { PanelVisibilityConfig, PanelVisibilityTabFace } from './panel-visibility-state.ts'
 import { SubagentWidgetDock } from './SubagentWidget.tsx'
-import { SubagentWidgetController, type SubagentWidgetClient } from './subagent-widget-state.ts'
+import { SubagentWidgetController, type SubagentWidgetClient, type SubagentWidgetProjection } from './subagent-widget-state.ts'
 
 // Supplied by build-client.mjs inside the ModuleLoader factory, never a global stylesheet.
 declare const __PRESETS_CSS__: string
@@ -183,13 +183,85 @@ function agyClientOf(
   }
 }
 
+
+/** Resolve a child's recorded model route to the catalog's own display labels. */
+function modelLabelReader(ctx: Context & { readonly connection: ConnectionHandle }) {
+  let loading: Promise<ReadonlyMap<string, { name: string; effort: (id: string | undefined) => string | undefined }>> | undefined
+  const load = () => loading ??= ctx.remote.session.modelCatalog().then(result => {
+    const labels = new Map<string, { name: string; effort: (id: string | undefined) => string | undefined }>()
+    if (!result.ok) return labels
+    for (const group of result.value.groups) {
+      for (const entry of group.models) {
+        const efforts = new Map((entry.reasoning?.efforts ?? []).map(item => [item.id, item.name]))
+        const fallback = entry.reasoning?.defaultEffort
+        labels.set(`${group.id}\u0000${entry.id}`, {
+          name: entry.name,
+          effort: id => {
+            const wanted = id ?? fallback
+            return wanted === undefined ? undefined : efforts.get(wanted) ?? wanted
+          },
+        })
+      }
+    }
+    return labels
+  }).catch(() => new Map<string, { name: string; effort: (id: string | undefined) => string | undefined }>())
+  return async (provider: string, model: string, effortId: string | undefined): Promise<{ model: string; effort?: string }> => {
+    const entry = (await load()).get(`${provider}\u0000${model}`)
+    const effort = entry?.effort(effortId)
+    return { model: entry?.name ?? model, ...effort === undefined ? {} : { effort } }
+  }
+}
+
+function readModelSelection(value: unknown): { provider: string; model: string; reasoningEffort?: string } | undefined {
+  if (value === null || typeof value !== 'object') return undefined
+  const record = value as Record<string, unknown>
+  const candidate: unknown = record.lastUsed ?? record.next
+  if (candidate === null || typeof candidate !== 'object') return undefined
+  const selection = candidate as Record<string, unknown>
+  if (typeof selection.provider !== 'string' || typeof selection.model !== 'string') return undefined
+  return {
+    provider: selection.provider,
+    model: selection.model,
+    ...typeof selection.reasoningEffort === 'string' ? { reasoningEffort: selection.reasoningEffort } : {},
+  }
+}
+
+function readSessionStats(value: unknown): { turns?: number; steps?: number } {
+  if (value === null || typeof value !== 'object') return {}
+  const record = value as Record<string, unknown>
+  const count = (field: string): number | undefined => {
+    const raw = record[field]
+    return typeof raw === 'number' && Number.isFinite(raw) ? raw : undefined
+  }
+  const turns = count('turns')
+  const steps = count('steps')
+  return { ...turns === undefined ? {} : { turns }, ...steps === undefined ? {} : { steps } }
+}
+
+/** One child's model route and whole-log counts, read without opening its history. */
+async function readChildProjection(
+  ctx: Context & { readonly connection: ConnectionHandle },
+  labels: ReturnType<typeof modelLabelReader>,
+  sessionId: string,
+): Promise<SubagentWidgetProjection> {
+  const request = { sessionId } as Parameters<typeof ctx.remote.session.projections>[0]
+  const result = await ctx.remote.session.projections(request)
+  if (!result.ok || result.value === null) return {}
+  const values = result.value.values as unknown as Record<string, unknown>
+  const selection = readModelSelection(values.modelSelection)
+  const stats = readSessionStats(values.sessionStats)
+  return { ...stats, ...selection === undefined ? {} : await labels(selection.provider, selection.model, selection.reasoningEffort) }
+}
+
 /** Adapt the same live session face for the compact widget, without log polling. */
 function widgetClientOf(
   ctx: Context & { readonly connection: ConnectionHandle },
   backgroundTimeoutMs: () => number | undefined,
 ): SubagentWidgetClient {
+  const labels = modelLabelReader(ctx)
   return {
     catalog: sessionId => readSubagentCatalog(ctx, sessionId),
+    projections: sessionId => readChildProjection(ctx, labels, sessionId),
     session(sessionId) {
       const row = ctx.sessions.list.getSnapshot().byId[sessionId]
       return row === undefined ? undefined : { running: row.running, updatedAt: row.updatedAt }
@@ -491,6 +563,7 @@ export function apply(ctx: Context & { readonly connection: ConnectionHandle }):
       const language = suppliedLanguage && (LANGUAGES as readonly string[]).includes(suppliedLanguage) ? suppliedLanguage : fallbackLanguage
       agyController.setLanguage(language)
       widgetController.setLanguage(language)
+      widgetController.setMaxRows(value.widgetMaxRows)
       return {
         showPresets: value.sidebar?.presets !== false,
         showAgy: value.sidebar?.agy !== false,

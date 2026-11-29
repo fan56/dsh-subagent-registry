@@ -86,10 +86,19 @@ reduced = reduceSubagentWidget(
   [], NOW,
 )
 assert.equal(reduced.rows.length, SUBAGENT_WIDGET_MAX_ROWS)
-assert.equal(reduced.hiddenCount, 3)
+assert.equal(SUBAGENT_WIDGET_MAX_ROWS, 3, 'the dock defaults to three rows')
+assert.equal(reduced.hiddenCount, 5)
 assert.equal(reduced.totalCount, 8)
 assert.equal(reduced.runningCount, 6)
 assert.ok(reduced.rows.every(row => row.status === 'running'))
+// The cap is a parameter, not a constant: a configured 6 shows six cards.
+reduced = reduceSubagentWidget(
+  many,
+  Object.fromEntries(many.map((row, index) => [row.id, { running: index < 6, updatedAt: NOW - index }])),
+  [], NOW, Number.POSITIVE_INFINITY, new Map(), 6,
+)
+assert.equal(reduced.rows.length, 6)
+assert.equal(reduced.hiddenCount, 2)
 
 // Controller: one bounded history read restores a recent settlement, then live status updates without another page.
 let catalog = [local('child')]
@@ -99,6 +108,7 @@ const controller = new SubagentWidgetController({
   catalog: () => catalog,
   session: id => id === 'parent' ? { running: true, updatedAt: NOW } : facts[id],
   refresh: async () => {},
+  projections: async () => ({}),
   page: async () => {
     pageCalls += 1
     return { settlements: [settlement('child', NOW - 10, 'finished')], hasMore: false, earliestTime: NOW - 100 }
@@ -131,6 +141,7 @@ controller.dispose()
     catalog: () => [local('a'), local('b')],
     session: id => id === 'parent' ? { running: true, updatedAt: parentUpdatedAt } : rows.get(id),
     refresh: async () => {},
+    projections: async () => ({}),
     page: async () => {
       pageCalls += 1
       return { settlements: pageCalls === 1 ? [] : [settlement('b', clock - 1, 'late result')], hasMore: false, earliestTime: clock - 100 }
@@ -168,6 +179,7 @@ controller.dispose()
     catalog: () => [local('c')],
     session: id => id === 'parent' ? { running: true, updatedAt: parentUpdatedAt } : rows.get(id),
     refresh: async () => {},
+    projections: async () => ({}),
     page: async () => {
       pageCalls += 1
       return {
@@ -205,6 +217,7 @@ controller.dispose()
     // may be used as the stop clock.
     session: id => id === 'parent' ? { running: true, updatedAt: NOW } : rows.get(id),
     refresh: async () => {},
+    projections: async () => ({}),
     page: async () => { pageCalls += 1; return { settlements: [], hasMore: false, earliestTime: clock - 100 } },
     backgroundTimeoutMs: () => timeout,
     subscribe: () => () => {},
@@ -236,6 +249,211 @@ controller.dispose()
   assert.equal(pageCalls, 4, 'an unprovable row stops asking after the retention window')
   assert.deepEqual(blocked.getSnapshot().rows, [])
   blocked.dispose()
+}
+
+
+// Child projections: the model route and the whole-log turn/step counts ride
+// the row, refresh no faster than the poll window, and get one final read after
+// the child stops so the ended card freezes real totals.
+{
+  let clock = NOW
+  const reads = []
+  let answer = { model: 'Hy4 flash Free', effort: 'high', turns: 1, steps: 2 }
+  const state = new Map([['p', { running: true, updatedAt: NOW }]])
+  const projected = new SubagentWidgetController({
+    catalog: () => [local('p')],
+    session: id => id === 'parent' ? { running: true, updatedAt: NOW } : state.get(id),
+    projections: async id => { reads.push(id); return answer },
+    refresh: async () => {},
+    page: async () => ({ settlements: [], hasMore: false, earliestTime: clock - 100 }),
+    backgroundTimeoutMs: () => timeout,
+    subscribe: () => () => {},
+  }, 'en', () => clock)
+  const settle = () => new Promise(resolve => setTimeout(resolve, 0))
+  projected.setSession('parent')
+  await projected.load(true)
+  await settle()
+  assert.equal(reads.length, 1, 'a freshly visible child is read once')
+  let row = projected.getSnapshot().rows[0]
+  assert.equal(row.model, 'Hy4 flash Free')
+  assert.equal(row.effort, 'high')
+  assert.equal(row.turns, 1)
+  assert.equal(row.steps, 2)
+
+  // Inside the poll window: noisy session updates never re-read projections.
+  clock += 1_000
+  state.set('p', { running: true, updatedAt: clock })
+  await projected.load(false)
+  await settle()
+  assert.equal(reads.length, 1, 'the poll window throttles a running child')
+
+  // The window opens: a live row picks up newer counts.
+  answer = { model: 'Hy4 flash Free', effort: 'high', turns: 3, steps: 9 }
+  clock += 4_000
+  state.set('p', { running: true, updatedAt: clock })
+  await projected.load(false)
+  await settle()
+  assert.equal(reads.length, 2, 'a running child is re-read at the poll cadence')
+  assert.equal(projected.getSnapshot().rows[0].steps, 9)
+
+  // Stop edge: one more read freezes the final totals, then reading stops.
+  answer = { model: 'Hy4 flash Free', effort: 'high', turns: 4, steps: 11 }
+  clock += 1_000
+  state.set('p', { running: false, updatedAt: clock })
+  await projected.load(false)
+  await settle()
+  assert.equal(reads.length, 3, 'the stop edge reads once more')
+  row = projected.getSnapshot().rows[0]
+  assert.equal(row.turns, 4)
+  assert.equal(row.steps, 11)
+  clock += 5_000
+  await projected.load(false)
+  await settle()
+  assert.equal(reads.length, 3, 'a stopped child is never read twice')
+  projected.dispose()
+}
+
+// A failing projection read degrades to the previous row, never a crash.
+{
+  const failing = new SubagentWidgetController({
+    catalog: () => [local('x')],
+    session: id => id === 'parent' ? { running: true, updatedAt: NOW } : { running: true, updatedAt: NOW },
+    projections: async () => { throw new Error('rpc down') },
+    refresh: async () => {},
+    page: async () => ({ settlements: [], hasMore: false, earliestTime: NOW - 100 }),
+    backgroundTimeoutMs: () => timeout,
+    subscribe: () => () => {},
+  }, 'en', () => NOW)
+  failing.setSession('parent')
+  await failing.load(true)
+  await new Promise(resolve => setTimeout(resolve, 0))
+  assert.equal(failing.getSnapshot().rows[0].status, 'running')
+  assert.equal(failing.getSnapshot().rows[0].model, undefined)
+  failing.dispose()
+}
+
+
+// The elapsed clock keeps moving on a running row even when no host event lands;
+// a settled dock stays silent so an idle page does not re-render per second.
+{
+  let clock = NOW
+  const state = new Map([['live', { running: true, updatedAt: NOW }]])
+  const ticking = new SubagentWidgetController({
+    catalog: () => [local('live')],
+    session: id => id === 'parent' ? { running: true, updatedAt: NOW } : state.get(id),
+    projections: async () => ({}),
+    refresh: async () => {},
+    page: async () => ({ settlements: [], hasMore: false, earliestTime: NOW - 100 }),
+    backgroundTimeoutMs: () => timeout,
+    subscribe: () => () => {},
+  }, 'en', () => clock)
+  ticking.setSession('parent')
+  ticking.open()
+  await ticking.load(true)
+  let publishes = 0
+  const off = ticking.subscribe(() => { publishes += 1 })
+  clock += 1_000
+  ticking.repaint()
+  assert.equal(ticking.getSnapshot().observedAt, clock, 'a running row repaints on the tick')
+  assert.ok(publishes >= 1)
+  const runningPublishes = publishes
+
+  // Stopped: the frozen clock must not repaint every second.
+  state.set('live', { running: false, updatedAt: clock })
+  await ticking.load(false)
+  const settledPublishes = publishes
+  clock += 1_000
+  ticking.repaint()
+  clock += 1_000
+  ticking.repaint()
+  assert.equal(publishes, settledPublishes, 'a settled dock does not repaint per tick')
+  assert.ok(runningPublishes > 0)
+  off()
+  ticking.dispose()
+}
+
+
+// A live row-cap change re-renders the open dock without reopening the session.
+{
+  let clock = NOW
+  const rows = Array.from({ length: 5 }, (_, index) => local(`cap-${index}`, NOW - index))
+  const capped = new SubagentWidgetController({
+    catalog: () => rows,
+    session: id => id === 'parent' ? { running: true, updatedAt: NOW } : { running: false, updatedAt: NOW - 1_000 },
+    projections: async () => ({}),
+    refresh: async () => {},
+    page: async () => ({ settlements: [], hasMore: false, earliestTime: NOW - 100 }),
+    backgroundTimeoutMs: () => timeout,
+    subscribe: () => () => {},
+  }, 'en', () => clock)
+  capped.setSession('parent')
+  await capped.load(true)
+  assert.equal(capped.getSnapshot().rows.length, 3)
+  assert.equal(capped.getSnapshot().hiddenCount, 2)
+  capped.setMaxRows(1)
+  assert.equal(capped.getSnapshot().rows.length, 1)
+  assert.equal(capped.getSnapshot().hiddenCount, 4)
+  capped.setMaxRows(99)
+  assert.equal(capped.getSnapshot().rows.length, 5, 'the cap clamps to the schema maximum of 10 and shows every row')
+  capped.setMaxRows('junk')
+  assert.equal(capped.getSnapshot().rows.length, 3, 'a junk value falls back to the default')
+  capped.dispose()
+}
+
+
+// Regression: an hours-old child that the dock never watched run must not come
+// back as a fresh "unknown" row. First sight of an idle child is not evidence.
+{
+  reduced = reduceSubagentWidget(
+    [local('ancient')],
+    { ancient: { running: false, updatedAt: 0 } },
+    [],
+    NOW,
+  )
+  assert.deepEqual(reduced.rows, [], 'an idle projected child with no evidence is not a row')
+  assert.equal(reduced.totalCount, 0)
+  reduced = reduceSubagentWidget(
+    [local('recent')],
+    { recent: { running: false, updatedAt: NOW - 30_000 } },
+    [],
+    NOW,
+  )
+  assert.equal(reduced.rows[0]?.status, 'unknown', 'a real updatedAt inside the window still shows')
+  reduced = reduceSubagentWidget(
+    [local('stale')],
+    { stale: { running: false, updatedAt: NOW - SUBAGENT_WIDGET_RETENTION_MS - 1 } },
+    [],
+    NOW,
+  )
+  assert.deepEqual(reduced.rows, [], 'a stale updatedAt expired long ago')
+}
+
+// Controller mount: history stays hidden, but a run the dock watches still ends.
+{
+  let clock = NOW
+  const state = new Map([['old', { running: false, updatedAt: 0 }], ['fresh', { running: true, updatedAt: NOW }]])
+  const mounted = new SubagentWidgetController({
+    catalog: () => [local('old', NOW - 3_600_000), local('fresh', NOW)],
+    session: id => id === 'parent' ? { running: true, updatedAt: NOW } : state.get(id),
+    projections: async () => ({}),
+    refresh: async () => {},
+    page: async () => ({ settlements: [], hasMore: false, earliestTime: NOW - 100 }),
+    backgroundTimeoutMs: () => timeout,
+    subscribe: () => () => {},
+  }, 'en', () => clock)
+  mounted.setSession('parent')
+  await mounted.load(true)
+  assert.deepEqual(mounted.getSnapshot().rows.map(row => row.id), ['fresh'], 'an old idle child never mounts as a row')
+
+  // The watched child stops without a settlement: one minute of "unknown", then gone.
+  state.set('fresh', { running: false, updatedAt: 0 })
+  clock += 1_000
+  await mounted.load(false)
+  assert.equal(mounted.getSnapshot().rows[0]?.status, 'unknown')
+  clock += SUBAGENT_WIDGET_RETENTION_MS + 1
+  await mounted.load(false)
+  assert.deepEqual(mounted.getSnapshot().rows, [], 'the unknown row expires one minute after the observed stop')
+  mounted.dispose()
 }
 
 console.log('client-subagent-widget: PASS — conservative settlement, expiry, external timeout, cap, counts and controller reads')

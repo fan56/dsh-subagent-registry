@@ -6,11 +6,25 @@ export type SubagentWidgetStatus = 'running' | 'ended' | 'unknown';
 export interface SubagentSessionFact {
     readonly running: boolean;
     readonly updatedAt: number;
+    /** Display label resolved from the Host model catalog, when a projection reports it. */
+    readonly model?: string;
+    /** Display label of the effort that selection carries, when the model advertises one. */
+    readonly effort?: string;
+    /** Whole-log closed turns; absent until a projection read lands. */
+    readonly turns?: number;
+    /** Whole-log closed steps (model rounds); absent until a projection read lands. */
+    readonly steps?: number;
 }
 export interface SubagentWidgetRow {
     readonly id: string;
     readonly title: string;
     readonly detail?: string;
+    /** Model label the child actually ran on, when the Host reports it. */
+    readonly model?: string;
+    /** Effort label beside the model; omitted when the route has no reasoning knob. */
+    readonly effort?: string;
+    readonly turns?: number;
+    readonly steps?: number;
     readonly mode: SubagentCatalogEntry['mode'];
     readonly status: SubagentWidgetStatus;
     readonly createdAt: number;
@@ -25,7 +39,8 @@ export interface SubagentWidgetReduction {
     readonly totalCount: number;
     readonly runningCount: number;
 }
-export declare const SUBAGENT_WIDGET_MAX_ROWS = 5;
+/** Default cap; the dock passes the configured value (clamped by the caller). */
+export declare const SUBAGENT_WIDGET_MAX_ROWS = 3;
 export declare const SUBAGENT_WIDGET_RETENTION_MS = 60000;
 /**
  * Fold direct children, session status and durable settlement notices.
@@ -37,4 +52,6 @@ export declare const SUBAGENT_WIDGET_RETENTION_MS = 60000;
  */
 export declare function reduceSubagentWidget(catalog: readonly SubagentCatalogEntry[], sessions: Readonly<Record<string, SubagentSessionFact | undefined>>, settlements: readonly AgySettlement[], now: number, backgroundTimeoutMs?: number, 
 /** When the caller first saw each child stop; the Host's `updatedAt` is not a stop clock. */
-stoppedAt?: ReadonlyMap<string, number>): SubagentWidgetReduction;
+stoppedAt?: ReadonlyMap<string, number>, 
+/** Visible rows before the `+N` overflow line; configured, default 3. */
+maxRows?: number): SubagentWidgetReduction;

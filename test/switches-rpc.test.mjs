@@ -111,6 +111,7 @@ async function harness(options = {}) {
       return agyRow()
     },
     getAgyBackgroundTimeoutMs: () => 600000,
+    getWidgetMaxRows: () => 3,
     isPresetsTabVisible: () => true,
     isAgyTabVisible: () => true,
   }

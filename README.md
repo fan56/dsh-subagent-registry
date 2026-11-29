@@ -164,14 +164,22 @@ web 管理面板合并为**单入口双 tab**：侧栏单一入口「子智能�
 ## 对话内的子代理状态条
 
 管理页之外还有一个常驻在**输入框上方**的紧凑状态条（与 Todo 面板同区，位于其下方）：
-只列**当前会话的直接子代理**，每张卡两行——名称 + 说明（本地子代理显示角色标签，
-`external`（agy）任务显示它的结算摘要），右侧是状态与耗时。
+只列**当前会话的直接子代理**，每个子代理**一行**——名称、角色标签、实际使用的
+模型与思考档位（`Hy4 flash Free · High`），右侧是状态、耗时（运行中每秒走）和整段运行
+的轮/步数（`3 轮 24 步`，与输入框底部的口径一致）；`external`（agy）任务的行内保留它的
+结算摘要。一行的字段各自独立截断，所以窄窗口下先让角色标签让位，状态与数字始终可读。
+
+模型、档位与轮/步数来自子会话自己的非激活投影读取（`session.projections`，不打开它的
+对话）：运行中按 4 秒节流刷新，停止后再补读一次，把最终数字冻结在「已结束」的行上。
 
 - 状态只有三种：**运行中 / 已结束 / 未知**。`running=false` 和
   `subagentTiming.lastTurnCompleted` 都不算结算（continuable 子代理在 turn 之间本来就
   会 idle），所以证据不足时显示「未知」，不谎报「已结束」。
 - 运行中的卡常驻；已结束与「未知」在最后一次证据后 **1 分钟**消失，全部消失后整个状态条
-  不占空间。最多显示 5 张卡，运行中优先，其余按新鲜度，溢出显示 `+N`。
+  不占空间。「未知」只在有真实证据时出现（子会话自己的 `updatedAt`，或状态条亲眼看到它从
+  运行中停下的那一刻）——很久以前就停掉、列表里 `updatedAt` 报 `0` 的子代理不会在每次打开
+  会话时被重新伪装成「未知」行。最多显示 **3 张**卡（`widgetMaxRows` 可配 1–10），运行中优先，
+  其余按新鲜度，溢出显示 `+N`。
 - 点本地子代理卡打开它的子会话 transcript；`external`（agy）卡跳到「外部任务」tab；
   宿主缺少会话导航或该 tab 被隐藏时卡片禁用，并用 tooltip 说明原因。
 - 跟随面板显隐：把「子智能体」的两个 tab 都隐藏时，状态条也不再注册。
@@ -230,6 +238,7 @@ Frontmatter 字段：`name`（必填）、`description`、`display_name`、`mode
 | `agentSwitches` | `{}`（volatile） | **行内开关存储**：按 agent 名保存已指定的开关值，五项——`model`（完整 `provider/model`）/`thinking`（档位）/`dispatch`（`foreground`/`background`）/`resume`（`on`/`off`）/`maxRounds`（正整数）；缺省字段 = 跟随 agent 文件与默认。详见「行内开关」一节。 |
 | `roundCapGrace` | `7`（volatile） | 轮次上限的收尾宽限轮数：到上限先提醒一次，再宽限这么多轮，之后强停并交回带标记的部分输出；`0` = 只提醒、永不强停。 |
 | `hidePresetsEntry` | `false`（volatile） | 隐藏侧栏「子智能体」tab（宿主自带入口不受影响）；与 `hideAgyEntry` 都为 true 时侧栏入口不注册。实时生效、免刷新。 |
+| `widgetMaxRows` | `3`（volatile） | 对话内状态条最多显示几个子代理（1–10），超出折叠成「+N」。设置页「子智能体面板」里的下拉可直接改，手改配置也即时生效。 |
 | `ptcEnabled`    | `false`         | **opt-in 门控**：false（默认）不注册任何额外工具；true 在插件下次挂载（重启 dsh）时按 standing scope 注册 `codemode` 工具（主代理与派发子代理都可见）。Experimental（试验性功能，默认关闭）。 |
 | `jevEnabled` 等 六键 | 见 ptc 章节 | jev 能力的 volatile 配置：`jevEnabled`（默认 false = 零 jev 调用）/`jevBackend`（zen）/`jevModel`（'' = 后端默认）/`jevTimeoutMs`（3000）/`jevSecretFile`（''）/`storageDir`（'' = `<dsh home>/storages/ptc-subagent`）。 |
 | `agyEnabled` 等十键 | 见下节 | 实验性 agy 成员的配置（默认关闭）：`agyEnabled`（默认 false）/`agyModel`（'' = agy 默认）/`agyThinking`（'' = agy 默认）/`agyBackground`（true）/`agyBackgroundTimeoutMs`（3600000）/`agyPermission`（reject）/`agyTimeoutMs`（600000）/`agyHandshakeTimeoutMs`（20000）/`agyMaxConcurrent`（1）/`hideAgyEntry`（false）；十键全部 volatile、即改即生效。 |

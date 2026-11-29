@@ -178,14 +178,15 @@ async function waitFor(predicate, label, capMs = 2000) {
 
 const AGY_EVENT = 'loader/volatile-update'
 
-// --- schema defaults: 28 keys; agy/panel and switch keys are volatile --------
+// --- schema defaults: 29 keys; agy/panel and switch keys are volatile --------
 
 {
   const defaults = Config({})
-  assert.equal(Object.keys(defaults).length, 28, 'Config exposes 28 keys')
+  assert.equal(Object.keys(defaults).length, 29, 'Config exposes 29 keys')
   assert.deepEqual(defaults.agentSwitches.get(), {})
   assert.equal(defaults.roundCapGrace.get(), 7)
   assert.equal(defaults.hidePresetsEntry.get(), false)
+  assert.equal(defaults.widgetMaxRows.get(), 3, 'the dock row cap defaults to three')
   assert.equal(defaults.agyEnabled.get(), false, 'master switch defaults false')
   assert.equal(defaults.agyBackground.get(), true)
   assert.equal(defaults.agyThinking.get(), '')

@@ -9,8 +9,8 @@ export interface SubagentWidgetStrings {
   more: (count: number) => string
   detailsUnavailable: string
   agyDetailsHidden: string
-  updatedAgo: (duration: string) => string
-  endedAgo: (duration: string) => string
+  /** Closed turns and steps of the child run, mirroring the composer footer. */
+  turnsAndSteps: (turns: number, steps: number) => string
   unknownHint: string
 }
 
@@ -23,8 +23,7 @@ const zh: SubagentWidgetStrings = {
   more: count => `+${count} 更多`,
   detailsUnavailable: '当前宿主无法打开子会话详情',
   agyDetailsHidden: '外部任务页签已隐藏',
-  updatedAgo: duration => `${duration}前更新`,
-  endedAgo: duration => `${duration}前结束`,
+  turnsAndSteps: (turns, steps) => `${turns} 轮 ${steps} 步`,
   unknownHint: '暂时无法确认状态',
 }
 
@@ -37,8 +36,7 @@ const en: SubagentWidgetStrings = {
   more: count => `+${count} more`,
   detailsUnavailable: 'This host cannot open subagent details',
   agyDetailsHidden: 'The external tasks tab is hidden',
-  updatedAgo: duration => `Updated ${duration} ago`,
-  endedAgo: duration => `Ended ${duration} ago`,
+  turnsAndSteps: (turns, steps) => `${turns} turns · ${steps} steps`,
   unknownHint: 'Status is temporarily unavailable',
 }
 
@@ -51,8 +49,7 @@ const ru: SubagentWidgetStrings = {
   more: count => `Ещё ${count}`,
   detailsUnavailable: 'Этот хост не может открыть детали суб-агента',
   agyDetailsHidden: 'Вкладка внешних задач скрыта',
-  updatedAgo: duration => `Обновлено ${duration} назад`,
-  endedAgo: duration => `Завершено ${duration} назад`,
+  turnsAndSteps: (turns, steps) => `${turns} кругов · ${steps} шагов`,
   unknownHint: 'Статус временно недоступен',
 }
 
@@ -65,8 +62,7 @@ const es: SubagentWidgetStrings = {
   more: count => `+${count} más`,
   detailsUnavailable: 'Este host no puede abrir los detalles del subagente',
   agyDetailsHidden: 'La pestaña de tareas externas está oculta',
-  updatedAgo: duration => `Actualizado hace ${duration}`,
-  endedAgo: duration => `Finalizado hace ${duration}`,
+  turnsAndSteps: (turns, steps) => `${turns} turnos · ${steps} pasos`,
   unknownHint: 'El estado no está disponible temporalmente',
 }
 

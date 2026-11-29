@@ -1,5 +1,6 @@
 /** Pure row reduction for the compact current-session subagent widget. */
 import type { SubagentCatalogEntry } from '@deepseek-ai/dsh-subagent/client'
+import { SUBAGENT_WIDGET_MAX_ROWS_DEFAULT } from '../preset-contract.ts'
 import { AGY_STALE_GRACE_MS, type AgySettlement } from './agy-status.ts'
 
 export type SubagentWidgetStatus = 'running' | 'ended' | 'unknown'
@@ -8,12 +9,26 @@ export type SubagentWidgetStatus = 'running' | 'ended' | 'unknown'
 export interface SubagentSessionFact {
   readonly running: boolean
   readonly updatedAt: number
+  /** Display label resolved from the Host model catalog, when a projection reports it. */
+  readonly model?: string
+  /** Display label of the effort that selection carries, when the model advertises one. */
+  readonly effort?: string
+  /** Whole-log closed turns; absent until a projection read lands. */
+  readonly turns?: number
+  /** Whole-log closed steps (model rounds); absent until a projection read lands. */
+  readonly steps?: number
 }
 
 export interface SubagentWidgetRow {
   readonly id: string
   readonly title: string
   readonly detail?: string
+  /** Model label the child actually ran on, when the Host reports it. */
+  readonly model?: string
+  /** Effort label beside the model; omitted when the route has no reasoning knob. */
+  readonly effort?: string
+  readonly turns?: number
+  readonly steps?: number
   readonly mode: SubagentCatalogEntry['mode']
   readonly status: SubagentWidgetStatus
   readonly createdAt: number
@@ -30,7 +45,8 @@ export interface SubagentWidgetReduction {
   readonly runningCount: number
 }
 
-export const SUBAGENT_WIDGET_MAX_ROWS = 5
+/** Default cap; the dock passes the configured value (clamped by the caller). */
+export const SUBAGENT_WIDGET_MAX_ROWS = SUBAGENT_WIDGET_MAX_ROWS_DEFAULT
 export const SUBAGENT_WIDGET_RETENTION_MS = 60_000
 
 function finiteTime(value: number | undefined): number | undefined {
@@ -53,6 +69,8 @@ export function reduceSubagentWidget(
   backgroundTimeoutMs: number = Number.POSITIVE_INFINITY,
   /** When the caller first saw each child stop; the Host's `updatedAt` is not a stop clock. */
   stoppedAt: ReadonlyMap<string, number> = new Map(),
+  /** Visible rows before the `+N` overflow line; configured, default 3. */
+  maxRows: number = SUBAGENT_WIDGET_MAX_ROWS,
 ): SubagentWidgetReduction {
   const byId = new Map<string, SubagentCatalogEntry>()
   for (const row of catalog) {
@@ -103,16 +121,15 @@ export function reduceSubagentWidget(
       evidenceAt = settledAt
     } else {
       status = 'unknown'
-      // A projected child can report `updatedAt: 0`; without the caller's stop
-      // observation such a row would expire before anyone could see it.
-      evidenceAt = Math.max(finiteTime(fact?.updatedAt) ?? row.createdAt, stoppedAt.get(row.id) ?? 0)
+      // Evidence only — never `createdAt`: a projected child can report
+      // `updatedAt: 0`, and trusting creation time would resurrect every old
+      // child as a fresh "unknown" row on every mount. The caller's own stop
+      // observation is the other admissible source.
+      evidenceAt = Math.max(finiteTime(fact?.updatedAt) ?? 0, stoppedAt.get(row.id) ?? 0)
+      if (evidenceAt === 0) continue
     }
 
-    // No expiry without evidence: a local child missing from the session list
-    // may simply be cold, and hiding a possibly-running row is worse than a
-    // lingering unknown row (the single-instance session list backfills children).
-    const known = row.mode === 'external' || fact !== undefined || settlement !== undefined
-    const expiresAt = status !== 'running' && known ? evidenceAt + SUBAGENT_WIDGET_RETENTION_MS : undefined
+    const expiresAt = status === 'running' ? undefined : evidenceAt + SUBAGENT_WIDGET_RETENTION_MS
     if (expiresAt !== undefined && now >= expiresAt) continue
     const title = ('name' in row ? row.name : undefined) || row.label || row.id
     // A settlement summary describes the ENDED run only; a resumed child must
@@ -124,7 +141,13 @@ export function reduceSubagentWidget(
     const detail = status === 'ended'
       ? summary ?? (row.label !== undefined && row.label !== title ? row.label : undefined)
       : row.label !== undefined && row.label !== title ? row.label : undefined
-    visible.push({ id: row.id, title, detail, mode: row.mode, status, createdAt: row.createdAt, evidenceAt, expiresAt })
+    visible.push({
+      id: row.id, title, detail, mode: row.mode, status, createdAt: row.createdAt, evidenceAt, expiresAt,
+      ...finiteTime(fact?.turns) === undefined ? {} : { turns: fact?.turns },
+      ...finiteTime(fact?.steps) === undefined ? {} : { steps: fact?.steps },
+      ...typeof fact?.model === 'string' && fact.model !== '' ? { model: fact.model } : {},
+      ...typeof fact?.effort === 'string' && fact.effort !== '' ? { effort: fact.effort } : {},
+    })
   }
 
   const rank = (row: SubagentWidgetRow): number => row.status === 'running' ? 0 : row.status === 'ended' ? 1 : 2
@@ -132,9 +155,10 @@ export function reduceSubagentWidget(
     || right.evidenceAt - left.evidenceAt
     || right.createdAt - left.createdAt
     || left.id.localeCompare(right.id))
+  const cap = Number.isSafeInteger(maxRows) && maxRows >= 1 ? maxRows : SUBAGENT_WIDGET_MAX_ROWS
   return {
-    rows: visible.slice(0, SUBAGENT_WIDGET_MAX_ROWS),
-    hiddenCount: Math.max(0, visible.length - SUBAGENT_WIDGET_MAX_ROWS),
+    rows: visible.slice(0, cap),
+    hiddenCount: Math.max(0, visible.length - cap),
     totalCount: visible.length,
     runningCount: visible.filter(row => row.status === 'running').length,
   }

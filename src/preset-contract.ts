@@ -80,6 +80,20 @@ export interface PresetListReply extends PresetList {
 export interface SubagentList extends PresetList {
   agyBackgroundTimeoutMs?: unknown
   sidebar?: { presets?: unknown; agy?: unknown }
+  /** Live row cap for the in-conversation dock; see {@link normalizeWidgetMaxRows}. */
+  widgetMaxRows?: unknown
+}
+
+/** Bounds of the dock row cap, shared by the config schema, the RPC and the widget. */
+export const SUBAGENT_WIDGET_ROW_MIN = 1
+export const SUBAGENT_WIDGET_ROW_MAX = 10
+export const SUBAGENT_WIDGET_MAX_ROWS_DEFAULT = 3
+
+/** Clamp any config/RPC value into the dock's row-cap range; junk falls back to the default. */
+export function normalizeWidgetMaxRows(value: unknown): number {
+  const numeric = typeof value === 'string' ? Number(value) : value
+  if (typeof numeric !== 'number' || !Number.isFinite(numeric)) return SUBAGENT_WIDGET_MAX_ROWS_DEFAULT
+  return Math.min(SUBAGENT_WIDGET_ROW_MAX, Math.max(SUBAGENT_WIDGET_ROW_MIN, Math.round(numeric)))
 }
 
 export interface SavePreset {

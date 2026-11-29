@@ -8,8 +8,8 @@ export interface SubagentWidgetStrings {
     more: (count: number) => string;
     detailsUnavailable: string;
     agyDetailsHidden: string;
-    updatedAgo: (duration: string) => string;
-    endedAgo: (duration: string) => string;
+    /** Closed turns and steps of the child run, mirroring the composer footer. */
+    turnsAndSteps: (turns: number, steps: number) => string;
     unknownHint: string;
 }
 export declare function subagentWidgetStringsFor(language: Language): SubagentWidgetStrings;

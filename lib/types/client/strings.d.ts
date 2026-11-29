@@ -189,6 +189,8 @@ export interface PanelVisibilityStrings {
     hidePresetsDesc: string;
     hideAgyTitle: string;
     hideAgyDesc: string;
+    maxRowsTitle: string;
+    maxRowsDesc: string;
     disabledHint: string;
     writeFailed: string;
 }

@@ -1,18 +1,31 @@
 /** Controller for the compact subagent dock: live session facts plus bounded settlement history. */
 import type { SubagentCatalogEntry } from '@deepseek-ai/dsh-subagent/client'
 import type { Language } from '../preset-contract.ts'
+import { normalizeWidgetMaxRows } from '../preset-contract.ts'
 import type { AgySettlement } from './agy-status.ts'
 import type { AgySettlementPage } from './agy-state.ts'
 import {
+  SUBAGENT_WIDGET_MAX_ROWS,
   SUBAGENT_WIDGET_RETENTION_MS,
   reduceSubagentWidget,
   type SubagentSessionFact,
   type SubagentWidgetRow,
 } from './subagent-widget-status.ts'
 
+/** A child's own projections, read without opening its conversation. */
+export interface SubagentWidgetProjection {
+  /** Display label from the Host model catalog, or the raw model id as a fallback. */
+  readonly model?: string
+  readonly effort?: string
+  readonly turns?: number
+  readonly steps?: number
+}
+
 export interface SubagentWidgetClient {
   catalog(sessionId: string): readonly SubagentCatalogEntry[]
   session(sessionId: string): SubagentSessionFact | undefined
+  /** One non-activating projection read of a direct child; failures stay best-effort. */
+  projections(sessionId: string): Promise<SubagentWidgetProjection>
   page(sessionId: string): Promise<AgySettlementPage>
   refresh(sessionId: string): Promise<void>
   backgroundTimeoutMs(): number | undefined
@@ -33,9 +46,21 @@ export interface SubagentWidgetSnapshot {
 const TICK_MS = 1_000
 const EVENT_DEBOUNCE_MS = 250
 const PAGE_MIN_INTERVAL_MS = 3_000
+/** A running child's model/turn/step figures refresh at this cadence, not per tick. */
+const PROJECTION_POLL_MS = 4_000
 
 function messageOf(error: unknown): string {
   return error instanceof Error ? error.message : String(error)
+}
+
+/** Spread only the fields a projection read actually returned. */
+function definedOnly(projection: SubagentWidgetProjection): Partial<SubagentSessionFact> {
+  const patch: { model?: string; effort?: string; turns?: number; steps?: number } = {}
+  if (projection.model !== undefined) patch.model = projection.model
+  if (projection.effort !== undefined) patch.effort = projection.effort
+  if (projection.turns !== undefined) patch.turns = projection.turns
+  if (projection.steps !== undefined) patch.steps = projection.steps
+  return patch
 }
 
 function catalogKey(catalog: readonly SubagentCatalogEntry[]): string {
@@ -49,7 +74,8 @@ function sameRows(left: readonly SubagentWidgetRow[], right: readonly SubagentWi
     const a = left[index]
     const b = right[index]
     if (a.id !== b.id || a.status !== b.status || a.title !== b.title
-      || a.detail !== b.detail || a.createdAt !== b.createdAt || a.evidenceAt !== b.evidenceAt) return false
+      || a.detail !== b.detail || a.createdAt !== b.createdAt || a.evidenceAt !== b.evidenceAt
+      || a.model !== b.model || a.effort !== b.effort || a.turns !== b.turns || a.steps !== b.steps) return false
   }
   return true
 }
@@ -58,6 +84,13 @@ export class SubagentWidgetController {
   private snapshot: SubagentWidgetSnapshot
   private readonly listeners = new Set<() => void>()
   private readonly settlements = new Map<string, AgySettlement>()
+  /** Latest child projection per row; the session list itself carries no stats. */
+  private readonly projections = new Map<string, SubagentWidgetProjection>()
+  private readonly projectionReadAt = new Map<string, number>()
+  private readonly projectionFinal = new Set<string>()
+  /** Children this dock saw running; only their stop edge is admissible evidence. */
+  private readonly seenRunning = new Set<string>()
+  private readonly projectionPending = new Set<string>()
   private readonly client: SubagentWidgetClient
   /** Clock seam: tests drive throttling and expiry without waiting in real time. */
   private readonly now: () => number
@@ -75,6 +108,8 @@ export class SubagentWidgetController {
   private pageLoadedSession?: string
   private lastParentUpdatedAt?: number
   private lastPageAttemptAt = 0
+  /** Configured visible-row cap; the settings page can change it live. */
+  private maxRows = SUBAGENT_WIDGET_MAX_ROWS
   /** A parent update asked for a page read that the throttle deferred. */
   private pendingSoftPage = false
   /**
@@ -100,6 +135,16 @@ export class SubagentWidgetController {
     if (this.snapshot.language !== language) this.publish({ language })
   }
 
+  /** Apply the configured row cap; a live change re-renders the open dock at once. */
+  setMaxRows = (rows: unknown): void => {
+    const next = normalizeWidgetMaxRows(rows)
+    if (next === this.maxRows) return
+    this.maxRows = next
+    if (this.lastCatalog === undefined) return
+    this.reduce(this.now())
+    this.hydrate()
+  }
+
   private publish(patch: Partial<SubagentWidgetSnapshot>): void {
     if (this.disposed) return
     this.snapshot = { ...this.snapshot, ...patch }
@@ -111,6 +156,11 @@ export class SubagentWidgetController {
     this.sessionId = sessionId
     this.settlements.clear()
     this.stoppedAt.clear()
+    this.projections.clear()
+    this.projectionReadAt.clear()
+    this.projectionFinal.clear()
+    this.projectionPending.clear()
+    this.seenRunning.clear()
     this.lastCatalog = undefined
     this.lastSessions = {}
     this.lastCatalogKey = undefined
@@ -154,7 +204,12 @@ export class SubagentWidgetController {
 
   private factsOf(catalog: readonly SubagentCatalogEntry[]): Readonly<Record<string, SubagentSessionFact | undefined>> {
     const facts: Record<string, SubagentSessionFact | undefined> = {}
-    for (const row of catalog) facts[row.id] = this.client.session(row.id)
+    for (const row of catalog) {
+      const base = this.client.session(row.id)
+      const projection = this.projections.get(row.id)
+      if (base === undefined) { facts[row.id] = undefined; continue }
+      facts[row.id] = projection === undefined ? base : { ...base, ...definedOnly(projection) }
+    }
     return facts
   }
 
@@ -165,7 +220,7 @@ export class SubagentWidgetController {
 
   private reduce(now: number): void {
     const catalog = this.lastCatalog ?? []
-    const reduced = reduceSubagentWidget(catalog, this.lastSessions, [...this.settlements.values()], now, this.timeoutMs(), this.stoppedAt)
+    const reduced = reduceSubagentWidget(catalog, this.lastSessions, [...this.settlements.values()], now, this.timeoutMs(), this.stoppedAt, this.maxRows)
     const next: SubagentWidgetSnapshot = {
       ...this.snapshot,
       rows: reduced.rows,
@@ -174,20 +229,36 @@ export class SubagentWidgetController {
       runningCount: reduced.runningCount,
       observedAt: now,
     }
-    // The elapsed column and expiries move every second; only publish when the
-    // visible rows actually change, so an idle dock does not re-render per tick.
-    if (sameRows(this.snapshot.rows, next.rows)) { this.snapshot = next; return }
+    // A running row's elapsed clock moves every second, so it re-publishes on the
+    // tick even when nothing else changed. Settled rows stay silent: their clock
+    // is frozen, and an idle dock must not re-render per second.
+    if (sameRows(this.snapshot.rows, next.rows)) {
+      if (next.rows.some(row => row.status === 'running')) { this.publish({ observedAt: now }); return }
+      this.snapshot = next
+      return
+    }
     this.publish(next)
   }
 
-  /** Record the stop edge of every local child; a running child clears its window. */
+  /**
+   * Record the stop edge of a child this dock actually watched run. First sight
+   * of an already-idle child is NOT a stop: that would stamp a fresh timestamp
+   * on hours-old history and keep resurrecting `unknown` rows on every mount.
+   */
   private trackStops(catalog: readonly SubagentCatalogEntry[], facts: Readonly<Record<string, SubagentSessionFact | undefined>>): void {
     const now = this.now()
     for (const row of catalog) {
       const fact = facts[row.id]
       if (fact === undefined) continue
-      if (fact.running === true) this.stoppedAt.delete(row.id)
-      else if (!this.stoppedAt.has(row.id)) this.stoppedAt.set(row.id, now)
+      if (fact.running === true) {
+        this.seenRunning.add(row.id)
+        this.stoppedAt.delete(row.id)
+      } else if (this.seenRunning.has(row.id) && !this.stoppedAt.has(row.id)) {
+        this.stoppedAt.set(row.id, now)
+        // The last live read trails the stop by seconds; ask once more so the
+        // ended card freezes final turn/step totals instead of a running snapshot.
+        this.projectionFinal.delete(row.id)
+      }
     }
   }
 
@@ -214,6 +285,50 @@ export class SubagentWidgetController {
     return false
   }
 
+  /**
+   * Read the child's own projections (model selection and whole-log turn/step
+   * counts) without opening its conversation. The session list carries neither,
+   * so a running child is re-read at {@link PROJECTION_POLL_MS} and a stopped one
+   * exactly once, to freeze its final totals.
+   */
+  private hydrate(): void {
+    // `load()` runs before the dock mounts in tests, so hydration keys off the
+    // session and the controller's own disposal, not the mount flag.
+    if (this.disposed || this.sessionId === undefined) return
+    const catalog = this.lastCatalog
+    if (catalog === undefined) return
+    const now = this.now()
+    const visible = new Set(this.snapshot.rows.map(row => row.id))
+    const wanted = catalog.filter(row => {
+      if (row.mode === 'external' || !visible.has(row.id)) return false
+      const fact = this.lastSessions[row.id]
+      if (fact === undefined || this.projectionPending.has(row.id)) return false
+      if (fact.running === true) {
+        const readAt = this.projectionReadAt.get(row.id)
+        return readAt === undefined || now - readAt >= PROJECTION_POLL_MS
+      }
+      return !this.projectionFinal.has(row.id)
+    })
+    if (wanted.length === 0) return
+    for (const row of wanted) this.projectionPending.add(row.id)
+    void Promise.all(wanted.map(async row => {
+      // A read failure is not fatal: the row keeps whatever it last showed.
+      const value = await Promise.resolve()
+        .then(() => this.client.projections(row.id))
+        .catch(() => undefined)
+      if (this.disposed) return
+      this.projectionPending.delete(row.id)
+      this.projectionReadAt.set(row.id, this.now())
+      if (value === undefined) return
+      this.projections.set(row.id, value)
+      if (this.lastSessions[row.id]?.running !== true) this.projectionFinal.add(row.id)
+    })).then(() => {
+      if (this.disposed || this.lastCatalog === undefined) return
+      this.lastSessions = this.factsOf(this.lastCatalog)
+      this.reduce(this.now())
+    })
+  }
+
   private repaint(): void {
     if (!this.active) return
     if (this.now() - this.lastPageAttemptAt >= PAGE_MIN_INTERVAL_MS
@@ -226,6 +341,7 @@ export class SubagentWidgetController {
     // expiring evidence: skip the publish entirely.
     if (this.snapshot.rows.length === 0) return
     this.reduce(this.now())
+    this.hydrate()
   }
 
   load(withRefresh: boolean): Promise<void> {
@@ -282,6 +398,7 @@ export class SubagentWidgetController {
         this.lastParentUpdatedAt = parentUpdatedAt
         this.publish({ sessionId, error, observedAt: this.now() })
         this.reduce(this.now())
+        this.hydrate()
       } catch (cause) {
         if (!this.disposed && sessionId === this.sessionId) this.publish({ error: messageOf(cause) })
       }

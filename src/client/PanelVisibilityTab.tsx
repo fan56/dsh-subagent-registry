@@ -1,6 +1,12 @@
 import { useSyncExternalStore, useState } from 'react'
 import type { PanelVisibilityField, PanelVisibilityTabFace } from './panel-visibility-state.ts'
-import { checkedOf, PANEL_VISIBILITY_FIELDS } from './panel-visibility-state.ts'
+import {
+  checkedOf,
+  maxRowsOf,
+  PANEL_VISIBILITY_FIELDS,
+  WIDGET_MAX_ROWS_FIELD,
+  WIDGET_MAX_ROWS_OPTIONS,
+} from './panel-visibility-state.ts'
 import { panelVisibilityStringsFor } from './strings.ts'
 import styles from './PanelVisibilityTab.module.css'
 
@@ -22,7 +28,7 @@ export function PanelVisibilityTab({ subscribe, getSnapshot, set, language }: Pa
     { field: PANEL_VISIBILITY_FIELDS[0], title: t.hidePresetsTitle, desc: t.hidePresetsDesc },
     { field: PANEL_VISIBILITY_FIELDS[1], title: t.hideAgyTitle, desc: t.hideAgyDesc },
   ]
-  const toggle = (field: PanelVisibilityField, next: boolean): void => {
+  const commit = (field: string, next: unknown): void => {
     if (unavailable) return
     setInFlight(count => count + 1)
     void Promise.resolve(set(field, next))
@@ -41,13 +47,30 @@ export function PanelVisibilityTab({ subscribe, getSnapshot, set, language }: Pa
               aria-busy={busy}
               disabled={unavailable}
               checked={checkedOf(snapshot, row.field)}
-              onChange={event => { toggle(row.field, event.target.checked) }}
+              onChange={event => { commit(row.field, event.target.checked) }}
             />
             <span className={styles.title}>{row.title}</span>
           </label>
           <p className={styles.desc}>{row.desc}</p>
         </div>
       ))}
+      <div className={styles.row} data-field={WIDGET_MAX_ROWS_FIELD}>
+        <label className={styles.control}>
+          <span className={styles.title}>{t.maxRowsTitle}</span>
+          <select
+            className={styles.select}
+            data-max-rows-field={WIDGET_MAX_ROWS_FIELD}
+            aria-label={t.maxRowsTitle}
+            aria-busy={busy}
+            disabled={unavailable}
+            value={maxRowsOf(snapshot)}
+            onChange={event => { commit(WIDGET_MAX_ROWS_FIELD, Number(event.target.value)) }}
+          >
+            {WIDGET_MAX_ROWS_OPTIONS.map(count => <option key={count} value={count}>{count}</option>)}
+          </select>
+        </label>
+        <p className={styles.desc}>{t.maxRowsDesc}</p>
+      </div>
       {writeFailed && <p className={styles.hint} role="alert">{t.writeFailed}</p>}
       {unavailable && <p className={styles.hint} role="status">{t.disabledHint}</p>}
     </div>

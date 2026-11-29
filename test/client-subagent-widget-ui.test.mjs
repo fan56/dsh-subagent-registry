@@ -71,7 +71,10 @@ const collect = node => {
   collect(node.props?.children)
 }
 collect(SubagentWidgetDock(props(snapshot({
-  rows: [row(), row({ id: 'done', title: 'done', status: 'ended', evidenceAt: 9_000, detail: 'all good' })],
+  rows: [
+    row({ model: 'Hy4 flash Free', effort: 'high', turns: 2, steps: 7 }),
+    row({ id: 'done', title: 'done', status: 'ended', evidenceAt: 9_000, detail: 'all good' }),
+  ],
   totalCount: 2, runningCount: 1,
 }))))
 const text = nodes.filter(node => typeof node.props?.children === 'string').map(node => node.props.children)
@@ -81,7 +84,10 @@ assert.equal(cards.length, 2)
 assert.equal(cards[0].props['data-status'], 'running')
 assert.equal(cards[0].props['aria-disabled'], undefined, 'an available card is a normal button')
 assert.equal(cards[1].props['data-status'], 'ended')
-assert.ok(text.includes('all good'), 'the reducer-provided detail renders on the second line')
+assert.ok(text.includes('all good'), 'the reducer-provided detail renders inline')
+assert.ok(text.includes('Hy4 flash Free · high'), 'the model route renders beside the name')
+assert.ok(text.includes('2 turns · 7 steps'), 'turn and step counts render on the same line')
+assert.equal(text.filter(value => value === 'Running').length, 1, 'status is labelled once per row')
 assert.ok(text.includes('Running') && text.includes('Ended'))
 assert.ok(nodes.some(node => node.type === 'StateDot' && node.props.state === 'ongoing'))
 assert.ok(nodes.some(node => node.type === 'StateDot' && node.props.state === 'done'))
@@ -126,4 +132,4 @@ const moreText = nodes.filter(node => typeof node.props?.children === 'string').
 assert.ok(moreText.includes('+3 more'), 'overflow is summarised')
 assert.ok(moreText.includes('Unknown'))
 
-console.log('client-subagent-widget-ui: PASS — empty state, two-line cards, statuses, agy routing, disabled details and overflow')
+console.log('client-subagent-widget-ui: PASS — empty state, one-line cards with model and counts, statuses, agy routing, disabled details and overflow')

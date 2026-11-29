@@ -211,18 +211,30 @@ rows show "unknown".
 
 Beside the manager page there is a compact dock pinned **above the composer**
 (the same dock area as the todo panel, right below it). It lists only the current
-Session's **direct children**, one two-line card each: name plus a detail line
-(a local child shows its roster label, an `external` agy task its settlement
-summary), with status and elapsed time on the right.
+Session's **direct children**, one **single-line row each**: name, roster label,
+the model and thinking level it actually ran on (`Hy4 flash Free · High`), with
+status, elapsed time (ticking every second while it runs) and the run's
+turn/step counts (`3 turns · 24 steps`, the same figures as the composer footer)
+on the right; an `external` (agy) task keeps its settlement summary inline. Each
+field truncates on its own, so the roster label gives way first and the status
+and figures stay readable in a narrow window.
+
+Model, effort and counts come from the child's own non-activating projection
+read (`session.projections`, without opening its conversation): a running row
+refreshes on a 4-second cadence, and one final read after the stop freezes the
+totals on the ended row.
 
 - Three states only: **running / ended / unknown**. Neither `running=false` nor
   `subagentTiming.lastTurnCompleted` counts as a settlement (a continuable child
   is idle between turns), so without evidence the card says "unknown" rather
   than claiming "ended".
 - Running cards persist; ended and unknown cards disappear **one minute** after
-  their last evidence, and the dock renders nothing once no card remains. At
-  most five cards, running first, then newest evidence, with a `+N` overflow
-  line.
+  their last evidence, and the dock renders nothing once no card remains. An
+  "unknown" row needs real evidence — the child's own `updatedAt`, or the moment
+  this dock watched it stop running — so a child that stopped hours ago with a
+  projected `updatedAt` of `0` is not resurrected as a fresh row on every mount.
+  At most **three** cards (`widgetMaxRows`, 1–10, default 3), running first, then
+  newest evidence, with a `+N` overflow line.
 - Clicking a local child opens its transcript; an `external` (agy) card jumps to
   the External tasks tab. A host without the Session navigation service, or a
   hidden tab, disables the card and names the reason in its tooltip.
@@ -295,6 +307,7 @@ section of the cordis.patch.yml `insert` entry):
 | `agentSwitches` | `{}` (volatile) | **The inline-switch store**: per agent name, the set values of the five switches — `model` (full `provider/model`) / `thinking` (reasoning tier) / `dispatch` (`foreground`/`background`) / `resume` (`on`/`off`) / `maxRounds` (positive integer); omitted fields follow the agent file and defaults. See "Inline agent switches". |
 | `roundCapGrace` | `7` (volatile) | Wrap-up grace rounds after the round cap: one reminder fires at the cap, the child gets this many more rounds, then it is force-stopped and its marked partial output is returned; `0` = remind only, never force-stop. |
 | `hidePresetsEntry` | `false` (volatile) | Hides the Subagents tab in the sidebar (host-owned entries are unaffected); when both this and `hideAgyEntry` are true the sidebar entry is not registered. Applies live, no reload. |
+| `widgetMaxRows` | `3` (volatile) | Maximum subagent rows the in-conversation dock shows (1–10); the rest collapse into `+N`. The "Subagent panel" settings tab carries the same control; a hand-edited config applies live too. |
 | `ptcEnabled`    | `false`         | **The opt-in gate**: false (default) registers nothing extra; true registers the `codemode` tool at standing scope (visible to the main agent and every dispatched subagent) on the next plugin mount (dsh restart). Experimental — disabled by default. |
 | six jev keys    | see the ptc section | The volatile jev configuration: `jevEnabled` (default false = zero jev calls) / `jevBackend` (zen) / `jevModel` ('' = backend default) / `jevTimeoutMs` (3000) / `jevSecretFile` ('') / `storageDir` ('' = `<dsh home>/storages/ptc-subagent`). |
 | ten `agy*` keys | see the next section | Experimental agy member config (disabled by default): `agyEnabled` (default false) / `agyModel` ('' = agy default) / `agyThinking` ('' = agy default) / `agyBackground` (true) / `agyBackgroundTimeoutMs` (3600000) / `agyPermission` (reject) / `agyTimeoutMs` (600000) / `agyHandshakeTimeoutMs` (20000) / `agyMaxConcurrent` (1) / `hideAgyEntry` (false); all ten are volatile and apply immediately. |

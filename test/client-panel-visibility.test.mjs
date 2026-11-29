@@ -6,7 +6,7 @@ import { build } from 'esbuild'
 import { runInNewContext } from 'node:vm'
 import { fileURLToPath } from 'node:url'
 import { resolve } from 'node:path'
-import { checkedOf, PANEL_VISIBILITY_FIELDS } from '../src/client/panel-visibility-state.ts'
+import { checkedOf, maxRowsOf, PANEL_VISIBILITY_FIELDS, WIDGET_MAX_ROWS_FIELD, WIDGET_MAX_ROWS_OPTIONS } from '../src/client/panel-visibility-state.ts'
 import { panelVisibilityStringsFor } from '../src/client/strings.ts'
 
 // --- pure derivation: user layer > resolved value > false --------------------
@@ -23,6 +23,16 @@ for (const field of PANEL_VISIBILITY_FIELDS) {
     'an explicit user value wins over the resolved value',
   )
 }
+
+// --- row cap: user layer > resolved value > default 3, junk clamps -----------
+assert.equal(maxRowsOf(snapshot()), 3, 'the dock defaults to three rows')
+assert.equal(maxRowsOf(snapshot({ value: { widgetMaxRows: 6 } })), 6)
+assert.equal(maxRowsOf(snapshot({ value: { widgetMaxRows: 6 }, user: { widgetMaxRows: 1 } })), 1)
+assert.equal(maxRowsOf(snapshot({ value: { widgetMaxRows: 99 } })), 10, 'the cap clamps to the schema maximum')
+assert.equal(maxRowsOf(snapshot({ user: { widgetMaxRows: 0 } })), 1, 'the cap clamps to the schema minimum')
+assert.equal(maxRowsOf(snapshot({ value: { widgetMaxRows: 'junk' } })), 3, 'junk falls back to the default')
+assert.deepEqual([...WIDGET_MAX_ROWS_OPTIONS], [1, 2, 3, 4, 5, 6, 7, 8, 9, 10])
+assert.equal(WIDGET_MAX_ROWS_FIELD, 'widgetMaxRows')
 
 // Compile the real component, then mount it with a tiny React face.
 const root = fileURLToPath(new URL('../', import.meta.url))
@@ -169,6 +179,20 @@ for (const overrides of [{ status: 'loading' }, { status: 'unavailable' }, { wri
   await flush()
   assert.equal(face.calls.length, before, 'a disabled switch cannot write')
 }
+
+// --- the row-cap select writes its own key and follows the snapshot ----------
+face = makeFace({ value: { widgetMaxRows: 3 }, user: {} })
+nodes = render(face)
+const select = nodes.find(node => node.type === 'select' && node.props?.['data-max-rows-field'] === WIDGET_MAX_ROWS_FIELD)
+assert.ok(select, 'the settings tab renders the row-cap select')
+assert.equal(select.props.value, 3)
+select.props.onChange({ target: { value: '6' } })
+await flush()
+assert.deepEqual(face.calls.at(-1), { field: WIDGET_MAX_ROWS_FIELD, value: 6 })
+assert.equal(nodes.find(node => node.type === 'select' && node.props?.['data-max-rows-field'] === WIDGET_MAX_ROWS_FIELD).props.value, 3, 'a write alone must not flip the select')
+face.setSnapshot({ user: { widgetMaxRows: 6 } })
+assert.equal(render(face).find(node => node.type === 'select' && node.props?.['data-max-rows-field'] === WIDGET_MAX_ROWS_FIELD).props.value, 6)
+assert.ok(textOf(render(face)).some(text => text.includes('widgetMaxRows')))
 
 // --- four-language tab label --------------------------------------------------
 assert.equal(panelVisibilityStringsFor('zh').tabLabel, '子智能体面板')
