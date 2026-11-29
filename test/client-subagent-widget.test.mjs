@@ -55,6 +55,19 @@ reduced = reduceSubagentWidget(
 )
 assert.deepEqual(reduced.rows.map(row => row.id), ['running'])
 
+// A projected child that reports `updatedAt: 0` still gets a visible window from
+// the caller's stop observation instead of expiring at creation.
+reduced = reduceSubagentWidget(
+  [local('projected')],
+  { projected: { running: false, updatedAt: 0 } },
+  [],
+  NOW,
+  Number.POSITIVE_INFINITY,
+  new Map([['projected', NOW - 1_000]]),
+)
+assert.deepEqual(reduced.rows.map(row => [row.id, row.status]), [['projected', 'unknown']])
+assert.equal(reduced.rows[0].expiresAt, NOW - 1_000 + SUBAGENT_WIDGET_RETENTION_MS)
+
 // External rows use the caller deadline, then settle explicitly when a notice arrives.
 const timeout = 600_000
 const staleAt = NOW - 1_000
@@ -178,11 +191,51 @@ controller.dispose()
   assert.equal(pageCalls, 2, 'a stopped child re-reads the page without a parent update')
   assert.equal(flip.getSnapshot().rows[0].status, 'ended')
 
-  // Unprovable rows stop paging once the card has expired instead of polling forever.
-  clock += SUBAGENT_WIDGET_RETENTION_MS + 1_000
-  await flip.load(false)
-  assert.equal(pageCalls, 2, 'an expired row stops asking for proof')
   flip.dispose()
+}
+
+// An unprovable stop retries inside one retention window and then stops for good.
+{
+  let clock = NOW
+  let pageCalls = 0
+  const rows = new Map([['never', { running: true, updatedAt: 0 }]])
+  const blocked = new SubagentWidgetController({
+    catalog: () => [local('never')],
+    // The Host's session list can report 0 for a projected child: nothing here
+    // may be used as the stop clock.
+    session: id => id === 'parent' ? { running: true, updatedAt: NOW } : rows.get(id),
+    refresh: async () => {},
+    page: async () => { pageCalls += 1; return { settlements: [], hasMore: false, earliestTime: clock - 100 } },
+    backgroundTimeoutMs: () => timeout,
+    subscribe: () => () => {},
+  }, 'en', () => clock)
+  blocked.setSession('parent')
+  await blocked.load(true)
+  assert.equal(pageCalls, 1)
+
+  // Stop observed at NOW+10s: the first read happens right away and misses.
+  clock += 10_000
+  rows.set('never', { running: false, updatedAt: 0 })
+  await blocked.load(false)
+  assert.equal(pageCalls, 2, 'the stop edge reads the page once')
+  assert.equal(blocked.getSnapshot().rows[0]?.status, 'unknown')
+
+  // Still inside the window: the tick keeps asking, throttled to one page per 3 s.
+  clock += 4_000
+  await blocked.load(false)
+  assert.equal(pageCalls, 3, 'the retry is still armed inside the window')
+  clock += 3_000
+  await blocked.load(false)
+  assert.equal(pageCalls, 4)
+
+  // Window over with no notice: the row has expired and the controller stops.
+  clock += SUBAGENT_WIDGET_RETENTION_MS
+  await blocked.load(false)
+  clock += SUBAGENT_WIDGET_RETENTION_MS
+  await blocked.load(false)
+  assert.equal(pageCalls, 4, 'an unprovable row stops asking after the retention window')
+  assert.deepEqual(blocked.getSnapshot().rows, [])
+  blocked.dispose()
 }
 
 console.log('client-subagent-widget: PASS — conservative settlement, expiry, external timeout, cap, counts and controller reads')

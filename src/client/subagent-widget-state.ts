@@ -74,9 +74,15 @@ export class SubagentWidgetController {
   private lastCatalogKey?: string
   private pageLoadedSession?: string
   private lastParentUpdatedAt?: number
-  private lastPageReadAt = 0
+  private lastPageAttemptAt = 0
   /** A parent update asked for a page read that the throttle deferred. */
   private pendingSoftPage = false
+  /**
+   * When this controller first saw a child stop running. The Host's session-list
+   * `updatedAt` is not a stop signal (it tracks prompt activity, and catalog rows
+   * can report `0`), so the proof window is anchored to our own observation.
+   */
+  private readonly stoppedAt = new Map<string, number>()
 
   constructor(client: SubagentWidgetClient, language: Language = 'zh', now: () => number = () => Date.now()) {
     this.client = client
@@ -104,12 +110,13 @@ export class SubagentWidgetController {
     if (sessionId === this.sessionId) return
     this.sessionId = sessionId
     this.settlements.clear()
+    this.stoppedAt.clear()
     this.lastCatalog = undefined
     this.lastSessions = {}
     this.lastCatalogKey = undefined
     this.pageLoadedSession = undefined
     this.lastParentUpdatedAt = undefined
-    this.lastPageReadAt = 0
+    this.lastPageAttemptAt = 0
     this.pendingSoftPage = false
     this.publish({ sessionId, rows: [], hiddenCount: 0, totalCount: 0, runningCount: 0, observedAt: this.now(), error: undefined })
     if (this.active) void this.load(true)
@@ -158,7 +165,7 @@ export class SubagentWidgetController {
 
   private reduce(now: number): void {
     const catalog = this.lastCatalog ?? []
-    const reduced = reduceSubagentWidget(catalog, this.lastSessions, [...this.settlements.values()], now, this.timeoutMs())
+    const reduced = reduceSubagentWidget(catalog, this.lastSessions, [...this.settlements.values()], now, this.timeoutMs(), this.stoppedAt)
     const next: SubagentWidgetSnapshot = {
       ...this.snapshot,
       rows: reduced.rows,
@@ -173,30 +180,43 @@ export class SubagentWidgetController {
     this.publish(next)
   }
 
+  /** Record the stop edge of every local child; a running child clears its window. */
+  private trackStops(catalog: readonly SubagentCatalogEntry[], facts: Readonly<Record<string, SubagentSessionFact | undefined>>): void {
+    const now = this.now()
+    for (const row of catalog) {
+      const fact = facts[row.id]
+      if (fact === undefined) continue
+      if (fact.running === true) this.stoppedAt.delete(row.id)
+      else if (!this.stoppedAt.has(row.id)) this.stoppedAt.set(row.id, now)
+    }
+  }
+
   /**
    * A local child that stopped running without a settlement yet: only the history
-   * page can prove it ended. The host does not bump the parent's `updatedAt` when
-   * a settlement notice lands, so this edge (and a still-listed unknown row) is
-   * the only signal the controller gets; retrying stops when the row expires.
+   * page can prove it ended. The Host neither bumps the parent's `updatedAt` when
+   * a settlement notice lands nor reports a trustworthy child `updatedAt`, so the
+   * window runs from the stop this controller observed; after one retention window
+   * an unprovable row stops asking.
    */
   private proofPending(
     catalog: readonly SubagentCatalogEntry[] | undefined = this.lastCatalog,
     facts: Readonly<Record<string, SubagentSessionFact | undefined>> = this.lastSessions,
   ): boolean {
     if (catalog === undefined) return false
+    const now = this.now()
     for (const row of catalog) {
       const fact = facts[row.id]
       if (fact === undefined || fact.running === true) continue
       if (this.settlements.has(row.id)) continue
-      if (this.now() < fact.updatedAt + SUBAGENT_WIDGET_RETENTION_MS) return true
-      if (this.snapshot.rows.some(visible => visible.id === row.id)) return true
+      const stoppedAt = this.stoppedAt.get(row.id)
+      if (stoppedAt !== undefined && now < stoppedAt + SUBAGENT_WIDGET_RETENTION_MS) return true
     }
     return false
   }
 
   private repaint(): void {
     if (!this.active) return
-    if (this.now() - this.lastPageReadAt >= PAGE_MIN_INTERVAL_MS
+    if (this.now() - this.lastPageAttemptAt >= PAGE_MIN_INTERVAL_MS
       && (this.pendingSoftPage || this.proofPending())) {
       void this.load(false)
       return
@@ -227,9 +247,10 @@ export class SubagentWidgetController {
         // continuously. Remember the debt so the tick retries once the window
         // opens instead of dropping the signal.
         if (parentUpdatedAt !== this.lastParentUpdatedAt) this.pendingSoftPage = true
+        this.trackStops(catalog, facts)
         const shouldPage = this.pageLoadedSession !== sessionId
           || this.lastCatalogKey !== nextCatalogKey
-          || (this.pendingSoftPage || this.proofPending(catalog, facts)) && now - this.lastPageReadAt >= PAGE_MIN_INTERVAL_MS
+          || (this.pendingSoftPage || this.proofPending(catalog, facts)) && now - this.lastPageAttemptAt >= PAGE_MIN_INTERVAL_MS
         let error = this.snapshot.error
         if (shouldPage) {
           try {
@@ -242,10 +263,13 @@ export class SubagentWidgetController {
               if (previous === undefined || nextAt >= previousAt) this.settlements.set(settlement.senderSessionId, settlement)
             }
             this.pageLoadedSession = sessionId
-            this.lastPageReadAt = this.now()
+            this.lastPageAttemptAt = this.now()
             this.pendingSoftPage = false
             error = undefined
           } catch (cause) {
+            // A failed attempt still spends the throttle window: the stop-proof
+            // retry would otherwise hammer a failing RPC once per tick.
+            this.lastPageAttemptAt = this.now()
             error = messageOf(cause)
           }
         }

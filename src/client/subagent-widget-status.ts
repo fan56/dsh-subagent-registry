@@ -51,6 +51,8 @@ export function reduceSubagentWidget(
   settlements: readonly AgySettlement[],
   now: number,
   backgroundTimeoutMs: number = Number.POSITIVE_INFINITY,
+  /** When the caller first saw each child stop; the Host's `updatedAt` is not a stop clock. */
+  stoppedAt: ReadonlyMap<string, number> = new Map(),
 ): SubagentWidgetReduction {
   const byId = new Map<string, SubagentCatalogEntry>()
   for (const row of catalog) {
@@ -101,7 +103,9 @@ export function reduceSubagentWidget(
       evidenceAt = settledAt
     } else {
       status = 'unknown'
-      evidenceAt = finiteTime(fact?.updatedAt) ?? row.createdAt
+      // A projected child can report `updatedAt: 0`; without the caller's stop
+      // observation such a row would expire before anyone could see it.
+      evidenceAt = Math.max(finiteTime(fact?.updatedAt) ?? row.createdAt, stoppedAt.get(row.id) ?? 0)
     }
 
     // No expiry without evidence: a local child missing from the session list

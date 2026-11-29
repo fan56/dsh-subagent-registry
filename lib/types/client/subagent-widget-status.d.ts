@@ -35,4 +35,6 @@ export declare const SUBAGENT_WIDGET_RETENTION_MS = 60000;
  * session update proves it ended. External rows have no local Session, so the
  * caller's background deadline provides their only stale inference.
  */
-export declare function reduceSubagentWidget(catalog: readonly SubagentCatalogEntry[], sessions: Readonly<Record<string, SubagentSessionFact | undefined>>, settlements: readonly AgySettlement[], now: number, backgroundTimeoutMs?: number): SubagentWidgetReduction;
+export declare function reduceSubagentWidget(catalog: readonly SubagentCatalogEntry[], sessions: Readonly<Record<string, SubagentSessionFact | undefined>>, settlements: readonly AgySettlement[], now: number, backgroundTimeoutMs?: number, 
+/** When the caller first saw each child stop; the Host's `updatedAt` is not a stop clock. */
+stoppedAt?: ReadonlyMap<string, number>): SubagentWidgetReduction;

@@ -41,9 +41,15 @@ export declare class SubagentWidgetController {
     private lastCatalogKey?;
     private pageLoadedSession?;
     private lastParentUpdatedAt?;
-    private lastPageReadAt;
+    private lastPageAttemptAt;
     /** A parent update asked for a page read that the throttle deferred. */
     private pendingSoftPage;
+    /**
+     * When this controller first saw a child stop running. The Host's session-list
+     * `updatedAt` is not a stop signal (it tracks prompt activity, and catalog rows
+     * can report `0`), so the proof window is anchored to our own observation.
+     */
+    private readonly stoppedAt;
     constructor(client: SubagentWidgetClient, language?: Language, now?: () => number);
     getSnapshot: () => SubagentWidgetSnapshot;
     subscribe: (listener: () => void) => (() => void);
@@ -57,11 +63,14 @@ export declare class SubagentWidgetController {
     private factsOf;
     private timeoutMs;
     private reduce;
+    /** Record the stop edge of every local child; a running child clears its window. */
+    private trackStops;
     /**
      * A local child that stopped running without a settlement yet: only the history
-     * page can prove it ended. The host does not bump the parent's `updatedAt` when
-     * a settlement notice lands, so this edge (and a still-listed unknown row) is
-     * the only signal the controller gets; retrying stops when the row expires.
+     * page can prove it ended. The Host neither bumps the parent's `updatedAt` when
+     * a settlement notice lands nor reports a trustworthy child `updatedAt`, so the
+     * window runs from the stop this controller observed; after one retention window
+     * an unprovable row stops asking.
      */
     private proofPending;
     private repaint;
