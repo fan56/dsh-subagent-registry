@@ -6,6 +6,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+## [0.27.1] - 2026-11-30
+
 ### Fixed
 - **Subagents page cards now reflect the effective runtime configuration.** The per-agent chips (模型 / 思考强度 / 后台 / 轮次上限) previously read only the `.md` frontmatter, so an inline switch override (e.g. a model picked in the strip below the card) dispatched live but the chip kept showing the stale file value. Chips now prefer the switch view's server-computed `effective` snapshot and fall back to the frontmatter only when no override snapshot exists. The 叶子 chip stays frontmatter-only (`deep` has no runtime switch).
 
