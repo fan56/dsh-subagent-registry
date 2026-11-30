@@ -2,7 +2,7 @@
 import type { SubagentCatalogEntry } from '@deepseek-ai/dsh-subagent/client'
 import type { Language } from '../preset-contract.ts'
 import { normalizeWidgetMaxRows } from '../preset-contract.ts'
-import type { AgySettlement } from './agy-status.ts'
+import { AGY_STALE_GRACE_MS, type AgySettlement } from './agy-status.ts'
 import type { AgySettlementPage } from './agy-state.ts'
 import {
   SUBAGENT_WIDGET_ENDED_LINGER_MS,
@@ -286,6 +286,27 @@ export class SubagentWidgetController {
   }
 
   /**
+   * External rows have no local session fact, so {@link proofPending} skips
+   * them and their settlement notice is the ONLY terminal proof. If the
+   * parent-update event that carried the notice was missed — or an earlier
+   * page read raced ahead of the durable write — the event-driven triggers
+   * never fire again and the card would sit at "running" forever (observed on
+   * a real agy run). While a live external row is still inside its background
+   * deadline, keep re-reading the page at the same throttled cadence as the
+   * panel instead of trusting events alone.
+   */
+  private externalProofPending(catalog: readonly SubagentCatalogEntry[] | undefined = this.lastCatalog): boolean {
+    if (catalog === undefined) return false
+    const deadline = this.timeoutMs()
+    const now = this.now()
+    for (const row of catalog) {
+      if (row.mode !== 'external' || this.settlements.has(row.id)) continue
+      if (now <= row.createdAt + deadline + AGY_STALE_GRACE_MS) return true
+    }
+    return false
+  }
+
+  /**
    * Read the child's own projections (model selection and whole-log turn/step
    * counts) without opening its conversation. The session list carries neither,
    * so a running child is re-read at {@link PROJECTION_POLL_MS} and a stopped one
@@ -339,7 +360,7 @@ export class SubagentWidgetController {
       this.hydrate()
     }
     if (now - this.lastPageAttemptAt >= PAGE_MIN_INTERVAL_MS
-      && (this.pendingSoftPage || this.proofPending())) {
+      && (this.pendingSoftPage || this.proofPending() || this.externalProofPending())) {
       void this.load(false)
     }
   }
@@ -366,7 +387,7 @@ export class SubagentWidgetController {
         this.trackStops(catalog, facts)
         const shouldPage = this.pageLoadedSession !== sessionId
           || this.lastCatalogKey !== nextCatalogKey
-          || (this.pendingSoftPage || this.proofPending(catalog, facts)) && now - this.lastPageAttemptAt >= PAGE_MIN_INTERVAL_MS
+          || (this.pendingSoftPage || this.proofPending(catalog, facts) || this.externalProofPending(catalog)) && now - this.lastPageAttemptAt >= PAGE_MIN_INTERVAL_MS
         let error = this.snapshot.error
         if (shouldPage) {
           try {

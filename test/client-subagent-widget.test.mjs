@@ -469,4 +469,71 @@ controller.dispose()
   mounted.dispose()
 }
 
+// Regression (real agy run, session a41e1b83): a settlement landed in the
+// parent history while neither the parent's `updatedAt` nor the catalog moved,
+// so the event-driven page triggers never fired and the dock card sat at
+// "running" for minutes while the agy panel already showed completed. A live
+// external row must keep asking for its settlement proof at the tick cadence.
+{
+  let clock = NOW
+  let pageCalls = 0
+  const agyRow = external('agy-1', NOW - 1_000)
+  const fallback = new SubagentWidgetController({
+    catalog: () => [agyRow],
+    // No local session fact for an external row, and no parent update either.
+    session: id => id === 'parent' ? { running: true, updatedAt: NOW } : undefined,
+    refresh: async () => {},
+    projections: async () => ({}),
+    page: async () => {
+      pageCalls += 1
+      return { settlements: pageCalls === 1 ? [] : [settlement('agy-1', clock - 1, 'completed')], hasMore: false, earliestTime: clock - 100 }
+    },
+    backgroundTimeoutMs: () => timeout,
+    subscribe: () => () => {},
+  }, 'en', () => clock)
+  fallback.setSession('parent')
+  fallback.open()
+  await fallback.load(true)
+  assert.equal(pageCalls, 1)
+  assert.equal(fallback.getSnapshot().rows[0].status, 'running')
+
+  // No events at all — just the tick after the throttle window opens.
+  clock += 3_500
+  fallback.repaint()
+  await new Promise(resolve => setTimeout(resolve, 0))
+  assert.equal(pageCalls, 2, 'the tick repages for the external row without any event')
+  assert.equal(fallback.getSnapshot().rows[0].status, 'ended')
+
+  // After the short linger the settled row is gone and the dock stops asking.
+  clock += SUBAGENT_WIDGET_ENDED_LINGER_MS + 1
+  fallback.repaint()
+  await new Promise(resolve => setTimeout(resolve, 0))
+  assert.equal(pageCalls, 2, 'a settled external row stops the fallback reads')
+  assert.deepEqual(fallback.getSnapshot().rows, [])
+  fallback.dispose()
+}
+
+// A past-deadline external row (unknown) does not keep the fallback reading.
+{
+  let clock = NOW
+  let pageCalls = 0
+  const staleRow = external('agy-old', NOW - 1_000 - timeout - AGY_STALE_GRACE_MS)
+  const quiet = new SubagentWidgetController({
+    catalog: () => [staleRow],
+    session: id => id === 'parent' ? { running: true, updatedAt: NOW } : undefined,
+    refresh: async () => {},
+    projections: async () => ({}),
+    page: async () => { pageCalls += 1; return { settlements: [], hasMore: false, earliestTime: clock - 100 } },
+    backgroundTimeoutMs: () => timeout,
+    subscribe: () => () => {},
+  }, 'en', () => clock)
+  quiet.setSession('parent')
+  await quiet.load(true)
+  assert.equal(pageCalls, 1)
+  clock += 3_500
+  await quiet.load(false)
+  assert.equal(pageCalls, 1, 'an unknown external row never repages')
+  quiet.dispose()
+}
+
 console.log('client-subagent-widget: PASS — conservative settlement, expiry, external timeout, cap, counts and controller reads')
