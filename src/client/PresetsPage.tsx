@@ -279,9 +279,18 @@ export function PresetsPage({ controller }: PresetsPageProps) {
         <div className={styles.list}>
           {state.list?.entries.map(entry => {
             const displayName = entry.fields.display_name || entry.id
-            const isThinkingActive = Boolean(entry.fields.thinking && entry.fields.thinking !== 'off')
-            const thinkingValue = entry.fields.thinking || t.inheritDefault
-            const modelValue = entry.fields.model || t.inheritDefault
+            // Chips reflect the effective runtime configuration (inline switch
+            // overrides win); the .md frontmatter is only the fallback.
+            const effective = state.switches[entry.id]?.effective
+            const effectiveModel = effective?.model ?? entry.fields.model
+            const effectiveThinking = effective?.thinking ?? entry.fields.thinking
+            const effectiveDispatch = effective?.dispatch ?? (entry.fields.background === 'true' ? 'background' : 'foreground')
+            const effectiveMaxRounds = effective?.maxRounds !== undefined
+              ? String(effective.maxRounds)
+              : entry.fields.maxRounds
+            const isThinkingActive = Boolean(effectiveThinking && effectiveThinking !== 'off')
+            const thinkingValue = effectiveThinking || t.inheritDefault
+            const modelValue = effectiveModel || t.inheritDefault
 
             return (
               <article
@@ -384,15 +393,15 @@ export function PresetsPage({ controller }: PresetsPageProps) {
                       <span className={styles.chipValue}>{thinkingValue}</span>
                     </span>
 
-                    {entry.fields.background && (
+                    {(effectiveDispatch === 'background' || entry.fields.background) && (
                       <span
                         className={styles.metaChip}
                         data-kind="background"
-                        title={entry.fields.background === 'true' ? t.backgroundContinuousTitle : t.backgroundOnceTitle}
+                        title={effectiveDispatch === 'background' ? t.backgroundContinuousTitle : t.backgroundOnceTitle}
                       >
                         <BackgroundIcon className={styles.chipIcon} />
                         <span className={styles.chipValue}>
-                          {entry.fields.background === 'true' ? t.backgroundContinuous : t.backgroundForeground}
+                          {effectiveDispatch === 'background' ? t.backgroundContinuous : t.backgroundForeground}
                         </span>
                       </span>
                     )}
@@ -410,14 +419,14 @@ export function PresetsPage({ controller }: PresetsPageProps) {
                       </span>
                     )}
 
-                    {entry.fields.maxRounds && (
+                    {effectiveMaxRounds && (
                       <span
                         className={styles.metaChip}
                         data-kind="rounds"
-                        title={t.roundsTitle(entry.fields.maxRounds)}
+                        title={t.roundsTitle(effectiveMaxRounds)}
                       >
                         <RoundsIcon className={styles.chipIcon} />
-                        <span className={styles.chipValue}>{t.roundsValue(entry.fields.maxRounds)}</span>
+                        <span className={styles.chipValue}>{t.roundsValue(effectiveMaxRounds)}</span>
                       </span>
                     )}
                   </div>
