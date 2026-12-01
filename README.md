@@ -7,6 +7,12 @@
 可按名调用的 subagent：主对话通过 `use_agent` 点名调用，`ask_agent` 对后台
 代理追问并等回复。跑在 dsh 自带的 `spawn` provider 上，纯插件、不改 dsh 本体。
 
+## Demo
+
+https://github.com/user-attachments/assets/e2c62ac6-4dac-4d7b-babd-e7e06c9a8166
+
+*演示经 `agy`（Google Antigravity / ACP）接入 subagent：外部任务面板、子智能体预设与模型切换、以及主会话委派流程（中文旁白 + 英文字幕）。*
+
 ## 特点
 
 - **一个 markdown 文件就是一个 agent** — frontmatter 写模型/思考强度，正文就是
