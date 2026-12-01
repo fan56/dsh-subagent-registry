@@ -8,6 +8,12 @@ conversation invokes them by name through `use_agent`, background runs take
 follow-ups via `ask_agent`, and interrupted runs resume from their saved
 partial work. No host patching, no code — a markdown file per agent.
 
+## Demo
+
+https://github.com/user-attachments/assets/e2c62ac6-4dac-4d7b-babd-e7e06c9a8166
+
+*Walkthrough of the experimental `agy` (Google Antigravity over ACP) subagent integration: external tasks panel, subagent presets & model selection, and delegation from the main session (Chinese narration with English subtitles).*
+
 ## Why
 
 - **One markdown file is one agent** — frontmatter carries the model/thinking
