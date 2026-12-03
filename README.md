@@ -452,6 +452,27 @@ dsh plugin --profile tui add ~/github/dsh-subagent-registry
 配置里以稳定 id `dsh-subagent-registry` 加载，或通过 bundle patch 挂载
 （挂法见本仓 `cordis.patch.yml`）。
 
+### 更新
+
+exact pin 下裸 `update` 不越范围，是 no-op。升级到指定版本：
+
+```sh
+dsh plugin --profile <name> add @aiwayds/dsh-subagent-registry@<version>
+```
+
+**Desktop GUI 更新卡在「停止并移除 <旧版本>」，报
+`ERR_PNPM_RESOLUTION_POLICY_VIOLATIONS_UNHANDLED`？**
+这是 pnpm 11 的 `minimumReleaseAge` 供应链策略在更新流程的**移除 / 重新解析**
+步骤产生了违规，而 DSH Desktop 的这条调用路径尚未处理它。**profile 不会被
+弄坏**——安装回滚，仍停在旧版本。自救（任选其一）：
+
+1. **重启 DSH，在 GUI 里重新点更新**（实测有效）：重试时 pnpm 会自动把该版本
+   追加到 profile `pnpm-workspace.yaml` 的 `minimumReleaseAgeExclude` 并完成安装。
+2. 终端跑上面那条 `add` 命令，效果相同（pnpm 自动写排除项）。
+
+提示：在 `pnpm-workspace.yaml` 里设 `minimumReleaseAgeStrict: true` 可让 pnpm
+改为逐次询问而不是自动放行。
+
 ## 卸载
 
 ```sh

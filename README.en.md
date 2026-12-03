@@ -536,6 +536,31 @@ the plugin under the stable id `dsh-subagent-registry` in your profile's
 config, or mount it through a bundle patch (see `cordis.patch.yml` in this
 repo for the pattern).
 
+### Updating
+
+Under exact pins a bare `update` never leaves its range and is a no-op. To move
+to a specific version:
+
+```sh
+dsh plugin --profile <name> add @aiwayds/dsh-subagent-registry@<version>
+```
+
+**Desktop GUI update stalls at "stop and remove <old version>" with
+`ERR_PNPM_RESOLUTION_POLICY_VIOLATIONS_UNHANDLED`?**
+That is pnpm 11's `minimumReleaseAge` supply-chain policy producing a violation
+in the update flow's **removal / re-resolution** step, which the DSH Desktop
+call path does not yet handle. **Your profile is not corrupted** — the install
+rolls back and you stay on the old version. Recovery (either works):
+
+1. **Restart DSH and click update in the GUI again** (verified to work): on the
+   retry pnpm appends the version to the profile `pnpm-workspace.yaml`'s
+   `minimumReleaseAgeExclude` and completes the install.
+2. Run the `add` command above in a terminal — same effect (pnpm writes the
+   exclusion itself).
+
+Tip: set `minimumReleaseAgeStrict: true` in `pnpm-workspace.yaml` to make pnpm
+prompt per version instead of allowing automatically.
+
 ## Uninstall
 
 ```sh
