@@ -6,6 +6,23 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+### Fixed
+- **A finished external (agy) row no longer sits at "running" until its deadline.**
+  The dock's only "ended" evidence for an external row is the durable
+  `subagent-settled` notice in the parent history; when the notice slid outside
+  the 200-message page window the row stayed "running" for the whole background
+  deadline (up to an hour) even though the run had already settled — observed on
+  a real agy run whose dock card showed 运行中 46m26s while the External tasks
+  panel already showed 已完成. The `list` reply now carries `agyActiveRuns`, the
+  in-flight agy run count per parent Session (keyed by the dispatching Session's
+  id). When the row's own Session reports zero in-flight runs and no notice is
+  provable, the dock retires the row as "unknown" anchored to the first idle
+  observation — it disappears five seconds later, and the dock stops spending
+  fallback page reads on it. Only the current Session's count retires a row;
+  runs in other Sessions do not affect it. A Session absent from the host's
+  dictionary keeps the previous deadline behaviour, as do hosts without the
+  new field.
+
 ## [0.27.1] - 2026-11-30
 
 ### Fixed

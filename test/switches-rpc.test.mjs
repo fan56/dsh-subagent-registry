@@ -111,6 +111,7 @@ async function harness(options = {}) {
       return agyRow()
     },
     getAgyBackgroundTimeoutMs: () => 600000,
+    getAgyActiveRuns: () => ({}),
     getWidgetMaxRows: () => 3,
     isPresetsTabVisible: () => true,
     isAgyTabVisible: () => true,
@@ -233,6 +234,7 @@ async function harness(options = {}) {
     assert.equal(scribe.effective.model, 'smoke/scribe', 'frontmatter still feeds the effective value')
     assert.equal(list.builtinMembers[0].enabled, true)
     assert.equal(list.builtinMembers[0].effective.dispatch, 'background')
+    assert.deepEqual(list.agyActiveRuns, {}, 'the list reply exposes in-flight agy runs keyed by parent Session')
     assert.equal(h.refreshes, 0, 'reading the list never refreshes the roster')
     console.log('PASS list: switches/effective injected for file agents; read stays refresh-free')
   } finally { await h.dispose() }
@@ -458,6 +460,7 @@ async function harness(options = {}) {
     readBuiltinMembers: createAgyMemberReader(realDeps),
     setAgySwitch: createAgySwitchWriter(realDeps),
     getAgyBackgroundTimeoutMs: () => 3600000,
+    getAgyActiveRuns: () => ({}),
     isAgyTabVisible: () => true,
   }
   // A direct registerPresetsRpc call over an in-memory store: the agyDeps

@@ -264,6 +264,7 @@ async function readChildProjection(
 function widgetClientOf(
   ctx: Context & { readonly connection: ConnectionHandle },
   backgroundTimeoutMs: () => number | undefined,
+  activeExternalRuns: (sessionId: string) => number | undefined,
 ): SubagentWidgetClient {
   const labels = modelLabelReader(ctx)
   return {
@@ -278,6 +279,7 @@ function widgetClientOf(
       await ctx.sessions.refreshProjections(sessionId as Parameters<typeof ctx.sessions.refreshProjections>[0])
     },
     backgroundTimeoutMs,
+    activeExternalRuns,
     subscribe: listener => ctx.sessions.list.subscribe(listener),
   }
 }
@@ -388,10 +390,21 @@ export function apply(ctx: Context & { readonly connection: ConnectionHandle }):
   const browserLanguage = typeof navigator === 'undefined' ? undefined : navigator.language
   const fallbackLanguage: Language = browserLanguage?.toLowerCase().startsWith('en') ? 'en' : 'zh'
   let agyBackgroundTimeoutMs: number | undefined
+  let agyActiveRunsByParent: Record<string, number> | undefined
   const agyController = new AgyController(agyClientOf(ctx, () => agyBackgroundTimeoutMs), fallbackLanguage)
   // One controller per plugin activation: the dock is mounted by the single
   // Conversation root, and its open/close pair tracks that mount.
-  const widgetController = new SubagentWidgetController(widgetClientOf(ctx, () => agyBackgroundTimeoutMs), fallbackLanguage)
+  const widgetController = new SubagentWidgetController(
+    widgetClientOf(ctx, () => agyBackgroundTimeoutMs, sessionId => {
+      // Keyed by parent Session id: a run another session dispatched must not
+      // keep this session's finished row alive. A missing key means the host
+      // has not reported this session (or runs an older server) — undefined,
+      // never 0, so the deadline logic stays in charge.
+      const runs = sessionId === undefined ? undefined : agyActiveRunsByParent?.[sessionId]
+      return typeof runs === 'number' && Number.isFinite(runs) && runs >= 0 ? runs : undefined
+    }),
+    fallbackLanguage,
+  )
   // One tab-request source for the whole entry: a seq counter makes a repeated
   // "show External tasks" click observable, even on an already-mounted panel.
   let tabRequest: TabRequest = { tab: 'presets', seq: 0 }
@@ -566,11 +579,29 @@ export function apply(ctx: Context & { readonly connection: ConnectionHandle }):
     const readFacts = (value: SubagentList): PanelVisibility => {
       const supplied = value[AGY_LIST_TIMEOUT_FIELD]
       agyBackgroundTimeoutMs = typeof supplied === 'number' && Number.isFinite(supplied) ? supplied : undefined
+      // The dock retires an external row once the host reports its parent
+      // session has zero in-flight agy runs. Keep only entries whose value is
+      // a non-negative finite number; anything else (old server, junk) leaves
+      // the whole dictionary undefined and keeps the deadline logic.
+      const suppliedRuns = value.agyActiveRuns
+      if (suppliedRuns !== null && typeof suppliedRuns === 'object') {
+        const runs: Record<string, number> = {}
+        for (const [key, runCount] of Object.entries(suppliedRuns as Record<string, unknown>)) {
+          if (typeof runCount === 'number' && Number.isFinite(runCount) && runCount >= 0) runs[key] = runCount
+        }
+        agyActiveRunsByParent = runs
+      } else {
+        agyActiveRunsByParent = undefined
+      }
       const suppliedLanguage = value.language
       const language = suppliedLanguage && (LANGUAGES as readonly string[]).includes(suppliedLanguage) ? suppliedLanguage : fallbackLanguage
       agyController.setLanguage(language)
       widgetController.setLanguage(language)
       widgetController.setMaxRows(value.widgetMaxRows)
+      // The live agy-run hint may have moved without any session event (the
+      // dock's own triggers are event-driven), so every facts read gives the
+      // controller a chance to re-reduce; load() is idempotent and throttled.
+      void widgetController.load(false)
       return {
         showPresets: value.sidebar?.presets !== false,
         showAgy: value.sidebar?.agy !== false,

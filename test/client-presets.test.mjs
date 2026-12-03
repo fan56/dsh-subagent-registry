@@ -508,7 +508,7 @@ function mountLive({ sidebar = { presets: true, agy: true }, failBootstrap = fal
   const timers = new Map()
   let timerSeq = 0
   let listCalls = 0
-  let next = { ...list, language: 'zh', sidebar }
+  let next = { ...list, language: 'zh', sidebar, agyActiveRuns: {} }
   let formSnapshot = { status: 'ready', value: {}, user: {}, base: undefined, revision: 1, writable: true }
   const formListeners = new Set()
   const localForms = {

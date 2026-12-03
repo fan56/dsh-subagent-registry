@@ -60,9 +60,18 @@ export declare class AgyAcpProvider implements SubagentProvider {
     private readonly options;
     private readonly deps;
     private readonly inFlight;
+    /**
+     * In-flight runs per parent Session. The dock renders rows per parent
+     * session, so a process-level "any agy running" flag would keep a finished
+     * row in session A running just because session B dispatched a new one.
+     * Keyed by the parent Agent's session id; the entry is deleted at zero.
+     */
+    private readonly activeByParent;
     constructor(options: AgyAcpProviderOptions);
     /** Read per start: `agyMaxConcurrent` is volatile and must apply without a remount. */
     get maxConcurrent(): number;
+    /** In-flight agy runs keyed by the parent Agent's session id. */
+    activeRunsByParent(): ReadonlyMap<string, number>;
     /**
      * Concurrency verdict (design §3.4 mount reconciliation): local in-flight
      * runs PLUS the process-level abandoned counter (runs whose processes may

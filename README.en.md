@@ -243,7 +243,14 @@ totals on the ended row.
   this dock watched it stop running — so a child that stopped hours ago with a
   projected `updatedAt` of `0` is not resurrected as a fresh row on every mount.
   At most **three** cards (`widgetMaxRows`, 1–10, default 3), running first, then
-  newest evidence, with a `+N` overflow line.
+  newest evidence, with a `+N` overflow line. An `external` (agy) row has one
+  extra rule: when the host confirms **this Session** has no agy run in flight
+  (this Session's count in the `list` reply's `agyActiveRuns` dictionary is `0`)
+  but the settlement notice sits outside the read window, the row retires as
+  "unknown" and disappears after five seconds instead of waiting out the
+  deadline. Runs dispatched by other Sessions never affect this row, and a
+  Session the host dictionary does not report keeps the previous deadline
+  behaviour.
 - Clicking a local child opens its transcript; an `external` (agy) card jumps to
   the External tasks tab. A host without the Session navigation service, or a
   hidden tab, disables the card and names the reason in its tooltip.
