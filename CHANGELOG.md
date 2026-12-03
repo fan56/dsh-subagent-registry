@@ -4,6 +4,20 @@ All notable changes to this project will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.27.4] - 2026-12-03
+
+### Changed
+- **README (zh/en): new「更新 / Updating」section.** Documents the supported
+  upgrade command (`dsh plugin --profile <name> add
+  @aiwayds/dsh-subagent-registry@<version>` — exact pins make a bare `update`
+  a no-op) and what to do when a Desktop GUI update stalls at "stop and remove
+  <old version>" with `ERR_PNPM_RESOLUTION_POLICY_VIOLATIONS_UNHANDLED`: the
+  update flow's removal step hits a pnpm 11 `minimumReleaseAge` violation the
+  Desktop call path does not handle. The install rolls back, so the profile
+  stays on the old version. Recovery: restart DSH and retry in the GUI (pnpm
+  then appends the version to `minimumReleaseAgeExclude` itself), or run the
+  `add` command in a terminal. No code changes.
+
 ## [0.27.3] - 2026-12-03
 
 ### Fixed
