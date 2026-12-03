@@ -649,6 +649,10 @@ export function apply(ctx: Context, config: RunAgentConfig): void {
     readBuiltinMembers: createAgyMemberReader(agySwitchDeps),
     setAgySwitch: createAgySwitchWriter(agySwitchDeps),
     getAgyBackgroundTimeoutMs: () => readAgyLive().backgroundTimeoutMs,
+    // Same basis as `providerActive` (agy_busy) but keyed by the parent Agent's
+    // session id: the dock renders rows per parent session, so a run another
+    // session dispatched must never keep this session's finished row alive.
+    getAgyActiveRuns: () => Object.fromEntries(provider.activeRunsByParent()),
     // Both tabs read their hide switches live (oldfox P0-1: hidePresetsEntry
     // was a server-side dead key — the presets tab stayed advertised even when
     // the switch hid it).

@@ -59,4 +59,12 @@ export declare function reduceSubagentWidget(catalog: readonly SubagentCatalogEn
 /** When the caller first saw each child stop; the Host's `updatedAt` is not a stop clock. */
 stoppedAt?: ReadonlyMap<string, number>, 
 /** Visible rows before the `+N` overflow line; configured, default 3. */
-maxRows?: number): SubagentWidgetReduction;
+maxRows?: number, 
+/**
+ * When the host process first reported zero in-flight external runs.
+ * `undefined` = the host has not confirmed idle (older server, or runs are
+ * alive), so an unproven external row keeps the background-deadline logic;
+ * a timestamp proves the run ended by then, so the row becomes `unknown`
+ * with that moment as its evidence instead of waiting out the deadline.
+ */
+externalIdleAt?: number | undefined): SubagentWidgetReduction;

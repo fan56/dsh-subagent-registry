@@ -97,6 +97,13 @@ export class AgyAcpProvider implements SubagentProvider {
   // Every published run registers here so a plugin unload can cancel it
   // (design §3.4: unload disposes each in-flight run instead of waiting).
   private readonly inFlight = new Set<InFlightRun>()
+  /**
+   * In-flight runs per parent Session. The dock renders rows per parent
+   * session, so a process-level "any agy running" flag would keep a finished
+   * row in session A running just because session B dispatched a new one.
+   * Keyed by the parent Agent's session id; the entry is deleted at zero.
+   */
+  private readonly activeByParent = new Map<string, number>()
 
   constructor(options: AgyAcpProviderOptions) {
     this.options = options
@@ -106,6 +113,11 @@ export class AgyAcpProvider implements SubagentProvider {
   /** Read per start: `agyMaxConcurrent` is volatile and must apply without a remount. */
   get maxConcurrent(): number {
     return this.options.maxConcurrent ?? DEFAULT_MAX_CONCURRENT
+  }
+
+  /** In-flight agy runs keyed by the parent Agent's session id. */
+  activeRunsByParent(): ReadonlyMap<string, number> {
+    return this.activeByParent
   }
 
   /**
@@ -201,6 +213,10 @@ export class AgyAcpProvider implements SubagentProvider {
 
     let released = false
     let inFlight: InFlightRun | undefined
+    // The parent Agent's session id: the dock's rows are per parent session,
+    // so its run count must be too (one key per dispatching session).
+    const parentId: string = request.parent.id
+    this.activeByParent.set(parentId, (this.activeByParent.get(parentId) ?? 0) + 1)
     const release = (): void => {
       if (released) return
       released = true
@@ -210,6 +226,9 @@ export class AgyAcpProvider implements SubagentProvider {
         inFlight.abandoned = false
         abandonedRuns--
       }
+      const remaining = (this.activeByParent.get(parentId) ?? 1) - 1
+      if (remaining <= 0) this.activeByParent.delete(parentId)
+      else this.activeByParent.set(parentId, remaining)
       this.active--
       if (this.active === 0) this.options.onIdle?.()
     }

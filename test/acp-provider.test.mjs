@@ -249,4 +249,22 @@ async function stopAll(children) {
   console.log('PASS parallel cap: independent slots, all released')
 }
 
+// 9. The in-flight count is tracked per parent Session, not just process-wide:
+// the dock retires a finished row in one session while another session runs.
+{
+  const { provider, state } = makeProvider({ scenario: 'hang', maxConcurrent: 2 })
+  const parentA = makeRequest({ id: 'parent-a', session: { header: {} } }).request
+  const parentB = makeRequest({ id: 'parent-b', session: { header: {} } }).request
+  const runA = await provider.start(parentA)
+  assert.deepEqual([...provider.activeRunsByParent()], [['parent-a', 1]])
+  const runB = await provider.start(parentB)
+  assert.deepEqual(Object.fromEntries(provider.activeRunsByParent()), { 'parent-a': 1, 'parent-b': 1 })
+  await runA.dispose()
+  assert.deepEqual(Object.fromEntries(provider.activeRunsByParent()), { 'parent-b': 1 }, 'finishing A does not touch B')
+  await runB.dispose()
+  assert.equal(provider.activeRunsByParent().size, 0, 'zero entries are deleted, not kept at 0')
+  await stopAll(state.children)
+  console.log('PASS per-parent count: keyed by parent session id, zero deletes the key')
+}
+
 console.log('ALL acp-provider tests passed')

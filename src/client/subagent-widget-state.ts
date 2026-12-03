@@ -29,6 +29,8 @@ export interface SubagentWidgetClient {
   page(sessionId: string): Promise<AgySettlementPage>
   refresh(sessionId: string): Promise<void>
   backgroundTimeoutMs(): number | undefined
+  /** In-flight agy runs for one parent Session; undefined = host did not report it. */
+  activeExternalRuns(sessionId: string): number | undefined
   subscribe(listener: () => void): () => void
 }
 
@@ -110,6 +112,8 @@ export class SubagentWidgetController {
   private lastPageAttemptAt = 0
   /** Configured visible-row cap; the settings page can change it live. */
   private maxRows = SUBAGENT_WIDGET_MAX_ROWS
+  /** Latched first "host reports zero external runs" observation; cleared when runs reappear. */
+  private externalIdleHint?: number
   /** A parent update asked for a page read that the throttle deferred. */
   private pendingSoftPage = false
   /**
@@ -168,6 +172,7 @@ export class SubagentWidgetController {
     this.lastParentUpdatedAt = undefined
     this.lastPageAttemptAt = 0
     this.pendingSoftPage = false
+    this.externalIdleHint = undefined
     this.publish({ sessionId, rows: [], hiddenCount: 0, totalCount: 0, runningCount: 0, observedAt: this.now(), error: undefined })
     if (this.active) void this.load(true)
   }
@@ -218,9 +223,32 @@ export class SubagentWidgetController {
     return typeof supplied === 'number' && Number.isFinite(supplied) && supplied > 0 ? supplied : Number.POSITIVE_INFINITY
   }
 
+  /**
+   * Whether the host still shows in-flight agy runs for this Session. The hint
+   * is optional and untrusted: a missing method, an unknown Session, or a junk
+   * value all mean "unknown", never "running" or "idle".
+   */
+  private externalRunning(sessionId: string | undefined): boolean | undefined {
+    if (sessionId === undefined) return undefined
+    const supplied = this.client.activeExternalRuns?.(sessionId)
+    return typeof supplied === 'number' && Number.isFinite(supplied) && supplied >= 0 ? supplied > 0 : undefined
+  }
+
+  /**
+   * Latches the FIRST "this Session reports zero in-flight external runs"
+   * observation so the retired row's expiry cannot be pushed away by later
+   * re-reduces; any other answer clears the latch.
+   */
+  private externalIdleAt(): number | undefined {
+    const live = this.externalRunning(this.sessionId)
+    if (live === false) return this.externalIdleHint ??= this.now()
+    this.externalIdleHint = undefined
+    return undefined
+  }
+
   private reduce(now: number): void {
     const catalog = this.lastCatalog ?? []
-    const reduced = reduceSubagentWidget(catalog, this.lastSessions, [...this.settlements.values()], now, this.timeoutMs(), this.stoppedAt, this.maxRows)
+    const reduced = reduceSubagentWidget(catalog, this.lastSessions, [...this.settlements.values()], now, this.timeoutMs(), this.stoppedAt, this.maxRows, this.externalIdleAt())
     const next: SubagentWidgetSnapshot = {
       ...this.snapshot,
       rows: reduced.rows,
@@ -297,6 +325,9 @@ export class SubagentWidgetController {
    */
   private externalProofPending(catalog: readonly SubagentCatalogEntry[] | undefined = this.lastCatalog): boolean {
     if (catalog === undefined) return false
+    // This Session reports zero in-flight agy runs: there is nothing left to
+    // prove, so stop spending the throttled RPC — the reducer retires the row.
+    if (this.externalRunning(this.sessionId) === false) return false
     const deadline = this.timeoutMs()
     const now = this.now()
     for (const row of catalog) {

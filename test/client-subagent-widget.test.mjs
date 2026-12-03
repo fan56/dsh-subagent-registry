@@ -536,4 +536,121 @@ controller.dispose()
   quiet.dispose()
 }
 
+// Host-run hint (0.27.3): the settlement notice may sit outside the 200-message
+// page window while the host process has already settled the run — the dock must
+// not keep the row at "running" until the deadline. The hint is the FIRST idle
+// observation, so the expiry cannot be pushed away by later re-reduces.
+reduced = reduceSubagentWidget(
+  [external('agy-1', NOW - 1_000)],
+  {},
+  [],
+  NOW,
+  timeout,
+  new Map(),
+  SUBAGENT_WIDGET_MAX_ROWS,
+  NOW - 500,
+)
+assert.deepEqual(reduced.rows.map(row => [row.id, row.status]), [['agy-1', 'unknown']], 'host says no runs alive: retire now')
+assert.equal(reduced.rows[0].evidenceAt, NOW - 500, 'evidence is the idle observation, not the reduce clock')
+assert.equal(reduced.rows[0].expiresAt, NOW - 500 + SUBAGENT_WIDGET_ENDED_LINGER_MS)
+reduced = reduceSubagentWidget([external('agy-1', NOW - 1_000)], {}, [], NOW, timeout, new Map(), SUBAGENT_WIDGET_MAX_ROWS, undefined)
+assert.equal(reduced.rows[0].status, 'running', 'no hint from the host: deadline logic unchanged')
+
+// Controller regression (real incident): the page never carries the settlement
+// (window slid past it) and the host flips its run count 1 → 0. The resync
+// facts read must re-reduce, retire the row, stop the fallback paging, and
+// the row must leave after the linger.
+{
+  let clock = NOW
+  let pageCalls = 0
+  let activeRuns = 1
+  const unprovable = new SubagentWidgetController({
+    catalog: () => [external('agy-1', NOW - 1_000)],
+    session: id => id === 'parent' ? { running: true, updatedAt: NOW } : undefined,
+    refresh: async () => {},
+    projections: async () => ({}),
+    page: async () => { pageCalls += 1; return { settlements: [], hasMore: false, earliestTime: clock - 100 } },
+    backgroundTimeoutMs: () => timeout,
+    activeExternalRuns: sessionId => sessionId === 'parent' ? activeRuns : undefined,
+    subscribe: () => () => {},
+  }, 'en', () => clock)
+  unprovable.setSession('parent')
+  await unprovable.load(true)
+  assert.equal(unprovable.getSnapshot().rows[0].status, 'running', 'host still reports a live run')
+
+  // Host settled the run; the page still shows nothing.
+  clock += 3_500
+  activeRuns = 0
+  await unprovable.load(false)
+  assert.equal(unprovable.getSnapshot().rows[0]?.status, 'unknown', 'zero in-flight runs retire the unprovable row')
+  const retiredAt = unprovable.getSnapshot().rows[0].evidenceAt
+  assert.equal(retiredAt, clock, 'the latch is the first idle observation')
+  const pageCallsAfterRetire = pageCalls
+
+  // Re-reducing later must not push the expiry away.
+  clock += 2_000
+  await unprovable.load(false)
+  assert.equal(unprovable.getSnapshot().rows[0]?.evidenceAt, retiredAt, 'later re-reduces keep the latched evidence')
+
+  // The unknown row leaves after the linger and no more page reads are spent.
+  clock += 3_500
+  await unprovable.load(false)
+  assert.deepEqual(unprovable.getSnapshot().rows, [], 'the retired row expires after its short linger')
+  assert.equal(pageCalls, pageCallsAfterRetire, 'nothing left to prove: the fallback paging stopped')
+  unprovable.dispose()
+}
+
+// Cross-session regression (round 2): the run count is per parent Session. A
+// run dispatched by ANOTHER session must not keep this session's finished row
+// at running, and an unknown key (host has not reported this session) must
+// keep the deadline logic instead of being read as "zero runs".
+{
+  let clock = NOW
+  let activeRunsForParent = 1
+  const cross = new SubagentWidgetController({
+    catalog: () => [external('agy-1', NOW - 1_000)],
+    session: id => id === 'parent' ? { running: true, updatedAt: NOW } : undefined,
+    refresh: async () => {},
+    projections: async () => ({}),
+    page: async () => ({ settlements: [], hasMore: false, earliestTime: clock - 100 }),
+    backgroundTimeoutMs: () => timeout,
+    // The host dictionary only knows about 'parent'; every other session is
+    // absent (undefined), and 'parent' itself is reported by the variable.
+    activeExternalRuns: sessionId => sessionId === 'parent' ? activeRunsForParent : 0,
+    subscribe: () => () => {},
+  }, 'en', () => clock)
+  cross.setSession('parent')
+  await cross.load(true)
+  assert.equal(cross.getSnapshot().rows[0].status, 'running', "another session's run keeps this row running")
+
+  // The other session finishes: this row stays running — its own key still says 1.
+  clock += 3_500
+  activeRunsForParent = 1
+  await cross.load(false)
+  assert.equal(cross.getSnapshot().rows[0].status, 'running', "other sessions' counts do not affect this row")
+
+  // This session's count drops to 0: the row retires.
+  activeRunsForParent = 0
+  await cross.load(false)
+  assert.equal(cross.getSnapshot().rows[0]?.status, 'unknown', 'its own zero retires the row')
+  cross.dispose()
+
+  // Reverse: a session the host dictionary does not know (undefined, NOT 0)
+  // must keep the deadline logic — the row stays running inside the deadline.
+  const unreported = new SubagentWidgetController({
+    catalog: () => [external('agy-2', NOW - 1_000)],
+    session: id => id === 'parent' ? { running: true, updatedAt: NOW } : undefined,
+    refresh: async () => {},
+    projections: async () => ({}),
+    page: async () => ({ settlements: [], hasMore: false, earliestTime: clock - 100 }),
+    backgroundTimeoutMs: () => timeout,
+    activeExternalRuns: sessionId => sessionId === 'parent' ? undefined : 0,
+    subscribe: () => () => {},
+  }, 'en', () => clock)
+  unreported.setSession('parent')
+  await unreported.load(true)
+  assert.equal(unreported.getSnapshot().rows[0].status, 'running', 'an unreported session keeps the deadline logic, not an instant retire')
+  unreported.dispose()
+}
+
 console.log('client-subagent-widget: PASS — conservative settlement, expiry, external timeout, cap, counts and controller reads')

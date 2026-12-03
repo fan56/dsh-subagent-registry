@@ -19,6 +19,8 @@ export interface SubagentWidgetClient {
     page(sessionId: string): Promise<AgySettlementPage>;
     refresh(sessionId: string): Promise<void>;
     backgroundTimeoutMs(): number | undefined;
+    /** In-flight agy runs for one parent Session; undefined = host did not report it. */
+    activeExternalRuns(sessionId: string): number | undefined;
     subscribe(listener: () => void): () => void;
 }
 export interface SubagentWidgetSnapshot {
@@ -61,6 +63,8 @@ export declare class SubagentWidgetController {
     private lastPageAttemptAt;
     /** Configured visible-row cap; the settings page can change it live. */
     private maxRows;
+    /** Latched first "host reports zero external runs" observation; cleared when runs reappear. */
+    private externalIdleHint?;
     /** A parent update asked for a page read that the throttle deferred. */
     private pendingSoftPage;
     /**
@@ -83,6 +87,18 @@ export declare class SubagentWidgetController {
     private scheduleLoad;
     private factsOf;
     private timeoutMs;
+    /**
+     * Whether the host still shows in-flight agy runs for this Session. The hint
+     * is optional and untrusted: a missing method, an unknown Session, or a junk
+     * value all mean "unknown", never "running" or "idle".
+     */
+    private externalRunning;
+    /**
+     * Latches the FIRST "this Session reports zero in-flight external runs"
+     * observation so the retired row's expiry cannot be pushed away by later
+     * re-reduces; any other answer clears the latch.
+     */
+    private externalIdleAt;
     private reduce;
     /**
      * Record the stop edge of a child this dock actually watched run. First sight
@@ -98,6 +114,17 @@ export declare class SubagentWidgetController {
      * itself: once the linger is over there is nothing left to label.
      */
     private proofPending;
+    /**
+     * External rows have no local session fact, so {@link proofPending} skips
+     * them and their settlement notice is the ONLY terminal proof. If the
+     * parent-update event that carried the notice was missed — or an earlier
+     * page read raced ahead of the durable write — the event-driven triggers
+     * never fire again and the card would sit at "running" forever (observed on
+     * a real agy run). While a live external row is still inside its background
+     * deadline, keep re-reading the page at the same throttled cadence as the
+     * panel instead of trusting events alone.
+     */
+    private externalProofPending;
     /**
      * Read the child's own projections (model selection and whole-log turn/step
      * counts) without opening its conversation. The session list carries neither,

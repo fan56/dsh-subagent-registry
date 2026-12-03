@@ -76,6 +76,14 @@ export function reduceSubagentWidget(
   stoppedAt: ReadonlyMap<string, number> = new Map(),
   /** Visible rows before the `+N` overflow line; configured, default 3. */
   maxRows: number = SUBAGENT_WIDGET_MAX_ROWS,
+  /**
+   * When the host process first reported zero in-flight external runs.
+   * `undefined` = the host has not confirmed idle (older server, or runs are
+   * alive), so an unproven external row keeps the background-deadline logic;
+   * a timestamp proves the run ended by then, so the row becomes `unknown`
+   * with that moment as its evidence instead of waiting out the deadline.
+   */
+  externalIdleAt: number | undefined = undefined,
 ): SubagentWidgetReduction {
   const byId = new Map<string, SubagentCatalogEntry>()
   for (const row of catalog) {
@@ -106,6 +114,15 @@ export function reduceSubagentWidget(
       if (settlement !== undefined) {
         status = 'ended'
         evidenceAt = settledAt
+      } else if (externalIdleAt !== undefined) {
+        // The host process confirmed no external run is alive: the settlement
+        // notice either slid out of the page window or was never delivered,
+        // and waiting out the background deadline would keep a finished run
+        // at "running" for up to an hour. Retire it as evidence-backed unknown,
+        // anchored to the FIRST idle observation so later re-reduces cannot
+        // push the expiry away.
+        status = 'unknown'
+        evidenceAt = externalIdleAt
       } else {
         const staleAt = row.createdAt + backgroundTimeoutMs + AGY_STALE_GRACE_MS
         if (now > staleAt) {

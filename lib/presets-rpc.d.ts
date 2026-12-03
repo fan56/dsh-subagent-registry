@@ -20,6 +20,8 @@ export interface PresetsRpcAgyDeps {
     readBuiltinMembers: () => readonly BuiltinMemberRow[];
     setAgySwitch: (patch: AgySwitchPatch) => Promise<BuiltinMemberRow>;
     getAgyBackgroundTimeoutMs: () => number;
+    /** In-flight agy runs keyed by the parent Agent's session id. */
+    getAgyActiveRuns: () => Record<string, number>;
     /** Live cap on the in-conversation dock's rows (1–10, default 3). */
     getWidgetMaxRows: () => number;
     /** false when `hidePresetsEntry` is set (the Subagents tab is hidden). */

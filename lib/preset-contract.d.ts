@@ -66,6 +66,8 @@ export interface PresetListReply extends PresetList {
     builtinMembers?: readonly BuiltinMemberRow[];
     /** `agyBackgroundTimeoutMs` live value; clients fall back to 3_600_000. */
     agyBackgroundTimeoutMs?: number;
+    /** In-flight agy runs keyed by parent Session id; the dock retires a row whose key reports 0. */
+    agyActiveRuns?: Record<string, number>;
     /** Whether each tab of the merged subagents panel shows (true = visible). */
     sidebar?: {
         presets: boolean;
@@ -77,6 +79,8 @@ export interface PresetListReply extends PresetList {
  *  the shared contract so the server and the client cannot drift apart. */
 export interface SubagentList extends PresetList {
     agyBackgroundTimeoutMs?: unknown;
+    /** In-flight agy runs keyed by parent Session id; absent on older servers. */
+    agyActiveRuns?: unknown;
     sidebar?: {
         presets?: unknown;
         agy?: unknown;
