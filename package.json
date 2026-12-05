@@ -42,8 +42,8 @@
     "locale/*.json"
   ],
   "scripts": {
-    "build": "tsc -p tsconfig.json && node scripts/build-client.mjs",
-    "check": "tsc --noEmit -p tsconfig.json && node scripts/build-client.mjs --check",
+    "build": "tsc --preserveSymlinks -p tsconfig.json && node scripts/build-client.mjs",
+    "check": "tsc --preserveSymlinks --noEmit -p tsconfig.json && node scripts/build-client.mjs --check",
     "link-closure": "node scripts/link-dsh-closure.mjs",
     "smoke": "node scripts/smoke-boot.mjs",
     "probe:npm": "node scripts/probe-npm-install.mjs",

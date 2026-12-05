@@ -6,6 +6,19 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+### Fixed
+- **`build` and `check` now pass `--preserveSymlinks` to `tsc`, so a Homebrew-installed
+  global dsh no longer breaks the local build with `TS2742`.** Current npm global
+  installs nest the `@deepseek-ai/*` closure at
+  `dsh/node_modules/@deepseek-ai`, and `link-dsh-closure.mjs` mirrors that nested
+  layout into the repo's `node_modules`. `tsc` then realpaths the symlinks, sees
+  cosmokit's real file inside the `dsh` package, and cannot name the import path
+  behind `Config`'s inferred type (`src/index.ts:261`) — an error CI never hit
+  because its closure is flat. With the flag, module resolution keeps the linked
+  path and the type is named through the repo's own `@deepseek-ai` links. `tsconfig.json`
+  is unchanged, so editor and other `tsc` consumers of the project are unaffected;
+  on a flat CI closure the flag is a no-op.
+
 ### Docs
 - **README (zh/en), the bundled skill (zh/en/ru/es) and a new ADR (0003) state how
   the built-in agy member connects**, and where that sits against Section 6 of the
