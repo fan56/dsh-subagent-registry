@@ -230,6 +230,15 @@ opt-in 安装问题里没有 agy
   `ACP_AUTH_REQUIRED` 诊断。
 - 平台：macOS / Linux（Windows 未验证）。
 
+接入方式：registry 只 spawn 官方 **未修改**的 `agy acp`（`src/builtin-agy.ts` 的
+`BUILTIN_AGY_COMMAND` 写死，不从配置读取），用自带 ACP 客户端在子进程 stdio 上开会话，
+不包装 `agy -p` print 模式；OAuth 凭证留在本机 agy 进程内，registry 不读不转发；dsh
+只发一条自包含 prompt，agent loop 由 agy 自己跑；并发上限 `agyMaxConcurrent` 默认 1、
+不池化额度。这正对应 Google Antigravity 条款第 6 条（2026-12-01 修订）的允许项
+（未修改 harness 经 ACP 被第三方界面包装 / 被别的 harness 当子代理调用 / headless），
+而条款禁止的「把 OAuth token 拿到官方运行时外用、改或绕过 runtime、当裸模型代理、
+共享或池化额度」我们都不做。原文 <https://antigravity.google/terms>。
+
 安全：agy 的实际权限由**本机 agy 自身设置**决定（本机可能是 `always-proceed`，
 此时根本不发权限请求）；registry 只转发 ACP 权限请求并按 `agyPermission` 应答，
 **不限制 agy 能做什么**。派它进某目录 = 那个目录的 hooks 会运行；只做审查的场景

@@ -207,6 +207,20 @@ Limitaciones (tal cual, no son TODO ni defectos):
   no ha iniciado sesión → no aparece en la lista o el diagnóstico `ACP_AUTH_REQUIRED`.
 - Plataforma: macOS / Linux (Windows sin verificar).
 
+Cómo se conecta: el plugin solo lanza el `agy acp` oficial **sin modificar** (fijado
+como `BUILTIN_AGY_COMMAND` en `src/builtin-agy.ts`, nunca se lee de la
+configuración) y abre la sesión sobre el stdio del proceso hijo con su propio cliente
+ACP; no envuelve la salida de `agy -p` en modo print. Las credenciales OAuth se
+quedan en el proceso local de agy: el plugin no las lee ni las reenvía. dsh envía un
+único prompt autocontenido y agy ejecuta el bucle del agente por sí mismo; la
+concurrencia está limitada por `agyMaxConcurrent` (por defecto 1) y no hay
+agrupación de cuotas. Esto corresponde a lo que permite la sección 6 de los términos
+de Google Antigravity (revisión del 2026-12-01: un harness sin modificar envuelto por
+ACP, llamado como subagente desde otro harness, headless), y no incurre en ninguno de
+los puntos prohibidos: no se usa el token OAuth fuera del entorno oficial, no se
+modifica ni se evade el runtime, no se actúa como proxy de modelo y no se comparten
+ni agrupan cuotas. Términos: <https://antigravity.google/terms>.
+
 Seguridad: los permisos reales de agy los decide la **configuración del propio agy
 local** (la máquina puede estar en `always-proceed`, en cuyo caso no envía ninguna
 solicitud de permiso). El plugin solo reenvía las solicitudes de permiso ACP y las

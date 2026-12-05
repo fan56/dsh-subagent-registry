@@ -4,6 +4,23 @@ All notable changes to this project will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Docs
+- **README (zh/en), the bundled skill (zh/en/ru/es) and a new ADR (0003) state how
+  the built-in agy member connects**, and where that sits against Section 6 of the
+  Google Antigravity terms (revised 2026-12-01). The registry spawns the unmodified
+  official `agy acp` (hardcoded `BUILTIN_AGY_COMMAND`, never read from config) and
+  speaks ACP over the child's stdio with its own NDJSON JSON-RPC client rather than
+  wrapping `agy -p` print output; OAuth credentials stay inside the local agy process
+  and are neither read nor forwarded; dsh sends one self-contained prompt and agy
+  runs the agent loop itself; concurrency is capped by `agyMaxConcurrent` (default 1)
+  with no entitlement pooling. That matches the terms' allowed items (an unmodified
+  harness wrapped over ACP, called as a subagent from another harness, headless) and
+  does none of the banned ones (no OAuth token outside the official runtime, no
+  modified or bypassed runtime, no raw model proxy, no shared or pooled entitlements).
+  No code changes.
+
 ## [0.27.4] - 2026-12-03
 
 ### Changed

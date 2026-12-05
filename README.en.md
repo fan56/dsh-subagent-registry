@@ -501,6 +501,36 @@ The tier segment shows the value agy confirmed (or `default` when unset); missin
   means no `agy` in the roster, or an `ACP_AUTH_REQUIRED` diagnostic.
 - **Platform**: macOS / Linux; Windows is unverified.
 
+**How it connects (official ACP, unmodified agy).** The spawn command is
+hardcoded to `agy acp` (`BUILTIN_AGY_COMMAND` in `src/builtin-agy.ts`; never read
+from config), after which the registry opens an ACP session over the child's
+stdio with its own NDJSON JSON-RPC client (`src/acp/ndjson.ts`); it does not wrap
+`agy -p` print output. OAuth credentials stay inside the local agy process — the
+registry neither reads nor forwards them. dsh sends one self-contained prompt and
+agy runs the agent loop to completion itself. Concurrency is capped by
+`agyMaxConcurrent` (default 1): a second call fails immediately with `ACP_BUSY`,
+and there is no multi-account pooling.
+
+Where that sits against Section 6 of the Google Antigravity terms (revised
+2026-12-01):
+
+| Terms allow | What we do |
+| --- | --- |
+| An unmodified harness wrapped by a third-party interface over ACP | The process is the official `agy acp`; the registry only acts as an ACP client |
+| Called as a tool or subagent from another harness | agy is one subagent in the dsh `use_agent` roster |
+| CLI headless mode | Driven over the child's stdio, no interactive TUI |
+
+| Terms forbid | What we do not do |
+| --- | --- |
+| Using OAuth tokens / credentials outside the official runtime | Credentials stay inside the local agy; the registry neither reads nor forwards them |
+| Modifying or bypassing the runtime | No patching, no environment-variable tricks to skip login |
+| Acting as a raw model proxy for an outside agent loop | The prompt is consumed by agy's own agent loop; agy is not used as a completion endpoint |
+| Sharing, pooling, or reselling entitlements | Concurrency 1, on the operator's own account |
+
+Terms: <https://antigravity.google/terms>; coverage of the revision:
+[InfoWorld](https://www.infoworld.com/article/4255695/google-limits-antigravity-bans-to-the-coding-tool-spells-out-banned-agent-setups.html),
+[9to5Google](https://9to5google.com/2026/11/30/google-antigravity-terms-account-bans/).
+
 **Security.** agy's actual permissions are decided by the **local agy's own
 settings** (the machine may be `always-proceed`, in which case agy sends no
 permission request at all and everything proceeds). The registry only forwards
