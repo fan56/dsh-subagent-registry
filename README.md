@@ -425,6 +425,32 @@ use_agent({ agent: "agy", prompt: "深入审查这段 diff", agyThinking: "high"
   `ACP_AUTH_REQUIRED` 诊断。
 - **平台**：macOS / Linux；Windows 未验证。
 
+**接入方式（官方 ACP，未修改的 agy）。** registry spawn 的命令写死为 `agy acp`
+（`src/builtin-agy.ts` 的 `BUILTIN_AGY_COMMAND`，不从配置读取），随后用自带的
+NDJSON JSON-RPC 客户端（`src/acp/ndjson.ts`）在子进程 stdio 上开 ACP 会话；不包装
+`agy -p` 的 print 输出。OAuth 凭证始终留在本机 agy 进程里，registry 不读取、不转发；
+dsh 只发一条自包含 prompt，agent loop 由 agy 自己跑完。并发上限 `agyMaxConcurrent`
+默认 1，第二条直接 `ACP_BUSY`，不做多账号池化。
+
+对照 Google Antigravity 条款第 6 条（2026-12-01 修订）的事实位置：
+
+| 条款允许 | 我们的做法 |
+| --- | --- |
+| 未修改的 harness 经 ACP 被第三方界面包装 | 进程就是官方 `agy acp`，registry 只扮演 ACP 客户端 |
+| 被别的 harness 当工具或子代理调用 | agy 是 dsh `use_agent` 名册里的一个子代理 |
+| CLI headless 模式 | 经子进程 stdio 驱动，不启交互式 TUI |
+
+| 条款禁止 | 我们不做 |
+| --- | --- |
+| 把 OAuth token / credentials 拿到官方运行时之外用 | 凭证只在本机 agy 内，registry 不读不转发 |
+| 修改或绕过 runtime | 不打补丁、不注入环境变量绕过登录 |
+| 当裸模型代理供外部 agent loop 使用 | prompt 由 agy 自己的 agent loop 消费，不把 agy 当 completion 端点 |
+| 共享、池化或转售额度 | 并发 1，跑在操作者自己的账号上 |
+
+条款原文 <https://antigravity.google/terms>；修订说明见
+[InfoWorld](https://www.infoworld.com/article/4255695/google-limits-antigravity-bans-to-the-coding-tool-spells-out-banned-agent-setups.html)、
+[9to5Google](https://9to5google.com/2026/11/30/google-antigravity-terms-account-bans/)。
+
 **安全。** agy 的实际权限由**本机 agy 自身设置**决定（本机可能是 `always-proceed`，
 此时 agy 根本不发权限请求，照样放行）。registry 只负责转发 ACP 权限请求并按
 `agyPermission` 应答，**不限制 agy 能做什么**——派它进某个目录，就等于它在那个

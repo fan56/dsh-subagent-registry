@@ -201,6 +201,19 @@ Limitations (as they are, not TODOs or defects):
   no roster entry or an `ACP_AUTH_REQUIRED` diagnostic.
 - Platform: macOS / Linux (Windows unverified).
 
+How it connects: the registry only spawns the official **unmodified** `agy acp`
+(hardcoded as `BUILTIN_AGY_COMMAND` in `src/builtin-agy.ts`, never read from
+config) and opens the session over the child's stdio with its own ACP client; it
+does not wrap `agy -p` print output. OAuth credentials stay in the local agy
+process — the registry neither reads nor forwards them. dsh sends one
+self-contained prompt and agy runs the agent loop itself; concurrency is capped by
+`agyMaxConcurrent` (default 1) and there is no entitlement pooling. That matches
+what Section 6 of the Google Antigravity terms permits (revised 2026-12-01:
+an unmodified harness wrapped over ACP, called as a subagent from another
+harness, headless), and none of the banned items apply — no OAuth token used
+outside the official runtime, no modified or bypassed runtime, no raw model
+proxy, no shared or pooled entitlements. Terms: <https://antigravity.google/terms>.
+
 Security: agy's actual permissions are decided by the **local agy's own
 settings** (the machine may be `always-proceed`, in which case it sends no
 permission request at all). The registry only forwards ACP permission requests
