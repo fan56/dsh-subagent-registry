@@ -85,6 +85,7 @@ export declare const Config: z<Schemastery.ObjectS<NoInfer<{
     agyHandshakeTimeoutMs: z<number, number, "volatile-defined">;
     agyMaxConcurrent: z<number, number, "volatile-defined">;
     hideAgyEntry: z<boolean, boolean, "volatile-defined">;
+    widgetMaxRows: z<number, number, "volatile-defined">;
 }>>, Schemastery.ObjectT<NoInfer<{
     agentsDir: z<string, string, "defined">;
     provider: z<string, string, "defined">;
@@ -126,5 +127,6 @@ export declare const Config: z<Schemastery.ObjectS<NoInfer<{
     agyHandshakeTimeoutMs: z<number, number, "volatile-defined">;
     agyMaxConcurrent: z<number, number, "volatile-defined">;
     hideAgyEntry: z<boolean, boolean, "volatile-defined">;
+    widgetMaxRows: z<number, number, "volatile-defined">;
 }>>, "plain">;
 export declare function apply(ctx: Context, config: RunAgentConfig): void;

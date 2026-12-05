@@ -4,9 +4,14 @@ All notable changes to this project will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## [Unreleased]
+## [0.27.5] - 2026-12-05
 
 ### Fixed
+- **`lib/index.d.ts` is back in sync with `src/index.ts`.** The committed type
+  declarations had been missing the `widgetMaxRows` option that `src/index.ts`
+  has declared since `8cba701`; the file is now regenerated from the current
+  source by `pnpm build`. Only the declarations lagged — `lib/index.js` already
+  shipped the option, and the change is type-only, so no runtime behavior differs.
 - **`build` and `check` now pass `--preserveSymlinks` to `tsc`, so a Homebrew-installed
   global dsh no longer breaks the local build with `TS2742`.** Current npm global
   installs nest the `@deepseek-ai/*` closure at
