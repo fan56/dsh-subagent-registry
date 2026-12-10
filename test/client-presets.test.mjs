@@ -444,6 +444,30 @@ assert.equal(plainChip.props['data-active'], 'true', 'a file "high" with no swit
 pageController.discard('list')
 if (pageController.getSnapshot().confirmation) await pageController.confirm()
 
+// Issue#41-3: copy mode must flag that the source agent's inline switches do
+// not travel with the copy — the prefilled fields stay the frontmatter values.
+list = {
+  directory: 'isolated/agents',
+  entries: [{
+    ...original,
+    switches: { model: 'openai/gpt-4o', thinking: 'low', dispatch: 'background', maxRounds: 30 },
+    effective: { model: 'openai/gpt-4o', thinking: 'low', dispatch: 'background', resume: 'off', maxRounds: 30 },
+  }],
+}
+await pageController.load()
+pageController.start('copy', list.entries[0])
+nodes.length = 0
+collect(main.component(pageProps))
+const copyNote = nodes.find(node => node.props?.role === 'note')
+assert.ok(copyNote, 'copy mode must flag the source agent’s live inline switches')
+const copyNoteFields = [].concat(copyNote.props.children).find(child => child?.props?.['data-override-fields'] !== undefined)
+assert.ok(copyNoteFields, 'the copy note must carry the machine-readable fields paragraph')
+assert.equal(copyNoteFields.props['data-override-fields'], '模型 openai/gpt-4o · 思考档位 low · 运行方式 后台 · 轮次上限 30')
+assert.equal(byId('model').props.value, 'custom/unlisted', 'copy prefill stays the frontmatter model, not the switch value')
+assert.equal(byId('thinking').props.value, 'high', 'copy prefill stays the frontmatter thinking, not the switch value')
+pageController.discard('list')
+if (pageController.getSnapshot().confirmation) await pageController.confirm()
+
 // test hygiene: hand the untouched list back to the later sections
 list = { directory: 'isolated/agents', entries: [original] }
 await pageController.load()

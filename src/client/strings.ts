@@ -146,6 +146,8 @@ export interface Strings {
   switchEffectiveHint: string
   switchOverrideTitle: string
   switchOverrideHint: (follow: string) => string
+  copyOverrideNoteTitle: string
+  copyOverrideNoteHint: string
 }
 
 const zh: Strings = {
@@ -283,6 +285,8 @@ const zh: Strings = {
   switchEffectiveHint: '生效值按服务进程工作目录计算',
   switchOverrideTitle: '行内开关覆盖生效中',
   switchOverrideHint: follow => `运行时以卡片行内开关为准，此处编辑的是 .md 回退值；要让这里的修改生效，请先保存修改，再回列表页把对应行内开关改回「${follow}」。`,
+  copyOverrideNoteTitle: '源 agent 的行内开关不随复制',
+  copyOverrideNoteHint: '以下行内开关仅作用于源 agent；副本的 .md 只含表单中的回退值，如需相同覆盖请保存后在副本卡片上单独设置。',
 }
 
 // Russian wording reused verbatim from the approved i18n/ru branch.
@@ -422,6 +426,8 @@ const ru: Strings = {
   switchEffectiveHint: 'Effective values are computed relative to the service process working directory',
   switchOverrideTitle: 'Inline switches are overriding this form',
   switchOverrideHint: follow => `Inline switches on the card win at runtime; this form edits the .md fallback values. To make changes here effective, save them first, then set the matching inline switch back to "${follow}" on the card in the list view.`,
+  copyOverrideNoteTitle: 'Переключатели карточки исходного суб-агента не копируются',
+  copyOverrideNoteHint: 'Перечисленные ниже переключатели действуют только на исходного суб-агента; в .md копии попадут только резервные значения из этой формы. Чтобы задать те же переопределения, настройте их на карточке копии после сохранения.',
 }
 
 const en: Strings = {
@@ -559,6 +565,8 @@ const en: Strings = {
   switchEffectiveHint: 'Effective values are computed relative to the service process working directory',
   switchOverrideTitle: 'Inline switches are overriding this form',
   switchOverrideHint: follow => `Inline switches on the card win at runtime; this form edits the .md fallback values. To make changes here effective, save them first, then set the matching inline switch back to "${follow}" on the card in the list view.`,
+  copyOverrideNoteTitle: 'Inline switches on the source agent are not copied',
+  copyOverrideNoteHint: "The inline switches below apply only to the source agent; the copy's .md carries only the fallback values from this form. To apply the same overrides, set them on the copy's card after saving.",
 }
 
 const es: Strings = {
@@ -697,6 +705,8 @@ const es: Strings = {
   switchEffectiveHint: 'Effective values are computed relative to the service process working directory',
   switchOverrideTitle: 'Inline switches are overriding this form',
   switchOverrideHint: follow => `Inline switches on the card win at runtime; this form edits the .md fallback values. To make changes here effective, save them first, then set the matching inline switch back to "${follow}" on the card in the list view.`,
+  copyOverrideNoteTitle: 'Los interruptores del agente origen no se copian',
+  copyOverrideNoteHint: 'Los interruptores indicados a continuación se aplican solo al agente origen; el .md de la copia lleva únicamente los valores de respaldo de este formulario. Para aplicar las mismas anulaciones, configúralas en la tarjeta de la copia después de guardar.',
 }
 
 const tables: Record<Language, Strings> = { zh, en, ru, es }

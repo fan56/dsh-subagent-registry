@@ -1,7 +1,7 @@
 import { useEffect, useId, useRef, useState, useSyncExternalStore, type ReactNode } from 'react'
 import { Button, Input, Modal } from '@deepseek-ai/dsh-client-ui-primitives'
 import type { ModelCatalogModel, ModelProviderGroup } from '@deepseek-ai/dsh-api-session-controller/types'
-import type { BuiltinMemberRow, PresetKey, PresetList } from '../preset-contract.ts'
+import type { BuiltinMemberRow, PresetKey, PresetList, SwitchPatch } from '../preset-contract.ts'
 import { isDirty, type PresetsController } from './presets-state.ts'
 import { AgentSwitchStrip, EMPTY_AGENT_SWITCH_VIEW } from './AgentSwitchStrip.tsx'
 import { stringsFor } from './strings.ts'
@@ -157,18 +157,28 @@ export function PresetsPage({ controller }: PresetsPageProps) {
   // Issue#39: the card's inline switches shadow this form's model/thinking/
   // dispatch/maxRounds at runtime (switch overrides win over frontmatter),
   // while the chips show the effective values — without a note the two
-  // surfaces silently disagree. List the overriding switches in edit mode.
+  // surfaces silently disagree. List the overriding switches in edit mode,
+  // and in copy mode flag that they stay with the source agent (issue#41-3:
+  // the copy's .md only ever carries the frontmatter fallback values).
   // Built-in members live under their own `builtin:`-prefixed switch keys
   // (issue#41-4), so a user `agy.md` reads pure file data and needs no
-  // builtin-id exclusion here.
-  const overrideParts: string[] = []
-  if (draft?.mode === 'edit' && draft.original) {
-    const values = state.switches[draft.original.id]?.values
-    if (values?.model) overrideParts.push(`${t.switchModel} ${values.model}`)
-    if (values?.thinking) overrideParts.push(`${t.switchThinking} ${values.thinking}`)
-    if (values?.dispatch) overrideParts.push(`${t.switchDispatch} ${values.dispatch === 'background' ? t.switchBackground : t.switchForeground}`)
-    if (values?.maxRounds) overrideParts.push(`${t.switchRounds} ${values.maxRounds}`)
+  // builtin-id exclusion here. Both modes share one predicate and one data
+  // source: the non-follow values of `state.switches[<original id>].values`
+  // (`enable` is a roster toggle, not a form field, so it is not listed).
+  const switchOverrideParts = (values?: SwitchPatch): string[] => {
+    const parts: string[] = []
+    if (values?.model) parts.push(`${t.switchModel} ${values.model}`)
+    if (values?.thinking) parts.push(`${t.switchThinking} ${values.thinking}`)
+    if (values?.dispatch) parts.push(`${t.switchDispatch} ${values.dispatch === 'background' ? t.switchBackground : t.switchForeground}`)
+    if (values?.maxRounds) parts.push(`${t.switchRounds} ${values.maxRounds}`)
+    return parts
   }
+  const overrideParts = draft?.mode === 'edit' && draft.original
+    ? switchOverrideParts(state.switches[draft.original.id]?.values)
+    : []
+  const copyOverrideParts = draft?.mode === 'copy' && draft.original
+    ? switchOverrideParts(state.switches[draft.original.id]?.values)
+    : []
   const defaultModelSelection = state.catalog?.default
   const defaultModelLabel = defaultModelSelection ? t.inheritDefaultRoute(`${defaultModelSelection.provider}/${defaultModelSelection.model}`) : t.inheritDefault
   const currentModel = draft?.fields[key_of('model')] ?? ''
@@ -260,6 +270,15 @@ export function PresetsPage({ controller }: PresetsPageProps) {
           {draft && <Button type="button" className={styles.action} variant="ghost" disabled={busy} onClick={() => controller.discard('list')}>{t.backToList}</Button>}
           <h1 ref={heading} tabIndex={-1} className={styles.title}>{draft ? t.titles[draft.mode] : t.agentsTitle}</h1>
           {draft?.mode === 'copy' && <p className={styles.hint}>{t.copiedFrom(draft.original?.id ?? '')}</p>}
+          {/* issue#41-3: the copy only carries the source's frontmatter values;
+              inline switches live on the card and stay with the source agent. */}
+          {copyOverrideParts.length > 0 && (
+            <div className={styles.switchOverride} role="note">
+              <p className={styles.switchOverrideTitle}>{t.copyOverrideNoteTitle}</p>
+              <p className={styles.switchOverrideFields} data-override-fields={copyOverrideParts.join(' · ')}>{copyOverrideParts.join(' · ')}</p>
+              <p className={styles.hint}>{t.copyOverrideNoteHint}</p>
+            </div>
+          )}
         </div>
         <div className={styles.actions}>
           <Button type="button" className={styles.action} variant="outline" disabled={busy || state.status === 'loading'} onClick={() => controller.discard('refresh')}>{state.status === 'loading' ? t.refreshing : t.refresh}</Button>
