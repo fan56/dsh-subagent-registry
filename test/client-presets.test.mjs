@@ -6,7 +6,7 @@ import { resolve } from 'node:path'
 import { PresetsController, saveRequest, isDirty } from '../src/client/presets-state.ts'
 
 const original = { id: 'engineer', version: 'v1', fields: { name: 'engineer', display_name: 'Engineer', model: 'custom/unlisted', thinking: 'high' }, body: 'Persona\n\n', source: '---\nname: engineer\n# comment\n---\nPersona\n\n', structured: true }
-const list = { directory: 'isolated/agents', entries: [original] }
+let list = { directory: 'isolated/agents', entries: [original] }
 const requests = []
 let saveReply = { ok: true, value: original }
 let listReply = { ok: true, value: list }
@@ -317,6 +317,30 @@ assert.ok(nodes.some(node => node.props?.children === 'high'))
 assert.ok(nodes.some(node => node.props?.['data-kind'] === 'model'))
 assert.ok(nodes.some(node => node.props?.children === 'engineer.md'))
 assert.ok(nodes.some(node => node.props?.['data-status'] === 'ready'))
+
+// Issue#39: card switches shadow the edit form — the form must say so.
+list = { directory: 'isolated/agents', entries: [{ ...original, switches: { model: 'openai/gpt-4o', thinking: 'low', maxRounds: 30 }, effective: { model: 'openai/gpt-4o', thinking: 'low', dispatch: 'foreground', resume: 'off', maxRounds: 30 } }] }
+await pageController.load()
+pageController.start('edit', list.entries[0])
+nodes.length = 0
+collect(main.component(pageProps))
+const overrideNote = nodes.find(node => node.props?.role === 'note')
+assert.ok(overrideNote, 'override notice must render while card switches shadow the form')
+const noteText = JSON.stringify(overrideNote.props.children)
+assert.ok(noteText.includes('openai/gpt-4o'), 'notice must name the overriding model')
+assert.ok(noteText.includes('low'), 'notice must name the overriding thinking level')
+assert.ok(noteText.includes('30'), 'notice must name the overriding round cap')
+pageController.discard('list')
+if (pageController.getSnapshot().confirmation) await pageController.confirm()
+
+list = { directory: 'isolated/agents', entries: [{ ...original, switches: {}, effective: { dispatch: 'foreground', resume: 'off' } }] }
+await pageController.load()
+pageController.start('edit', original)
+nodes.length = 0
+collect(main.component(pageProps))
+assert.ok(!nodes.some(node => node.props?.role === 'note'), 'no override notice without switch overrides')
+pageController.discard('list')
+if (pageController.getSnapshot().confirmation) await pageController.confirm()
 
 pageController.start('create')
 pageController.field('name', '../unsafe')

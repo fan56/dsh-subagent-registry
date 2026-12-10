@@ -144,6 +144,8 @@ export interface Strings {
   switchBrokenHint: string
   switchEffortUnsupported: (model: string) => string
   switchEffectiveHint: string
+  switchOverrideTitle: string
+  switchOverrideHint: string
 }
 
 const zh: Strings = {
@@ -279,6 +281,8 @@ const zh: Strings = {
   switchBrokenHint: '文件解析失败，只能切换启用',
   switchEffortUnsupported: model => `${model} 不支持思考档位`,
   switchEffectiveHint: '生效值按服务进程工作目录计算',
+  switchOverrideTitle: '快捷开关覆盖生效中',
+  switchOverrideHint: '运行时以卡片快捷开关为准，此处编辑的是 .md 回退值；要让这里的修改生效，请回列表页把卡片下方对应开关改回「跟随」。',
 }
 
 // Russian wording reused verbatim from the approved i18n/ru branch.
@@ -416,6 +420,8 @@ const ru: Strings = {
   switchBrokenHint: 'File parse failed; only the enable switch can be changed',
   switchEffortUnsupported: model => `${model} does not support thinking levels`,
   switchEffectiveHint: 'Effective values are computed relative to the service process working directory',
+  switchOverrideTitle: 'Quick switches are overriding this form',
+  switchOverrideHint: 'Quick switches on the card win at runtime; this form edits the .md fallback values. To make these changes effective, set the matching switch back to "Follow" on the card in the list view.',
 }
 
 const en: Strings = {
@@ -551,6 +557,8 @@ const en: Strings = {
   switchBrokenHint: 'File parse failed; only the enable switch can be changed',
   switchEffortUnsupported: model => `${model} does not support thinking levels`,
   switchEffectiveHint: 'Effective values are computed relative to the service process working directory',
+  switchOverrideTitle: 'Quick switches are overriding this form',
+  switchOverrideHint: 'Quick switches on the card win at runtime; this form edits the .md fallback values. To make these changes effective, set the matching switch back to "Follow" on the card in the list view.',
 }
 
 const es: Strings = {
@@ -687,6 +695,8 @@ const es: Strings = {
   switchBrokenHint: 'File parse failed; only the enable switch can be changed',
   switchEffortUnsupported: model => `${model} does not support thinking levels`,
   switchEffectiveHint: 'Effective values are computed relative to the service process working directory',
+  switchOverrideTitle: 'Quick switches are overriding this form',
+  switchOverrideHint: 'Quick switches on the card win at runtime; this form edits the .md fallback values. To make these changes effective, set the matching switch back to "Follow" on the card in the list view.',
 }
 
 const tables: Record<Language, Strings> = { zh, en, ru, es }

@@ -152,6 +152,19 @@ export function PresetsPage({ controller }: PresetsPageProps) {
   const raw = draft?.mode === 'repair'
   const summaryField = failure?.field && failure.field in t.labels ? (raw && failure.field !== 'source' ? 'source' : failure.field) : undefined
 
+  // Issue#39: the card's inline switches shadow this form's model/thinking/
+  // maxRounds/background at runtime (switch overrides win over frontmatter),
+  // while the chips show the effective values — without a note the two
+  // surfaces silently disagree. List the overriding switches in edit mode.
+  const overrideParts: string[] = []
+  if (draft?.mode === 'edit' && draft.original) {
+    const values = state.switches[draft.original.id]?.values
+    if (values?.model) overrideParts.push(`${t.switchModel} ${values.model}`)
+    if (values?.thinking) overrideParts.push(`${t.switchThinking} ${values.thinking}`)
+    if (values?.dispatch) overrideParts.push(`${t.switchDispatch} ${values.dispatch === 'background' ? t.switchBackground : t.switchForeground}`)
+    if (values?.maxRounds) overrideParts.push(`${t.switchRounds} ${values.maxRounds}`)
+  }
+
   const catalogGroups: readonly ModelProviderGroup[] = state.catalog?.groups ?? []
   const builtinRows: readonly BuiltinMemberRow[] = (state.list as ListWithBuiltins | undefined)?.builtinMembers ?? []
   const defaultModelSelection = state.catalog?.default
@@ -479,6 +492,13 @@ export function PresetsPage({ controller }: PresetsPageProps) {
           {draft.original?.error && <div className={styles.diagnostic}><p className={styles.errorTitle}>{t.diagnosticTitle}</p><p className={styles.errorText}>{draft.original.error}</p></div>}
           {field('source', t.sourceHint(draft.original!.id), <textarea {...common('source')} className={`${styles.control} ${styles.source}`} value={draft.source} spellCheck={false} onChange={event => controller.text('source', event.target.value)} />)}
         </> : <>
+          {overrideParts.length > 0 && (
+            <div className={styles.switchOverride} role="note">
+              <p className={styles.switchOverrideTitle}>{t.switchOverrideTitle}</p>
+              <p className={styles.switchOverrideFields}>{overrideParts.join(' · ')}</p>
+              <p className={styles.hint}>{t.switchOverrideHint}</p>
+            </div>
+          )}
           {input('display_name', t.displayNameHint)}
           {input('description', t.descriptionHint)}
           {customModelMode ? field('model', t.customModelHint,
