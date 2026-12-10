@@ -396,6 +396,54 @@ assert.equal(agyNoteFields.props['data-override-fields'], '模型 smoke/fileagy 
 pageController.discard('list')
 if (pageController.getSnapshot().confirmation) await pageController.confirm()
 
+// Issue#41-1: the thinking chip's data-level must derive from the same
+// effective value as its text and active state — card switches shadow the
+// frontmatter, so a file "off" with an inline "high" must NOT read level off.
+list = {
+  directory: 'isolated/agents',
+  entries: [{
+    id: 'chip', version: 'v1', fields: { name: 'chip', thinking: 'off' }, body: 'x', source: '', structured: true,
+    switches: { thinking: 'high' },
+    effective: { thinking: 'high', dispatch: 'foreground', resume: 'off' },
+  }],
+}
+await pageController.load()
+nodes.length = 0
+collect(main.component(pageProps))
+const chipOverride = nodes.find(node => node.props?.['data-kind'] === 'thinking')
+assert.ok(chipOverride, 'thinking chip present on the card')
+assert.equal(chipOverride.props['data-level'], 'high', 'data-level follows the effective thinking, not the frontmatter')
+assert.equal(chipOverride.props['data-active'], 'true', 'an effective non-off thinking highlights the chip')
+pageController.discard('list')
+if (pageController.getSnapshot().confirmation) await pageController.confirm()
+
+// Reverse pin: no switch snapshot means the chips read the frontmatter.
+// File "off" stays grey at level off; file "high" reads level high AND
+// active true — data-active derives from the same effectiveThinking
+// (PresetsPage isThinkingActive), so a plain file "high" can never be
+// inactive; asserted per code fact.
+list = { directory: 'isolated/agents', entries: [{ id: 'quiet', version: 'v1', fields: { name: 'quiet', thinking: 'off' }, body: '', source: '', structured: true }] }
+await pageController.load()
+nodes.length = 0
+collect(main.component(pageProps))
+const quietChip = nodes.find(node => node.props?.['data-kind'] === 'thinking')
+assert.ok(quietChip, 'thinking chip present on the quiet card')
+assert.equal(quietChip.props['data-level'], 'off', 'a file "off" with no switch snapshot reads level off')
+assert.equal(quietChip.props['data-active'], 'false', 'a file "off" with no switch snapshot stays grey')
+pageController.discard('list')
+if (pageController.getSnapshot().confirmation) await pageController.confirm()
+
+list = { directory: 'isolated/agents', entries: [{ id: 'plain', version: 'v1', fields: { name: 'plain', thinking: 'high' }, body: '', source: '', structured: true }] }
+await pageController.load()
+nodes.length = 0
+collect(main.component(pageProps))
+const plainChip = nodes.find(node => node.props?.['data-kind'] === 'thinking')
+assert.ok(plainChip, 'thinking chip present on the plain card')
+assert.equal(plainChip.props['data-level'], 'high', 'a file "high" with no switch snapshot reads level high')
+assert.equal(plainChip.props['data-active'], 'true', 'a file "high" with no switch snapshot is active')
+pageController.discard('list')
+if (pageController.getSnapshot().confirmation) await pageController.confirm()
+
 // test hygiene: hand the untouched list back to the later sections
 list = { directory: 'isolated/agents', entries: [original] }
 await pageController.load()

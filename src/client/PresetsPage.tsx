@@ -400,7 +400,7 @@ export function PresetsPage({ controller }: PresetsPageProps) {
                       className={styles.metaChip}
                       data-kind="thinking"
                       data-active={isThinkingActive ? 'true' : 'false'}
-                      data-level={entry.fields.thinking || 'default'}
+                      data-level={effectiveThinking || 'default'}
                       title={t.thinkingChipTitle(thinkingValue)}
                     >
                       <ThinkingIcon className={styles.chipIcon} />
