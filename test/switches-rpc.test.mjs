@@ -119,6 +119,9 @@ async function harness(options = {}) {
   const switchDeps = {
     writeConfig: (plan) => writeRegistryConfig(rootCtx, plan),
     readConfig: () => ({ current: config.value, revision: config.revision }),
+    // issue#41-2: the seam is optional — injected only when a test asks for it,
+    // so every pre-existing harness case keeps its byte-identical behavior.
+    ...(options.composeProfile ? { composeProfile: options.composeProfile } : {}),
   }
   await registerPresetsRpc(
     ctx,
@@ -237,6 +240,43 @@ async function harness(options = {}) {
     assert.deepEqual(list.agyActiveRuns, {}, 'the list reply exposes in-flight agy runs keyed by parent Session')
     assert.equal(h.refreshes, 0, 'reading the list never refreshes the roster')
     console.log('PASS list: switches/effective injected for file agents; read stays refresh-free')
+  } finally { await h.dispose() }
+}
+
+// ---------------------------------------------------------------------------
+// issue#41-2: with the optional composeProfile seam injected, the model-profile
+// layer (the workspace .dsh-profile pin) feeds file effective resolution and
+// the list rows carry it as `modelProfile`. The block above is simultaneously
+// the regression proof for the no-seam path: it is byte-identical to its
+// pre-seam form and asserts profile-blind effective values.
+// ---------------------------------------------------------------------------
+{
+  const h = await harness({
+    initial: { agentSwitches: { worker: { model: 'smoke/worker', maxRounds: 7 } } },
+    // Faithful fake: `base` is the frontmatter pair, the pin overrides per
+    // agent — exactly the composeAgentRuntime shape (base merged with pin).
+    composeProfile: (agent, base) => ({
+      ...(agent === 'worker' ? { model: 'pinned/worker' } : agent === 'scribe' ? { model: 'pinned/scribe' } : base.model ? { model: base.model } : {}),
+      ...(agent === 'worker' ? { thinking: 'xhigh' } : base.thinking ? { thinking: base.thinking } : {}),
+    }),
+  })
+  try {
+    const list = await h.callList()
+    const worker = list.entries.find((entry) => entry.id === 'worker')
+    const scribe = list.entries.find((entry) => entry.id === 'scribe')
+    // Inline switch outranks the profile layer (agent-switches priority);
+    // the profile still outranks the frontmatter for keys it pins alone.
+    assert.equal(worker.effective.model, 'smoke/worker', 'inline switch outranks the pinned profile')
+    assert.equal(worker.effective.thinking, 'xhigh', 'pinned profile outranks frontmatter when no inline switch sets the key')
+    assert.deepEqual(worker.modelProfile, { model: 'pinned/worker', thinking: 'xhigh' })
+    // Profile-only override (scribe has no inline switches) reaches effective.
+    assert.equal(scribe.effective.model, 'pinned/scribe', 'profile-only override shows up in effective')
+    assert.deepEqual(scribe.modelProfile, { model: 'pinned/scribe' })
+    // The switch-set reply shares fileEffective, so it resolves the same layer.
+    const reply = await h.call({ agent: 'scribe', patch: { maxRounds: 5 } })
+    assert.equal(reply.ok, true, reply.error)
+    assert.equal(reply.effective.model, 'pinned/scribe', 'the switch-set reply resolves the profile layer too')
+    console.log('PASS issue#41-2: composeProfile seam fills effective + list modelProfile; inline switches still outrank it')
   } finally { await h.dispose() }
 }
 
@@ -412,6 +452,66 @@ async function harness(options = {}) {
     assert.equal(busy.code, 'agy_busy', 'writer error code passes through unchanged')
     assert.equal(h.config.value.agyEnabled, true, 'a refused disable writes nothing')
     console.log('PASS agy branch: delegated enable/model/thinking writes and agy_busy passthrough')
+  } finally { await h.dispose() }
+}
+
+// ---------------------------------------------------------------------------
+// Identity routing (issue#41-4): a user agy.md and the built-in member share
+// the `agy` wire name, so routing keys off an explicit `kind: 'builtin'` and,
+// absent one, off the roster. Old clients (no kind) keep working: without a
+// user file their request still reaches the built-in member.
+// ---------------------------------------------------------------------------
+{
+  const h = await harness()
+  try {
+    // No file + no kind -> built-in member (legacy wire shape, byte-compatible).
+    const legacy = await h.call({ agent: 'agy', patch: { model: 'gemini-4-neon' } })
+    assert.equal(legacy.ok, true, legacy.error)
+    assert.deepEqual(h.agyCalls.at(-1), { model: 'gemini-4-neon' })
+    assert.equal(h.config.value.agentSwitches.agy, undefined, 'no file: nothing lands in the file dictionary')
+    assert.equal(legacy.effective.dispatch, 'background', 'the builtin echo is unchanged for legacy callers')
+    // The kind value domain is exactly {undefined, 'builtin'}.
+    const badKind = await h.call({ agent: 'agy', kind: 'file', patch: { model: 'smoke/x' } })
+    assert.equal(badKind.code, 'invalid_input')
+    assert.equal(badKind.field, 'kind')
+    const wrongAgent = await h.call({ agent: 'worker', kind: 'builtin', patch: { model: 'smoke/x' } })
+    assert.equal(wrongAgent.code, 'invalid_input', 'non-agy agents may not carry kind')
+    assert.equal(wrongAgent.field, 'kind')
+    console.log('PASS routing: legacy no-kind agy stays builtin; the kind value domain is enforced')
+  } finally { await h.dispose() }
+}
+{
+  const h = await harness()
+  await writeFile(join(h.directory, 'agy.md'), '---\nname: agy\nmodel: smoke/fileagy\n---\nuser-owned\n')
+  try {
+    // File present + explicit kind:'builtin' -> the built-in member's keys.
+    const builtin = await h.call({ agent: 'agy', kind: 'builtin', patch: { model: 'gemini-4-neon' } })
+    assert.equal(builtin.ok, true, builtin.error)
+    assert.deepEqual(h.agyCalls.at(-1), { model: 'gemini-4-neon' })
+    assert.equal(h.config.value.agyModel, 'gemini-4-neon')
+    assert.equal(h.config.value.agentSwitches.agy, undefined, 'kind=builtin never writes the file dictionary')
+    // File present + a bare write (the file card's wire shape) -> the file
+    // dictionary with plain file rules: builtin-fixed fields are writable.
+    const file = await h.call({ agent: 'agy', patch: { model: 'smoke/fileagy', thinking: 'high', dispatch: 'background', resume: 'on', maxRounds: 5 } })
+    assert.equal(file.ok, true, file.error)
+    assert.deepEqual(h.config.value.agentSwitches.agy, { model: 'smoke/fileagy', thinking: 'high', dispatch: 'background', resume: 'on', maxRounds: 5 })
+    assert.deepEqual(h.agyCalls, [{ model: 'gemini-4-neon' }], 'the builtin writer is unreachable from the file route')
+    // The agy_busy gate is reachable only through the builtin route.
+    h.setBusy(true)
+    const busyBuiltin = await h.call({ agent: 'agy', kind: 'builtin', patch: { enable: false } })
+    assert.equal(busyBuiltin.code, 'agy_busy', 'the busy gate lives on the builtin route alone')
+    h.setBusy(false)
+    // File-route enable writes disabledAgents AND refreshes the roster — the
+    // old builtin exemption must no longer swallow the file identity.
+    const enabled = await h.call({ agent: 'agy', patch: { enable: false } })
+    assert.equal(enabled.ok, true, enabled.error)
+    assert.deepEqual(h.config.value.disabledAgents, ['agy'], 'file enable parks the agy.md name')
+    assert.equal(h.refreshes, 1, 'file-route enable refreshes the roster')
+    // An empty patch on the file route echoes the file's own effective values.
+    const echo = await h.call({ agent: 'agy', patch: {} })
+    assert.equal(echo.ok, true, echo.error)
+    assert.equal(echo.effective.model, 'smoke/fileagy', 'the file-route echo reads file layers')
+    console.log('PASS routing: explicit kind=builtin, bare agy writes the file identity, roster refresh fixed')
   } finally { await h.dispose() }
 }
 

@@ -1,7 +1,7 @@
 import { useEffect, useId, useRef, useState, useSyncExternalStore, type ReactNode } from 'react'
 import { Button, Input, Modal } from '@deepseek-ai/dsh-client-ui-primitives'
 import type { ModelCatalogModel, ModelProviderGroup } from '@deepseek-ai/dsh-api-session-controller/types'
-import type { BuiltinMemberRow, PresetKey, PresetList } from '../preset-contract.ts'
+import type { BuiltinMemberRow, PresetKey, PresetList, SwitchPatch } from '../preset-contract.ts'
 import { isDirty, type PresetsController } from './presets-state.ts'
 import { AgentSwitchStrip, EMPTY_AGENT_SWITCH_VIEW } from './AgentSwitchStrip.tsx'
 import { stringsFor } from './strings.ts'
@@ -154,6 +154,47 @@ export function PresetsPage({ controller }: PresetsPageProps) {
 
   const catalogGroups: readonly ModelProviderGroup[] = state.catalog?.groups ?? []
   const builtinRows: readonly BuiltinMemberRow[] = (state.list as ListWithBuiltins | undefined)?.builtinMembers ?? []
+  // Issue#39: the card's inline switches shadow this form's model/thinking/
+  // dispatch/maxRounds at runtime (switch overrides win over frontmatter),
+  // while the chips show the effective values — without a note the two
+  // surfaces silently disagree. List the overriding switches in edit mode,
+  // and in copy mode flag that they stay with the source agent (issue#41-3:
+  // the copy's .md only ever carries the frontmatter fallback values).
+  // Built-in members live under their own `builtin:`-prefixed switch keys
+  // (issue#41-4), so a user `agy.md` reads pure file data and needs no
+  // builtin-id exclusion here. Both modes share one predicate and one data
+  // source: the non-follow values of `state.switches[<original id>].values`
+  // (`enable` is a roster toggle, not a form field, so it is not listed).
+  const switchOverrideParts = (values?: SwitchPatch): string[] => {
+    const parts: string[] = []
+    if (values?.model) parts.push(`${t.switchModel} ${values.model}`)
+    if (values?.thinking) parts.push(`${t.switchThinking} ${values.thinking}`)
+    if (values?.dispatch) parts.push(`${t.switchDispatch} ${values.dispatch === 'background' ? t.switchBackground : t.switchForeground}`)
+    if (values?.maxRounds) parts.push(`${t.switchRounds} ${values.maxRounds}`)
+    return parts
+  }
+  const overrideParts = draft?.mode === 'edit' && draft.original
+    ? switchOverrideParts(state.switches[draft.original.id]?.values)
+    : []
+  const copyOverrideParts = draft?.mode === 'copy' && draft.original
+    ? switchOverrideParts(state.switches[draft.original.id]?.values)
+    : []
+  // issue#41-2: the model-profile layer (the workspace .dsh-profile pin) is
+  // real at runtime but invisible in the form. Surface the fields where the
+  // pinned profile differs from the frontmatter as a second note below the
+  // switch note (edit/copy modes). The note reads the most recent list row —
+  // the same staleness window as the list itself — and stays off when the
+  // profile equals the frontmatter to avoid noise.
+  const profileSource = draft?.mode === 'edit' || draft?.mode === 'copy' ? draft.original : undefined
+  const profileEntry = profileSource
+    ? state.list?.entries.find(entry => entry.id === profileSource.id)
+    : undefined
+  const profileFields: string[] = []
+  if (profileEntry?.modelProfile) {
+    const { model, thinking } = profileEntry.modelProfile
+    if (model && model !== (profileEntry.fields.model ?? '')) profileFields.push(`model ${model}`)
+    if (thinking && thinking !== (profileEntry.fields.thinking ?? '')) profileFields.push(`thinking ${thinking}`)
+  }
   const defaultModelSelection = state.catalog?.default
   const defaultModelLabel = defaultModelSelection ? t.inheritDefaultRoute(`${defaultModelSelection.provider}/${defaultModelSelection.model}`) : t.inheritDefault
   const currentModel = draft?.fields[key_of('model')] ?? ''
@@ -245,6 +286,15 @@ export function PresetsPage({ controller }: PresetsPageProps) {
           {draft && <Button type="button" className={styles.action} variant="ghost" disabled={busy} onClick={() => controller.discard('list')}>{t.backToList}</Button>}
           <h1 ref={heading} tabIndex={-1} className={styles.title}>{draft ? t.titles[draft.mode] : t.agentsTitle}</h1>
           {draft?.mode === 'copy' && <p className={styles.hint}>{t.copiedFrom(draft.original?.id ?? '')}</p>}
+          {/* issue#41-3: the copy only carries the source's frontmatter values;
+              inline switches live on the card and stay with the source agent. */}
+          {copyOverrideParts.length > 0 && (
+            <div className={styles.switchOverride} role="note">
+              <p className={styles.switchOverrideTitle}>{t.copyOverrideNoteTitle}</p>
+              <p className={styles.switchOverrideFields} data-override-fields={copyOverrideParts.join(' · ')}>{copyOverrideParts.join(' · ')}</p>
+              <p className={styles.hint}>{t.copyOverrideNoteHint}</p>
+            </div>
+          )}
         </div>
         <div className={styles.actions}>
           <Button type="button" className={styles.action} variant="outline" disabled={busy || state.status === 'loading'} onClick={() => controller.discard('refresh')}>{state.status === 'loading' ? t.refreshing : t.refresh}</Button>
@@ -385,7 +435,7 @@ export function PresetsPage({ controller }: PresetsPageProps) {
                       className={styles.metaChip}
                       data-kind="thinking"
                       data-active={isThinkingActive ? 'true' : 'false'}
-                      data-level={entry.fields.thinking || 'default'}
+                      data-level={effectiveThinking || 'default'}
                       title={t.thinkingChipTitle(thinkingValue)}
                     >
                       <ThinkingIcon className={styles.chipIcon} />
@@ -459,14 +509,17 @@ export function PresetsPage({ controller }: PresetsPageProps) {
                     </div>
                   </div>
                 </div>
+                {/* The strip's state rides the `builtin:`-prefixed map key —
+                    the same convention as this card's React key above. `row`
+                    keeps the bare member id for labels/aria only. */}
                 <AgentSwitchStrip
                   row={{ id: member.id, displayName }}
-                  view={state.switches[member.id] ?? EMPTY_AGENT_SWITCH_VIEW}
+                  view={state.switches[`builtin:${member.id}`] ?? EMPTY_AGENT_SWITCH_VIEW}
                   catalog={state.catalog}
                   catalogStatus={state.catalogStatus}
                   builtin={member}
-                  onChange={patch => { void controller.switchSet(member.id, patch) }}
-                  pending={state.switches[member.id]?.pending.length}
+                  onChange={patch => { void controller.switchSet(`builtin:${member.id}`, patch) }}
+                  pending={state.switches[`builtin:${member.id}`]?.pending.length}
                   language={state.language}
                 />
               </article>
@@ -479,6 +532,22 @@ export function PresetsPage({ controller }: PresetsPageProps) {
           {draft.original?.error && <div className={styles.diagnostic}><p className={styles.errorTitle}>{t.diagnosticTitle}</p><p className={styles.errorText}>{draft.original.error}</p></div>}
           {field('source', t.sourceHint(draft.original!.id), <textarea {...common('source')} className={`${styles.control} ${styles.source}`} value={draft.source} spellCheck={false} onChange={event => controller.text('source', event.target.value)} />)}
         </> : <>
+          {overrideParts.length > 0 && (
+            <div className={styles.switchOverride} role="note">
+              <p className={styles.switchOverrideTitle}>{t.switchOverrideTitle}</p>
+              <p className={styles.switchOverrideFields} data-override-fields={overrideParts.join(' · ')}>{overrideParts.join(' · ')}</p>
+              <p className={styles.hint}>{t.switchOverrideHint(t.switchFollow)}</p>
+            </div>
+          )}
+          {/* issue#41-2: raw `key value` concatenation on purpose — the pinned
+              profile values are machine data, not translated copy. */}
+          {profileFields.length > 0 && (
+            <div className={styles.switchOverride} role="note">
+              <p className={styles.switchOverrideTitle}>{t.modelProfileNoteTitle}</p>
+              <p className={styles.switchOverrideFields} data-profile-fields={profileFields.join(' · ')}>{profileFields.join(' · ')}</p>
+              <p className={styles.hint}>{t.modelProfileNoteHint}</p>
+            </div>
+          )}
           {input('display_name', t.displayNameHint)}
           {input('description', t.descriptionHint)}
           {customModelMode ? field('model', t.customModelHint,

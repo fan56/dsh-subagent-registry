@@ -10,6 +10,20 @@ export interface SwitchSetDeps {
         current: Record<string, unknown>;
         revision?: number;
     };
+    /**
+     * Optional `composeAgentRuntime` seam (issue#41-2). When present it fills the
+     * model-profile layer into file-effective resolution and the `list` rows'
+     * `modelProfile` field; when absent both stay profile-blind — byte-identical
+     * to the pre-seam behavior. The panel closure must call it exactly like the
+     * runtime side does (see index.ts's inject site).
+     */
+    composeProfile?: (agent: string, base: {
+        model?: string | null;
+        thinking?: string | null;
+    }) => {
+        model?: string;
+        thinking?: string;
+    };
 }
 /**
  * Root-ctx closures for the agy member row (injected from index.ts's inject

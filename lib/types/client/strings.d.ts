@@ -141,6 +141,12 @@ export interface Strings {
     switchBrokenHint: string;
     switchEffortUnsupported: (model: string) => string;
     switchEffectiveHint: string;
+    switchOverrideTitle: string;
+    switchOverrideHint: (follow: string) => string;
+    copyOverrideNoteTitle: string;
+    copyOverrideNoteHint: string;
+    modelProfileNoteTitle: string;
+    modelProfileNoteHint: string;
 }
 /** Unknown or missing languages fall back to the Chinese defaults. */
 export declare function stringsFor(lang: Language | undefined): Strings;

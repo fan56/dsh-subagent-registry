@@ -144,6 +144,12 @@ export interface Strings {
   switchBrokenHint: string
   switchEffortUnsupported: (model: string) => string
   switchEffectiveHint: string
+  switchOverrideTitle: string
+  switchOverrideHint: (follow: string) => string
+  copyOverrideNoteTitle: string
+  copyOverrideNoteHint: string
+  modelProfileNoteTitle: string
+  modelProfileNoteHint: string
 }
 
 const zh: Strings = {
@@ -279,6 +285,12 @@ const zh: Strings = {
   switchBrokenHint: '文件解析失败，只能切换启用',
   switchEffortUnsupported: model => `${model} 不支持思考档位`,
   switchEffectiveHint: '生效值按服务进程工作目录计算',
+  switchOverrideTitle: '行内开关覆盖生效中',
+  switchOverrideHint: follow => `运行时以卡片行内开关为准，此处编辑的是 .md 回退值；要让这里的修改生效，请先保存修改，再回列表页把对应行内开关改回「${follow}」。`,
+  copyOverrideNoteTitle: '源 agent 的行内开关不随复制',
+  copyOverrideNoteHint: '以下行内开关仅作用于源 agent；副本的 .md 只含表单中的回退值，如需相同覆盖请保存后在副本卡片上单独设置。',
+  modelProfileNoteTitle: '模型 profile 覆盖生效中',
+  modelProfileNoteHint: '该值来自工作区 .dsh-profile 钉住的 profile；行内开关仍优先于它，此处编辑的是 .md 回退值。',
 }
 
 // Russian wording reused verbatim from the approved i18n/ru branch.
@@ -416,6 +428,12 @@ const ru: Strings = {
   switchBrokenHint: 'File parse failed; only the enable switch can be changed',
   switchEffortUnsupported: model => `${model} does not support thinking levels`,
   switchEffectiveHint: 'Effective values are computed relative to the service process working directory',
+  switchOverrideTitle: 'Inline switches are overriding this form',
+  switchOverrideHint: follow => `Inline switches on the card win at runtime; this form edits the .md fallback values. To make changes here effective, save them first, then set the matching inline switch back to "${follow}" on the card in the list view.`,
+  copyOverrideNoteTitle: 'Переключатели карточки исходного суб-агента не копируются',
+  copyOverrideNoteHint: 'Перечисленные ниже переключатели действуют только на исходного суб-агента; в .md копии попадут только резервные значения из этой формы. Чтобы задать те же переопределения, настройте их на карточке копии после сохранения.',
+  modelProfileNoteTitle: 'Действует переопределение профиля модели',
+  modelProfileNoteHint: 'Это значение закреплено профилем рабочей области (.dsh-profile); переключатели карточки всё равно приоритетнее, а эта форма редактирует резервные значения .md.',
 }
 
 const en: Strings = {
@@ -551,6 +569,12 @@ const en: Strings = {
   switchBrokenHint: 'File parse failed; only the enable switch can be changed',
   switchEffortUnsupported: model => `${model} does not support thinking levels`,
   switchEffectiveHint: 'Effective values are computed relative to the service process working directory',
+  switchOverrideTitle: 'Inline switches are overriding this form',
+  switchOverrideHint: follow => `Inline switches on the card win at runtime; this form edits the .md fallback values. To make changes here effective, save them first, then set the matching inline switch back to "${follow}" on the card in the list view.`,
+  copyOverrideNoteTitle: 'Inline switches on the source agent are not copied',
+  copyOverrideNoteHint: "The inline switches below apply only to the source agent; the copy's .md carries only the fallback values from this form. To apply the same overrides, set them on the copy's card after saving.",
+  modelProfileNoteTitle: 'A model profile override is active',
+  modelProfileNoteHint: 'This value comes from the profile pinned by the workspace .dsh-profile file; card switches still take precedence, and this form edits the .md fallback values.',
 }
 
 const es: Strings = {
@@ -687,6 +711,12 @@ const es: Strings = {
   switchBrokenHint: 'File parse failed; only the enable switch can be changed',
   switchEffortUnsupported: model => `${model} does not support thinking levels`,
   switchEffectiveHint: 'Effective values are computed relative to the service process working directory',
+  switchOverrideTitle: 'Inline switches are overriding this form',
+  switchOverrideHint: follow => `Inline switches on the card win at runtime; this form edits the .md fallback values. To make changes here effective, save them first, then set the matching inline switch back to "${follow}" on the card in the list view.`,
+  copyOverrideNoteTitle: 'Los interruptores del agente origen no se copian',
+  copyOverrideNoteHint: 'Los interruptores indicados a continuación se aplican solo al agente origen; el .md de la copia lleva únicamente los valores de respaldo de este formulario. Para aplicar las mismas anulaciones, configúralas en la tarjeta de la copia después de guardar.',
+  modelProfileNoteTitle: 'Hay una anulación de perfil de modelo activa',
+  modelProfileNoteHint: 'Este valor viene del perfil fijado por el archivo .dsh-profile del espacio de trabajo; los interruptores de la tarjeta siguen teniendo prioridad y este formulario edita los valores de respaldo del .md.',
 }
 
 const tables: Record<Language, Strings> = { zh, en, ru, es }

@@ -16,6 +16,10 @@ export interface PresetEntry {
   body: string
   error?: string
   structured: boolean
+  /** Model-profile layer (issue#41-2): `composeAgentRuntime`'s result for this
+   *  agent, injected into `list` rows only when the host wired the optional
+   *  `composeProfile` seam. A save reply never carries it. */
+  modelProfile?: { model?: string; thinking?: string }
 }
 export interface PresetList { directory: string; entries: PresetEntry[]; language?: Language }
 
@@ -148,7 +152,15 @@ export interface SwitchSetEffective {
 }
 
 /** POST /api/subagent-presets/switch-set request payload. */
-export interface SwitchSetRequest { agent: string; patch: SwitchPatch }
+export interface SwitchSetRequest {
+  agent: string
+  patch: SwitchPatch
+  /** The only defined literal: addresses the built-in member explicitly. A
+   *  file agent travels under its bare name with NO kind — `'file'` is
+   *  deliberately not defined. Without a kind, a roster miss on `agy` falls
+   *  back to the built-in member (the shape pre-kind clients send). */
+  kind?: 'builtin'
+}
 
 export type SwitchSetErrorCode =
   | 'unknown_agent'

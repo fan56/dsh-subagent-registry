@@ -33,7 +33,9 @@ export interface PresetsSnapshot {
   catalogStatus: 'idle' | 'loading' | 'ready' | 'error'
   catalogError?: string
   language?: Language
-  /** Per-agent switch state (file agent names plus `agy`). */
+  /** Per-agent switch state, keyed by agent name; built-in members live
+   *  under their own `builtin:`-prefixed keys (e.g. `builtin:agy`) so a user
+   *  `agy.md` and the built-in member never share a record. */
   switches: Readonly<Record<string, AgentSwitchView>>
 }
 export interface PresetsClient {
@@ -72,6 +74,9 @@ interface ListSwitchRow {
   /** Built-in member rows carry the enable toggle here, not in `switches`. */
   enabled?: boolean
   fixed?: Readonly<Partial<Record<ClientSwitchKey, true>>>
+  /** issue#41-2: the model-profile layer (`composeAgentRuntime`), present only
+   *  when the host injected the optional composeProfile seam. */
+  modelProfile?: { model?: string; thinking?: string }
 }
 type ListWithSwitches = PresetList & {
   entries: (PresetEntry & ListSwitchRow)[]
@@ -257,13 +262,16 @@ export class PresetsController {
    * table replacement: an agent with an in-flight write keeps its optimistic value.
    */
   private reconcileSwitches(list: ListWithSwitches): Readonly<Record<string, AgentSwitchView>> {
-    const rows: (ListSwitchRow & { id: string })[] = [
-      ...list.entries,
-      ...(Array.isArray(list.builtinMembers) ? list.builtinMembers : []),
+    // issue#41-4: built-in members get their own `builtin:`-prefixed map key.
+    // The row order would otherwise let the builtin row clobber a same-named
+    // file entry's confirmed/effective state (the `agy` key collision).
+    const rows: { key: string; row: ListSwitchRow & { id: string } }[] = [
+      ...list.entries.map(row => ({ key: row.id, row })),
+      ...(Array.isArray(list.builtinMembers) ? list.builtinMembers : []).map(row => ({ key: `builtin:${row.id}`, row })),
     ]
-    for (const row of rows) {
+    for (const { key, row } of rows) {
       if (typeof row.id !== 'string') continue
-      const record = this.switchRecords.get(row.id) ?? emptySwitchRecord()
+      const record = this.switchRecords.get(key) ?? emptySwitchRecord()
       if (row.switches !== undefined && typeof row.switches === 'object') {
         record.confirmed = {
           ...(typeof row.enabled === 'boolean' ? { enable: row.enabled } : {}),
@@ -274,7 +282,7 @@ export class PresetsController {
       // The fresh snapshot supersedes a previous "另一方已更新" hint unless a
       // write is still outstanding.
       if (record.pending.length === 0) record.updatedElsewhere = false
-      this.switchRecords.set(row.id, record)
+      this.switchRecords.set(key, record)
     }
     const views: Record<string, AgentSwitchView> = {}
     for (const [agent, record] of this.switchRecords) views[agent] = switchView(record)
@@ -288,9 +296,12 @@ export class PresetsController {
   }
 
   /**
-   * Write one switch patch. The optimistic value lands synchronously; the
-   * acknowledged value replaces it on success, and a failure drops only that
-   * patch so any later queued optimistic values survive.
+   * Write one switch patch. `agent` is the panel's map key: a bare agent name
+   * addresses the file identity, a `builtin:`-prefixed key addresses the
+   * built-in member (translated on the wire in {@link performSwitch}). The
+   * optimistic value lands synchronously; the acknowledged value replaces it
+   * on success, and a failure drops only that patch so any later queued
+   * optimistic values survive.
    */
   switchSet(agent: string, patch: SwitchPatch): Promise<void> {
     if (this.disposed) return Promise.resolve()
@@ -309,10 +320,18 @@ export class PresetsController {
     return running
   }
 
-  private async performSwitch(agent: string, patch: SwitchPatch): Promise<void> {
-    const record = this.switchRecords.get(agent) ?? emptySwitchRecord()
+  private async performSwitch(key: string, patch: SwitchPatch): Promise<void> {
+    const record = this.switchRecords.get(key) ?? emptySwitchRecord()
     try {
-      const reply = await this.client.call<SwitchSetReply>('switch-set', { agent, patch })
+      // issue#41-4 wire translation: the `builtin:` prefix is a panel map-key
+      // convention only. On the wire, the built-in member travels under its
+      // bare name plus `kind: 'builtin'`; file agents keep the bare name with
+      // no kind (there is deliberately no `'file'` literal).
+      const builtin = key.startsWith('builtin:')
+      const payload = builtin
+        ? { agent: key.slice('builtin:'.length), kind: 'builtin' as const, patch }
+        : { agent: key, patch }
+      const reply = await this.client.call<SwitchSetReply>('switch-set', payload)
       if (!reply.ok) {
         record.failure = reply
       } else {

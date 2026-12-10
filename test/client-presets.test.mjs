@@ -6,7 +6,7 @@ import { resolve } from 'node:path'
 import { PresetsController, saveRequest, isDirty } from '../src/client/presets-state.ts'
 
 const original = { id: 'engineer', version: 'v1', fields: { name: 'engineer', display_name: 'Engineer', model: 'custom/unlisted', thinking: 'high' }, body: 'Persona\n\n', source: '---\nname: engineer\n# comment\n---\nPersona\n\n', structured: true }
-const list = { directory: 'isolated/agents', entries: [original] }
+let list = { directory: 'isolated/agents', entries: [original] }
 const requests = []
 let saveReply = { ok: true, value: original }
 let listReply = { ok: true, value: list }
@@ -317,6 +317,200 @@ assert.ok(nodes.some(node => node.props?.children === 'high'))
 assert.ok(nodes.some(node => node.props?.['data-kind'] === 'model'))
 assert.ok(nodes.some(node => node.props?.children === 'engineer.md'))
 assert.ok(nodes.some(node => node.props?.['data-status'] === 'ready'))
+
+// Issue#39: card switches shadow the edit form — the form must say so.
+list = { directory: 'isolated/agents', entries: [{ ...original, switches: { model: 'openai/gpt-4o', thinking: 'low', dispatch: 'background', maxRounds: 30 }, effective: { model: 'openai/gpt-4o', thinking: 'low', dispatch: 'background', resume: 'off', maxRounds: 30 } }] }
+await pageController.load()
+pageController.start('edit', list.entries[0])
+nodes.length = 0
+collect(main.component(pageProps))
+const overrideNote = nodes.find(node => node.props?.role === 'note')
+assert.ok(overrideNote, 'override notice must render while card switches shadow the form')
+const fieldsParagraph = [].concat(overrideNote.props.children).find(child => child?.props?.['data-override-fields'] !== undefined)
+assert.ok(fieldsParagraph, 'notice must carry the machine-readable fields paragraph')
+assert.equal(fieldsParagraph.props['data-override-fields'], '模型 openai/gpt-4o · 思考档位 low · 运行方式 后台 · 轮次上限 30')
+pageController.discard('list')
+if (pageController.getSnapshot().confirmation) await pageController.confirm()
+
+// create mode has no original, so the note must stay off even with overrides live
+pageController.start('create')
+nodes.length = 0
+collect(main.component(pageProps))
+assert.ok(!nodes.some(node => node.props?.role === 'note'), 'create mode must not show the override note')
+pageController.discard('list')
+if (pageController.getSnapshot().confirmation) await pageController.confirm()
+
+// every switch back to "follow" (null in confirmed values) means no note
+list = { directory: 'isolated/agents', entries: [{ ...original, switches: { model: null, thinking: null, dispatch: null, resume: null, maxRounds: null }, effective: { dispatch: 'foreground', resume: 'off' } }] }
+await pageController.load()
+pageController.start('edit', original)
+nodes.length = 0
+collect(main.component(pageProps))
+assert.ok(!nodes.some(node => node.props?.role === 'note'), 'no override notice when every switch is back to follow')
+pageController.discard('list')
+if (pageController.getSnapshot().confirmation) await pageController.confirm()
+
+// Issue#41-4: a user agy.md file card and the builtin agy card share the wire
+// name `agy`. Each card must read its own state (`agy` vs `builtin:agy`), and
+// the edit-form override note must work for agy.md — the old builtin-id
+// exclusion (PR#40) wrongly suppressed it.
+list = {
+  directory: 'isolated/agents',
+  entries: [{
+    id: 'agy', version: 'v1', fields: { name: 'agy', display_name: 'AGY 文件', model: 'smoke/fileagy' }, body: 'x', source: '', structured: true,
+    switches: { enable: true, model: 'smoke/fileagy', thinking: 'high', dispatch: 'background', maxRounds: 20 },
+    effective: { model: 'smoke/fileagy', thinking: 'high', dispatch: 'background', resume: 'off', maxRounds: 20 },
+  }],
+  builtinMembers: [{
+    id: 'agy', displayName: '外部任务', enabled: false, switches: { model: 'gemini-4-neon' },
+    effective: { dispatch: 'background', resume: 'off' }, fixed: { dispatch: true, resume: true, maxRounds: true },
+    modelOptions: [{ value: 'gemini-4-neon', name: 'Neon' }], thinkingOptions: ['high'], availability: { ok: true },
+  }],
+}
+await pageController.load()
+nodes.length = 0
+collect(main.component(pageProps))
+const agyScopes = nodes.filter(node => node.props?.['data-switch-row'] === 'agy')
+assert.equal(agyScopes.length, 2, 'the agy.md file card and the builtin agy card each render a strip')
+const gather = (node, bag) => {
+  if (!node || typeof node !== 'object') return
+  if (Array.isArray(node)) { node.forEach(child => gather(child, bag)); return }
+  if (typeof node.type === 'function') { gather(node.type(node.props), bag); return }
+  bag.push(node); gather(node.props?.children, bag)
+}
+const agyModelValues = agyScopes.map((scope) => { const bag = []; gather(scope, bag); return bag.find(node => node.props?.['data-switch-key'] === 'model')?.props.value })
+assert.deepEqual(
+  agyModelValues.slice().sort(),
+  ['gemini-4-neon', 'smoke/fileagy'],
+  'the two agy cards must each show their own model value',
+)
+const agyFileEntry = list.entries[0]
+pageController.start('edit', agyFileEntry)
+nodes.length = 0
+collect(main.component(pageProps))
+const agyNote = nodes.find(node => node.props?.role === 'note')
+assert.ok(agyNote, 'agy.md edit mode must show the override note (the builtin-id exclusion is gone)')
+const agyNoteFields = [].concat(agyNote.props.children).find(child => child?.props?.['data-override-fields'] !== undefined)
+assert.ok(agyNoteFields, 'the agy.md note must carry the machine-readable fields paragraph')
+assert.equal(agyNoteFields.props['data-override-fields'], '模型 smoke/fileagy · 思考档位 high · 运行方式 后台 · 轮次上限 20')
+pageController.discard('list')
+if (pageController.getSnapshot().confirmation) await pageController.confirm()
+
+// Issue#41-1: the thinking chip's data-level must derive from the same
+// effective value as its text and active state — card switches shadow the
+// frontmatter, so a file "off" with an inline "high" must NOT read level off.
+list = {
+  directory: 'isolated/agents',
+  entries: [{
+    id: 'chip', version: 'v1', fields: { name: 'chip', thinking: 'off' }, body: 'x', source: '', structured: true,
+    switches: { thinking: 'high' },
+    effective: { thinking: 'high', dispatch: 'foreground', resume: 'off' },
+  }],
+}
+await pageController.load()
+nodes.length = 0
+collect(main.component(pageProps))
+const chipOverride = nodes.find(node => node.props?.['data-kind'] === 'thinking')
+assert.ok(chipOverride, 'thinking chip present on the card')
+assert.equal(chipOverride.props['data-level'], 'high', 'data-level follows the effective thinking, not the frontmatter')
+assert.equal(chipOverride.props['data-active'], 'true', 'an effective non-off thinking highlights the chip')
+pageController.discard('list')
+if (pageController.getSnapshot().confirmation) await pageController.confirm()
+
+// Reverse pin: no switch snapshot means the chips read the frontmatter.
+// File "off" stays grey at level off; file "high" reads level high AND
+// active true — data-active derives from the same effectiveThinking
+// (PresetsPage isThinkingActive), so a plain file "high" can never be
+// inactive; asserted per code fact.
+list = { directory: 'isolated/agents', entries: [{ id: 'quiet', version: 'v1', fields: { name: 'quiet', thinking: 'off' }, body: '', source: '', structured: true }] }
+await pageController.load()
+nodes.length = 0
+collect(main.component(pageProps))
+const quietChip = nodes.find(node => node.props?.['data-kind'] === 'thinking')
+assert.ok(quietChip, 'thinking chip present on the quiet card')
+assert.equal(quietChip.props['data-level'], 'off', 'a file "off" with no switch snapshot reads level off')
+assert.equal(quietChip.props['data-active'], 'false', 'a file "off" with no switch snapshot stays grey')
+pageController.discard('list')
+if (pageController.getSnapshot().confirmation) await pageController.confirm()
+
+list = { directory: 'isolated/agents', entries: [{ id: 'plain', version: 'v1', fields: { name: 'plain', thinking: 'high' }, body: '', source: '', structured: true }] }
+await pageController.load()
+nodes.length = 0
+collect(main.component(pageProps))
+const plainChip = nodes.find(node => node.props?.['data-kind'] === 'thinking')
+assert.ok(plainChip, 'thinking chip present on the plain card')
+assert.equal(plainChip.props['data-level'], 'high', 'a file "high" with no switch snapshot reads level high')
+assert.equal(plainChip.props['data-active'], 'true', 'a file "high" with no switch snapshot is active')
+pageController.discard('list')
+if (pageController.getSnapshot().confirmation) await pageController.confirm()
+
+// Issue#41-3: copy mode must flag that the source agent's inline switches do
+// not travel with the copy — the prefilled fields stay the frontmatter values.
+list = {
+  directory: 'isolated/agents',
+  entries: [{
+    ...original,
+    switches: { model: 'openai/gpt-4o', thinking: 'low', dispatch: 'background', maxRounds: 30 },
+    effective: { model: 'openai/gpt-4o', thinking: 'low', dispatch: 'background', resume: 'off', maxRounds: 30 },
+  }],
+}
+await pageController.load()
+pageController.start('copy', list.entries[0])
+nodes.length = 0
+collect(main.component(pageProps))
+const copyNote = nodes.find(node => node.props?.role === 'note')
+assert.ok(copyNote, 'copy mode must flag the source agent’s live inline switches')
+const copyNoteFields = [].concat(copyNote.props.children).find(child => child?.props?.['data-override-fields'] !== undefined)
+assert.ok(copyNoteFields, 'the copy note must carry the machine-readable fields paragraph')
+assert.equal(copyNoteFields.props['data-override-fields'], '模型 openai/gpt-4o · 思考档位 low · 运行方式 后台 · 轮次上限 30')
+assert.equal(byId('model').props.value, 'custom/unlisted', 'copy prefill stays the frontmatter model, not the switch value')
+assert.equal(byId('thinking').props.value, 'high', 'copy prefill stays the frontmatter thinking, not the switch value')
+pageController.discard('list')
+if (pageController.getSnapshot().confirmation) await pageController.confirm()
+
+// Issue#41-2: the model-profile layer (workspace .dsh-profile pin) becomes
+// visible in the form when it differs from the frontmatter — a second note
+// after the switch note, carrying the raw differing fields. The note reads
+// the most recent list row's modelProfile. Fresh entry ids: switch records
+// persist across list loads, and these fixtures carry no `switches` key, so
+// a reused id would resurrect an earlier fixture's overrides.
+const profileOriginal = { ...original, id: 'profiled', fields: { ...original.fields, name: 'profiled' }, source: '---\nname: profiled\n---\nPersona\n\n' }
+list = {
+  directory: 'isolated/agents',
+  entries: [{ ...profileOriginal, modelProfile: { model: 'pinned/engineer', thinking: 'max' } }],
+}
+await pageController.load()
+pageController.start('edit', list.entries[0])
+nodes.length = 0
+collect(main.component(pageProps))
+const profileNote = nodes.find(node => node.props?.role === 'note')
+assert.ok(profileNote, 'a pinned profile differing from the frontmatter must render the profile note')
+const profileNoteChildren = [].concat(profileNote.props.children)
+assert.ok(profileNoteChildren.some(child => child?.props?.children === '模型 profile 覆盖生效中'), 'profile note title renders')
+const profileFieldsParagraph = profileNoteChildren.find(child => child?.props?.['data-profile-fields'] !== undefined)
+assert.ok(profileFieldsParagraph, 'profile note carries the machine-readable fields paragraph')
+assert.equal(profileFieldsParagraph.props['data-profile-fields'], 'model pinned/engineer · thinking max')
+assert.ok(profileNoteChildren.some(child => typeof child?.props?.children === 'string' && child.props.children.includes('.md 回退值')), 'profile note hint explains the .md fallback relation')
+pageController.discard('list')
+if (pageController.getSnapshot().confirmation) await pageController.confirm()
+
+// Profile equal to the frontmatter → no note (the pinned profile adds nothing
+// the form does not already show).
+list = {
+  directory: 'isolated/agents',
+  entries: [{ ...profileOriginal, id: 'profiled-same', fields: { ...profileOriginal.fields, name: 'profiled-same' }, modelProfile: { model: 'custom/unlisted', thinking: 'high' } }],
+}
+await pageController.load()
+pageController.start('edit', list.entries[0])
+nodes.length = 0
+collect(main.component(pageProps))
+assert.ok(!nodes.some(node => node.props?.role === 'note'), 'a profile equal to the frontmatter must not render the note')
+pageController.discard('list')
+if (pageController.getSnapshot().confirmation) await pageController.confirm()
+
+// test hygiene: hand the untouched list back to the later sections
+list = { directory: 'isolated/agents', entries: [original] }
+await pageController.load()
 
 pageController.start('create')
 pageController.field('name', '../unsafe')

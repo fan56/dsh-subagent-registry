@@ -1122,6 +1122,9 @@ export function runAgentTool(ctx: Context, cfg: RunAgentConfig) {
       // Compose the model profile first, then apply the live inline switches.
       // Efforts are resolved from the effective route (not the pre-switch route)
       // so an unsupported selected level is dropped before any dispatch branch.
+      // This call intentionally omits the startDir/opts third argument — it must
+      // stay parameter-identical to the panel's composeProfile closure in
+      // index.ts (registerPresetsRpc inject site). 两处取数必须同参，改一处必改另一处。
       const composedRuntime = composeAgentRuntime(args.agent, {
         model: agent.meta.model,
         thinking: agent.meta.thinking,

@@ -38,7 +38,9 @@ export interface PresetsSnapshot {
     catalogStatus: 'idle' | 'loading' | 'ready' | 'error';
     catalogError?: string;
     language?: Language;
-    /** Per-agent switch state (file agent names plus `agy`). */
+    /** Per-agent switch state, keyed by agent name; built-in members live
+     *  under their own `builtin:`-prefixed keys (e.g. `builtin:agy`) so a user
+     *  `agy.md` and the built-in member never share a record. */
     switches: Readonly<Record<string, AgentSwitchView>>;
 }
 export interface PresetsClient {
@@ -129,9 +131,12 @@ export declare class PresetsController {
     /** Current switch state for one agent; callers should prefer `getSnapshot().switches[agent]`. */
     switchView(agent: string): AgentSwitchView;
     /**
-     * Write one switch patch. The optimistic value lands synchronously; the
-     * acknowledged value replaces it on success, and a failure drops only that
-     * patch so any later queued optimistic values survive.
+     * Write one switch patch. `agent` is the panel's map key: a bare agent name
+     * addresses the file identity, a `builtin:`-prefixed key addresses the
+     * built-in member (translated on the wire in {@link performSwitch}). The
+     * optimistic value lands synchronously; the acknowledged value replaces it
+     * on success, and a failure drops only that patch so any later queued
+     * optimistic values survive.
      */
     switchSet(agent: string, patch: SwitchPatch): Promise<void>;
     private performSwitch;
