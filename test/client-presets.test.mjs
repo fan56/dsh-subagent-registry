@@ -319,28 +319,40 @@ assert.ok(nodes.some(node => node.props?.children === 'engineer.md'))
 assert.ok(nodes.some(node => node.props?.['data-status'] === 'ready'))
 
 // Issue#39: card switches shadow the edit form — the form must say so.
-list = { directory: 'isolated/agents', entries: [{ ...original, switches: { model: 'openai/gpt-4o', thinking: 'low', maxRounds: 30 }, effective: { model: 'openai/gpt-4o', thinking: 'low', dispatch: 'foreground', resume: 'off', maxRounds: 30 } }] }
+list = { directory: 'isolated/agents', entries: [{ ...original, switches: { model: 'openai/gpt-4o', thinking: 'low', dispatch: 'background', maxRounds: 30 }, effective: { model: 'openai/gpt-4o', thinking: 'low', dispatch: 'background', resume: 'off', maxRounds: 30 } }] }
 await pageController.load()
 pageController.start('edit', list.entries[0])
 nodes.length = 0
 collect(main.component(pageProps))
 const overrideNote = nodes.find(node => node.props?.role === 'note')
 assert.ok(overrideNote, 'override notice must render while card switches shadow the form')
-const noteText = JSON.stringify(overrideNote.props.children)
-assert.ok(noteText.includes('openai/gpt-4o'), 'notice must name the overriding model')
-assert.ok(noteText.includes('low'), 'notice must name the overriding thinking level')
-assert.ok(noteText.includes('30'), 'notice must name the overriding round cap')
+const fieldsParagraph = [].concat(overrideNote.props.children).find(child => child?.props?.['data-override-fields'] !== undefined)
+assert.ok(fieldsParagraph, 'notice must carry the machine-readable fields paragraph')
+assert.equal(fieldsParagraph.props['data-override-fields'], '模型 openai/gpt-4o · 思考档位 low · 运行方式 后台 · 轮次上限 30')
 pageController.discard('list')
 if (pageController.getSnapshot().confirmation) await pageController.confirm()
 
-list = { directory: 'isolated/agents', entries: [{ ...original, switches: {}, effective: { dispatch: 'foreground', resume: 'off' } }] }
+// create mode has no original, so the note must stay off even with overrides live
+pageController.start('create')
+nodes.length = 0
+collect(main.component(pageProps))
+assert.ok(!nodes.some(node => node.props?.role === 'note'), 'create mode must not show the override note')
+pageController.discard('list')
+if (pageController.getSnapshot().confirmation) await pageController.confirm()
+
+// every switch back to "follow" (null in confirmed values) means no note
+list = { directory: 'isolated/agents', entries: [{ ...original, switches: { model: null, thinking: null, dispatch: null, resume: null, maxRounds: null }, effective: { dispatch: 'foreground', resume: 'off' } }] }
 await pageController.load()
 pageController.start('edit', original)
 nodes.length = 0
 collect(main.component(pageProps))
-assert.ok(!nodes.some(node => node.props?.role === 'note'), 'no override notice without switch overrides')
+assert.ok(!nodes.some(node => node.props?.role === 'note'), 'no override notice when every switch is back to follow')
 pageController.discard('list')
 if (pageController.getSnapshot().confirmation) await pageController.confirm()
+
+// test hygiene: hand the untouched list back to the later sections
+list = { directory: 'isolated/agents', entries: [original] }
+await pageController.load()
 
 pageController.start('create')
 pageController.field('name', '../unsafe')

@@ -152,21 +152,22 @@ export function PresetsPage({ controller }: PresetsPageProps) {
   const raw = draft?.mode === 'repair'
   const summaryField = failure?.field && failure.field in t.labels ? (raw && failure.field !== 'source' ? 'source' : failure.field) : undefined
 
+  const catalogGroups: readonly ModelProviderGroup[] = state.catalog?.groups ?? []
+  const builtinRows: readonly BuiltinMemberRow[] = (state.list as ListWithBuiltins | undefined)?.builtinMembers ?? []
   // Issue#39: the card's inline switches shadow this form's model/thinking/
-  // maxRounds/background at runtime (switch overrides win over frontmatter),
+  // dispatch/maxRounds at runtime (switch overrides win over frontmatter),
   // while the chips show the effective values — without a note the two
   // surfaces silently disagree. List the overriding switches in edit mode.
+  // Builtin member ids are excluded: a user-created `agy.md` shares the `agy`
+  // switch key with the builtin row, whose overrides the file agent never reads.
   const overrideParts: string[] = []
-  if (draft?.mode === 'edit' && draft.original) {
+  if (draft?.mode === 'edit' && draft.original && !builtinRows.some(member => member.id === draft.original?.id)) {
     const values = state.switches[draft.original.id]?.values
     if (values?.model) overrideParts.push(`${t.switchModel} ${values.model}`)
     if (values?.thinking) overrideParts.push(`${t.switchThinking} ${values.thinking}`)
     if (values?.dispatch) overrideParts.push(`${t.switchDispatch} ${values.dispatch === 'background' ? t.switchBackground : t.switchForeground}`)
     if (values?.maxRounds) overrideParts.push(`${t.switchRounds} ${values.maxRounds}`)
   }
-
-  const catalogGroups: readonly ModelProviderGroup[] = state.catalog?.groups ?? []
-  const builtinRows: readonly BuiltinMemberRow[] = (state.list as ListWithBuiltins | undefined)?.builtinMembers ?? []
   const defaultModelSelection = state.catalog?.default
   const defaultModelLabel = defaultModelSelection ? t.inheritDefaultRoute(`${defaultModelSelection.provider}/${defaultModelSelection.model}`) : t.inheritDefault
   const currentModel = draft?.fields[key_of('model')] ?? ''
@@ -495,8 +496,8 @@ export function PresetsPage({ controller }: PresetsPageProps) {
           {overrideParts.length > 0 && (
             <div className={styles.switchOverride} role="note">
               <p className={styles.switchOverrideTitle}>{t.switchOverrideTitle}</p>
-              <p className={styles.switchOverrideFields}>{overrideParts.join(' · ')}</p>
-              <p className={styles.hint}>{t.switchOverrideHint}</p>
+              <p className={styles.switchOverrideFields} data-override-fields={overrideParts.join(' · ')}>{overrideParts.join(' · ')}</p>
+              <p className={styles.hint}>{t.switchOverrideHint(t.switchFollow)}</p>
             </div>
           )}
           {input('display_name', t.displayNameHint)}

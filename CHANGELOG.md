@@ -4,6 +4,19 @@ All notable changes to this project will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Fixed
+- **The sub-agents edit form now says when card inline switches are overriding
+  it** (issue#39). The card chips already showed the effective runtime values
+  (inline switch overrides win over the `.md` frontmatter), but the edit form
+  silently showed only the frontmatter fallback — with an override active the
+  two surfaces disagreed with no explanation. The structured edit form now
+  renders a note listing the overriding switches (model / thinking / dispatch /
+  round cap) and how to hand control back to the form. Builtin member ids are
+  excluded, so editing a user-created `agy.md` is not misattributed the builtin
+  `agy` row's switches.
+
 ## [0.27.5] - 2026-12-05
 
 ### Fixed
