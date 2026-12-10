@@ -22,6 +22,14 @@ export interface SwitchSetDeps {
   writeConfig: (plan: RegistryConfigPlan) => Promise<string | undefined>
   /** Latest committed config snapshot (value + revision) from the root ctx. */
   readConfig: () => { current: Record<string, unknown>; revision?: number }
+  /**
+   * Optional `composeAgentRuntime` seam (issue#41-2). When present it fills the
+   * model-profile layer into file-effective resolution and the `list` rows'
+   * `modelProfile` field; when absent both stay profile-blind — byte-identical
+   * to the pre-seam behavior. The panel closure must call it exactly like the
+   * runtime side does (see index.ts's inject site).
+   */
+  composeProfile?: (agent: string, base: { model?: string | null; thinking?: string | null }) => { model?: string; thinking?: string }
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -171,6 +179,7 @@ function fileEffective(
   agent: string,
   current: Record<string, unknown>,
   frontmatter: AgentSwitchFrontmatter | undefined,
+  composeProfile?: SwitchSetDeps['composeProfile'],
 ): SwitchSetEffective {
   const configuredResume = current.resume
   const defaults: { resume?: AgentResumeMode } = {}
@@ -180,7 +189,11 @@ function fileEffective(
   const switches = current.agentSwitches
   const resolved = resolveAgentSwitches(agent, {
     switches: isRecord(switches) ? switches : undefined,
-    modelProfile: undefined,
+    // issue#41-2: without the injected seam this stays undefined — the exact
+    // pre-seam behavior (inline switches > frontmatter > deployment default).
+    modelProfile: composeProfile === undefined
+      ? undefined
+      : composeProfile(agent, { model: frontmatter?.model, thinking: frontmatter?.thinking }),
     frontmatter,
     defaults,
   })
@@ -227,6 +240,7 @@ function buildReply(
   isBuiltinAgy: boolean,
   row?: SwitchSetEffective,
   frontmatter?: AgentSwitchFrontmatter,
+  composeProfile?: SwitchSetDeps['composeProfile'],
 ): SwitchSetReply {
   const current = snapshot.current
   const updatedElsewhere = SWITCH_FIELDS.some((key) => {
@@ -236,7 +250,7 @@ function buildReply(
   })
   return {
     agent,
-    effective: isBuiltinAgy ? agyEffective(current, row) : fileEffective(agent, current, frontmatter),
+    effective: isBuiltinAgy ? agyEffective(current, row) : fileEffective(agent, current, frontmatter, composeProfile),
     // Echo the caller's patch; null means "now following" on the authoritative side.
     applied: { ...patch },
     serverRevision: snapshot.revision ?? 0,
@@ -252,7 +266,7 @@ async function handleSwitchSet(
   frontmatter: AgentSwitchFrontmatter | undefined,
   isBuiltinAgy: boolean,
 ): Promise<SwitchSetReply> {
-  if (Object.keys(patch as Record<string, unknown>).length === 0) return buildReply(agent, patch, deps.readConfig(), isBuiltinAgy, undefined, frontmatter)
+  if (Object.keys(patch as Record<string, unknown>).length === 0) return buildReply(agent, patch, deps.readConfig(), isBuiltinAgy, undefined, frontmatter, deps.composeProfile)
   if (isBuiltinAgy) {
     if (agyDeps === undefined) switchError('invalid_input', AGY_MISSING_MESSAGE)
     const agyPatch: AgySwitchPatch = {}
@@ -264,7 +278,7 @@ async function handleSwitchSet(
   }
   const failure = await deps.writeConfig((current) => switchPlan(agent, patch, current))
   if (failure !== undefined) switchError('write_failed', `开关写入失败：${failure}`)
-  return buildReply(agent, patch, deps.readConfig(), isBuiltinAgy, undefined, frontmatter)
+  return buildReply(agent, patch, deps.readConfig(), isBuiltinAgy, undefined, frontmatter, deps.composeProfile)
 }
 
 /**
@@ -353,10 +367,15 @@ export async function registerPresetsRpc(
                 ...listValue,
                 entries: stored.entries.map((entry) => {
                   const frontmatter = roster.find((file) => file.meta.name === entry.id)?.meta as AgentSwitchFrontmatter | undefined
+                  // issue#41-2: the model-profile layer rides the row only when
+                  // the seam is injected; absent → no field, byte-identical to
+                  // the pre-seam reply.
+                  const profile = switchDeps.composeProfile?.(entry.id, { model: frontmatter?.model, thinking: frontmatter?.thinking })
                   return {
                     ...entry,
                     switches: fileListSwitches(entry.id, current),
-                    effective: fileEffective(entry.id, current, frontmatter),
+                    effective: fileEffective(entry.id, current, frontmatter, switchDeps.composeProfile),
+                    ...(profile === undefined ? {} : { modelProfile: profile }),
                   }
                 }),
               }

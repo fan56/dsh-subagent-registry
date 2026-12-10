@@ -74,6 +74,9 @@ interface ListSwitchRow {
   /** Built-in member rows carry the enable toggle here, not in `switches`. */
   enabled?: boolean
   fixed?: Readonly<Partial<Record<ClientSwitchKey, true>>>
+  /** issue#41-2: the model-profile layer (`composeAgentRuntime`), present only
+   *  when the host injected the optional composeProfile seam. */
+  modelProfile?: { model?: string; thinking?: string }
 }
 type ListWithSwitches = PresetList & {
   entries: (PresetEntry & ListSwitchRow)[]

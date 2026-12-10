@@ -468,6 +468,46 @@ assert.equal(byId('thinking').props.value, 'high', 'copy prefill stays the front
 pageController.discard('list')
 if (pageController.getSnapshot().confirmation) await pageController.confirm()
 
+// Issue#41-2: the model-profile layer (workspace .dsh-profile pin) becomes
+// visible in the form when it differs from the frontmatter — a second note
+// after the switch note, carrying the raw differing fields. The note reads
+// the most recent list row's modelProfile. Fresh entry ids: switch records
+// persist across list loads, and these fixtures carry no `switches` key, so
+// a reused id would resurrect an earlier fixture's overrides.
+const profileOriginal = { ...original, id: 'profiled', fields: { ...original.fields, name: 'profiled' }, source: '---\nname: profiled\n---\nPersona\n\n' }
+list = {
+  directory: 'isolated/agents',
+  entries: [{ ...profileOriginal, modelProfile: { model: 'pinned/engineer', thinking: 'max' } }],
+}
+await pageController.load()
+pageController.start('edit', list.entries[0])
+nodes.length = 0
+collect(main.component(pageProps))
+const profileNote = nodes.find(node => node.props?.role === 'note')
+assert.ok(profileNote, 'a pinned profile differing from the frontmatter must render the profile note')
+const profileNoteChildren = [].concat(profileNote.props.children)
+assert.ok(profileNoteChildren.some(child => child?.props?.children === '模型 profile 覆盖生效中'), 'profile note title renders')
+const profileFieldsParagraph = profileNoteChildren.find(child => child?.props?.['data-profile-fields'] !== undefined)
+assert.ok(profileFieldsParagraph, 'profile note carries the machine-readable fields paragraph')
+assert.equal(profileFieldsParagraph.props['data-profile-fields'], 'model pinned/engineer · thinking max')
+assert.ok(profileNoteChildren.some(child => typeof child?.props?.children === 'string' && child.props.children.includes('.md 回退值')), 'profile note hint explains the .md fallback relation')
+pageController.discard('list')
+if (pageController.getSnapshot().confirmation) await pageController.confirm()
+
+// Profile equal to the frontmatter → no note (the pinned profile adds nothing
+// the form does not already show).
+list = {
+  directory: 'isolated/agents',
+  entries: [{ ...profileOriginal, id: 'profiled-same', fields: { ...profileOriginal.fields, name: 'profiled-same' }, modelProfile: { model: 'custom/unlisted', thinking: 'high' } }],
+}
+await pageController.load()
+pageController.start('edit', list.entries[0])
+nodes.length = 0
+collect(main.component(pageProps))
+assert.ok(!nodes.some(node => node.props?.role === 'note'), 'a profile equal to the frontmatter must not render the note')
+pageController.discard('list')
+if (pageController.getSnapshot().confirmation) await pageController.confirm()
+
 // test hygiene: hand the untouched list back to the later sections
 list = { directory: 'isolated/agents', entries: [original] }
 await pageController.load()

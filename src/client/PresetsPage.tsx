@@ -179,6 +179,22 @@ export function PresetsPage({ controller }: PresetsPageProps) {
   const copyOverrideParts = draft?.mode === 'copy' && draft.original
     ? switchOverrideParts(state.switches[draft.original.id]?.values)
     : []
+  // issue#41-2: the model-profile layer (the workspace .dsh-profile pin) is
+  // real at runtime but invisible in the form. Surface the fields where the
+  // pinned profile differs from the frontmatter as a second note below the
+  // switch note (edit/copy modes). The note reads the most recent list row —
+  // the same staleness window as the list itself — and stays off when the
+  // profile equals the frontmatter to avoid noise.
+  const profileSource = draft?.mode === 'edit' || draft?.mode === 'copy' ? draft.original : undefined
+  const profileEntry = profileSource
+    ? state.list?.entries.find(entry => entry.id === profileSource.id)
+    : undefined
+  const profileFields: string[] = []
+  if (profileEntry?.modelProfile) {
+    const { model, thinking } = profileEntry.modelProfile
+    if (model && model !== (profileEntry.fields.model ?? '')) profileFields.push(`model ${model}`)
+    if (thinking && thinking !== (profileEntry.fields.thinking ?? '')) profileFields.push(`thinking ${thinking}`)
+  }
   const defaultModelSelection = state.catalog?.default
   const defaultModelLabel = defaultModelSelection ? t.inheritDefaultRoute(`${defaultModelSelection.provider}/${defaultModelSelection.model}`) : t.inheritDefault
   const currentModel = draft?.fields[key_of('model')] ?? ''
@@ -521,6 +537,15 @@ export function PresetsPage({ controller }: PresetsPageProps) {
               <p className={styles.switchOverrideTitle}>{t.switchOverrideTitle}</p>
               <p className={styles.switchOverrideFields} data-override-fields={overrideParts.join(' · ')}>{overrideParts.join(' · ')}</p>
               <p className={styles.hint}>{t.switchOverrideHint(t.switchFollow)}</p>
+            </div>
+          )}
+          {/* issue#41-2: raw `key value` concatenation on purpose — the pinned
+              profile values are machine data, not translated copy. */}
+          {profileFields.length > 0 && (
+            <div className={styles.switchOverride} role="note">
+              <p className={styles.switchOverrideTitle}>{t.modelProfileNoteTitle}</p>
+              <p className={styles.switchOverrideFields} data-profile-fields={profileFields.join(' · ')}>{profileFields.join(' · ')}</p>
+              <p className={styles.hint}>{t.modelProfileNoteHint}</p>
             </div>
           )}
           {input('display_name', t.displayNameHint)}

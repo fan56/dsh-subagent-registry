@@ -62,6 +62,7 @@ import {
 import { askAgentTool } from './interactive.ts'
 import { registerDelegationGuidance } from './delegation-guidance.ts'
 import { registerPresetsRpc } from './presets-rpc.ts'
+import { composeAgentRuntime } from './profile-resolution.ts'
 import { mountPresetSupportRows } from './preset-mount.ts'
 import { createRoundCapRuntime, installChildCompositionListener } from './host-compat.ts'
 import { buildCappedNotice, type RoundCapHookCause } from './round-cap.ts'
@@ -673,6 +674,11 @@ export function apply(ctx: Context, config: RunAgentConfig): void {
       {
         writeConfig: (plan) => writeRegistryConfig(ctx, plan),
         readConfig: readSwitchConfig,
+        // issue#41-2 panel seam: the closure deliberately does NOT pass a
+        // startDir/opts third argument — it must stay parameter-identical to
+        // the runtime side's composeAgentRuntime call in tool-run-agent.ts
+        // (run-agent path). 两处取数必须同参，改一处必改另一处。
+        composeProfile: (agent, base) => composeAgentRuntime(agent, base),
       },
     )
   })

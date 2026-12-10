@@ -119,6 +119,9 @@ async function harness(options = {}) {
   const switchDeps = {
     writeConfig: (plan) => writeRegistryConfig(rootCtx, plan),
     readConfig: () => ({ current: config.value, revision: config.revision }),
+    // issue#41-2: the seam is optional — injected only when a test asks for it,
+    // so every pre-existing harness case keeps its byte-identical behavior.
+    ...(options.composeProfile ? { composeProfile: options.composeProfile } : {}),
   }
   await registerPresetsRpc(
     ctx,
@@ -237,6 +240,43 @@ async function harness(options = {}) {
     assert.deepEqual(list.agyActiveRuns, {}, 'the list reply exposes in-flight agy runs keyed by parent Session')
     assert.equal(h.refreshes, 0, 'reading the list never refreshes the roster')
     console.log('PASS list: switches/effective injected for file agents; read stays refresh-free')
+  } finally { await h.dispose() }
+}
+
+// ---------------------------------------------------------------------------
+// issue#41-2: with the optional composeProfile seam injected, the model-profile
+// layer (the workspace .dsh-profile pin) feeds file effective resolution and
+// the list rows carry it as `modelProfile`. The block above is simultaneously
+// the regression proof for the no-seam path: it is byte-identical to its
+// pre-seam form and asserts profile-blind effective values.
+// ---------------------------------------------------------------------------
+{
+  const h = await harness({
+    initial: { agentSwitches: { worker: { model: 'smoke/worker', maxRounds: 7 } } },
+    // Faithful fake: `base` is the frontmatter pair, the pin overrides per
+    // agent — exactly the composeAgentRuntime shape (base merged with pin).
+    composeProfile: (agent, base) => ({
+      ...(agent === 'worker' ? { model: 'pinned/worker' } : agent === 'scribe' ? { model: 'pinned/scribe' } : base.model ? { model: base.model } : {}),
+      ...(agent === 'worker' ? { thinking: 'xhigh' } : base.thinking ? { thinking: base.thinking } : {}),
+    }),
+  })
+  try {
+    const list = await h.callList()
+    const worker = list.entries.find((entry) => entry.id === 'worker')
+    const scribe = list.entries.find((entry) => entry.id === 'scribe')
+    // Inline switch outranks the profile layer (agent-switches priority);
+    // the profile still outranks the frontmatter for keys it pins alone.
+    assert.equal(worker.effective.model, 'smoke/worker', 'inline switch outranks the pinned profile')
+    assert.equal(worker.effective.thinking, 'xhigh', 'pinned profile outranks frontmatter when no inline switch sets the key')
+    assert.deepEqual(worker.modelProfile, { model: 'pinned/worker', thinking: 'xhigh' })
+    // Profile-only override (scribe has no inline switches) reaches effective.
+    assert.equal(scribe.effective.model, 'pinned/scribe', 'profile-only override shows up in effective')
+    assert.deepEqual(scribe.modelProfile, { model: 'pinned/scribe' })
+    // The switch-set reply shares fileEffective, so it resolves the same layer.
+    const reply = await h.call({ agent: 'scribe', patch: { maxRounds: 5 } })
+    assert.equal(reply.ok, true, reply.error)
+    assert.equal(reply.effective.model, 'pinned/scribe', 'the switch-set reply resolves the profile layer too')
+    console.log('PASS issue#41-2: composeProfile seam fills effective + list modelProfile; inline switches still outrank it')
   } finally { await h.dispose() }
 }
 

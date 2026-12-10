@@ -14,6 +14,13 @@ export interface PresetEntry {
     body: string;
     error?: string;
     structured: boolean;
+    /** Model-profile layer (issue#41-2): `composeAgentRuntime`'s result for this
+     *  agent, injected into `list` rows only when the host wired the optional
+     *  `composeProfile` seam. A save reply never carries it. */
+    modelProfile?: {
+        model?: string;
+        thinking?: string;
+    };
 }
 export interface PresetList {
     directory: string;
