@@ -158,7 +158,7 @@ await controller.load()
 const during = controller.getSnapshot().switches.engineer
 assert.equal(during.values.model, 'p/inflight', 'in-flight optimistic value survives load()')
 assert.equal(during.values.thinking, 'medium', 'the fresh list snapshot is merged underneath')
-assert.equal(controller.getSnapshot().switches.agy.values.enable, true)
+assert.equal(controller.getSnapshot().switches['builtin:agy'].values.enable, true)
 assert.deepEqual(controller.getSnapshot().list.entries, listValue.entries)
 loadGate.resolve(okReply('engineer', { model: 'p/inflight' }, { revision: 9 }))
 await inflight
@@ -180,9 +180,54 @@ listValue = {
 await controller.load()
 assert.deepEqual(controller.getSnapshot().switches.echo.values, { enable: false, model: 'p/from-server', resume: 'on' })
 assert.deepEqual(controller.getSnapshot().switches.echo.effective, effective({ model: 'p/from-server', resume: 'auto', maxRounds: 12 }))
-assert.equal(controller.getSnapshot().switches.agy.values.enable, true, 'builtinMembers[].enabled maps to the enable switch')
-assert.equal(controller.getSnapshot().switches.agy.values.model, 'gemini-4-neon')
+assert.equal(controller.getSnapshot().switches['builtin:agy'].values.enable, true, 'builtinMembers[].enabled maps to the enable switch under the builtin: key')
+assert.equal(controller.getSnapshot().switches['builtin:agy'].values.model, 'gemini-4-neon')
 console.log('PASS list echo: switches/effective round-trip and builtin enabled mapping')
+
+// --- issue#41-4: a user agy.md file card and the builtin card share the wire
+// name `agy`, so their state must live under separate map keys and the write
+// path must translate the builtin key into `kind: 'builtin'` on the wire. ---
+listValue = {
+  directory: 'isolated/agents',
+  entries: [{
+    id: 'agy', version: 'v1', fields: {}, body: '', source: '', structured: true,
+    switches: { enable: true, model: 'smoke/file-agy', thinking: 'high' },
+    effective: effective({ model: 'smoke/file-agy', thinking: 'high' }),
+  }],
+  builtinMembers: [{
+    id: 'agy', enabled: false, switches: { model: 'gemini-4-neon' },
+    effective: effective({ dispatch: 'background' }),
+  }],
+}
+await controller.load()
+const fileCard = controller.getSnapshot().switches.agy
+assert.deepEqual(
+  fileCard.values,
+  { enable: true, model: 'smoke/file-agy', thinking: 'high' },
+  'the builtin row must not clobber the file card confirmed values',
+)
+assert.deepEqual(fileCard.effective, effective({ model: 'smoke/file-agy', thinking: 'high' }), 'the builtin row must not clobber the file card effective values')
+const builtinCard = controller.getSnapshot().switches['builtin:agy']
+assert.equal(builtinCard.values.enable, false, 'builtinMembers[].enabled lands under the builtin: key')
+assert.equal(builtinCard.values.model, 'gemini-4-neon')
+assert.deepEqual(builtinCard.effective, effective({ dispatch: 'background' }))
+
+// Wire translation: file cards keep the bare agent name without a kind;
+// builtin cards strip the `builtin:` map-key prefix and attach kind.
+switchHandler = async payload => okReply(payload.agent, payload.patch)
+await controller.switchSet('agy', { model: 'smoke/from-file-card' })
+await controller.switchSet('builtin:agy', { model: 'gemini-4-carbon' })
+assert.deepEqual(
+  calls.at(-2),
+  { endpoint: 'switch-set', payload: { agent: 'agy', patch: { model: 'smoke/from-file-card' } } },
+  'file-card writes keep the bare wire name and carry no kind',
+)
+assert.deepEqual(
+  calls.at(-1),
+  { endpoint: 'switch-set', payload: { agent: 'agy', kind: 'builtin', patch: { model: 'gemini-4-carbon' } } },
+  'builtin-card writes strip the map-key prefix and attach kind: builtin',
+)
+console.log('PASS agy key conflict: file and builtin cards hold separate keys; wire kinds translated')
 
 // --- greying rules are pure data-in/data-out ---------------------------------
 const base = { enable: false, model: false, thinking: false, dispatch: false, resume: false, maxRounds: false }

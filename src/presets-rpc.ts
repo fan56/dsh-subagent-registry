@@ -32,8 +32,11 @@ function switchError(code: string, message: string, field?: string): never {
   throw Object.assign(new Error(message), { code, ...(field === undefined ? {} : { field }) })
 }
 
-/** Strict field validation — the config schema stays wide on purpose. */
-function validatePatch(agent: string, patch: SwitchPatch): void {
+/** Strict field validation — the config schema stays wide on purpose.
+ *  `isBuiltinAgy` is computed by the endpoint from the routing decision (the
+ *  wire `kind` plus the roster), NOT from the agent name: a user `agy.md`
+ *  travels under the same name and must be validated as a plain file agent. */
+function validatePatch(agent: string, patch: SwitchPatch, isBuiltinAgy: boolean): void {
   if (!isRecord(patch)) switchError('invalid_input', 'patch 必须是对象')
   for (const key of Object.keys(patch)) {
     if (!(SWITCH_FIELDS as readonly string[]).includes(key)) {
@@ -41,8 +44,7 @@ function validatePatch(agent: string, patch: SwitchPatch): void {
     }
   }
   const record = patch as Record<string, unknown>
-  const isAgy = agent === AGY_AGENT
-  if (isAgy) {
+  if (isBuiltinAgy) {
     for (const key of AGY_FIXED_FIELDS) {
       if (record[key] !== undefined) switchError('fixed_switch', `agy 的「${key}」由配置固定，不可修改`, key)
     }
@@ -53,7 +55,7 @@ function validatePatch(agent: string, patch: SwitchPatch): void {
   }
   if (record.model !== undefined && record.model !== null) {
     if (typeof record.model !== 'string') switchError('invalid_input', 'model 必须是字符串或 null', 'model')
-    if (isAgy) {
+    if (isBuiltinAgy) {
       // agy model families are bare names (`gemini-4-neon`, `claude-sonnet-5-5`):
       // no provider/model routing — only the non-empty rule applies here.
       if (record.model.trim() === '') switchError('invalid_input', 'model 必须是非空字符串', 'model')
@@ -65,7 +67,7 @@ function validatePatch(agent: string, patch: SwitchPatch): void {
     }
   }
   if (record.thinking !== undefined && record.thinking !== null) {
-    const allowed: readonly string[] = isAgy ? AGY_THINKING_LEVELS : THINKING_LEVELS
+    const allowed: readonly string[] = isBuiltinAgy ? AGY_THINKING_LEVELS : THINKING_LEVELS
     if (typeof record.thinking !== 'string' || !allowed.includes(record.thinking)) {
       switchError('invalid_input', `thinking 必须是 ${allowed.join('/')} 或 null`, 'thinking')
     }
@@ -140,9 +142,8 @@ function switchPlan(agent: string, patch: SwitchPatch, current: Record<string, u
   return ops
 }
 
-function storedValue(current: Record<string, unknown>, agent: string, key: keyof SwitchPatch): unknown {
-  const isAgy = agent === AGY_AGENT
-  if (isAgy) {
+function storedValue(current: Record<string, unknown>, agent: string, key: keyof SwitchPatch, isBuiltinAgy: boolean): unknown {
+  if (isBuiltinAgy) {
     if (key === 'enable') return current.agyEnabled === true
     if (key === 'model') return typeof current.agyModel === 'string' && current.agyModel !== '' ? current.agyModel : null
     if (key === 'thinking') {
@@ -223,19 +224,19 @@ function buildReply(
   agent: string,
   patch: SwitchPatch,
   snapshot: { current: Record<string, unknown>; revision?: number },
+  isBuiltinAgy: boolean,
   row?: SwitchSetEffective,
   frontmatter?: AgentSwitchFrontmatter,
 ): SwitchSetReply {
-  const isAgy = agent === AGY_AGENT
   const current = snapshot.current
   const updatedElsewhere = SWITCH_FIELDS.some((key) => {
-    const wanted = canonicalValue(key, patch[key], isAgy)
+    const wanted = canonicalValue(key, patch[key], isBuiltinAgy)
     if (wanted === undefined) return false
-    return canonicalValue(key, storedValue(current, agent, key), isAgy) !== wanted
+    return canonicalValue(key, storedValue(current, agent, key, isBuiltinAgy), isBuiltinAgy) !== wanted
   })
   return {
     agent,
-    effective: isAgy ? agyEffective(current, row) : fileEffective(agent, current, frontmatter),
+    effective: isBuiltinAgy ? agyEffective(current, row) : fileEffective(agent, current, frontmatter),
     // Echo the caller's patch; null means "now following" on the authoritative side.
     applied: { ...patch },
     serverRevision: snapshot.revision ?? 0,
@@ -249,20 +250,21 @@ async function handleSwitchSet(
   deps: SwitchSetDeps,
   agyDeps: PresetsRpcAgyDeps | undefined,
   frontmatter: AgentSwitchFrontmatter | undefined,
+  isBuiltinAgy: boolean,
 ): Promise<SwitchSetReply> {
-  if (Object.keys(patch as Record<string, unknown>).length === 0) return buildReply(agent, patch, deps.readConfig(), undefined, frontmatter)
-  if (agent === AGY_AGENT) {
+  if (Object.keys(patch as Record<string, unknown>).length === 0) return buildReply(agent, patch, deps.readConfig(), isBuiltinAgy, undefined, frontmatter)
+  if (isBuiltinAgy) {
     if (agyDeps === undefined) switchError('invalid_input', AGY_MISSING_MESSAGE)
     const agyPatch: AgySwitchPatch = {}
     if (patch.enable !== undefined) agyPatch.enable = patch.enable
     if (patch.model !== undefined) agyPatch.model = patch.model
     if (patch.thinking !== undefined) agyPatch.thinking = patch.thinking
     const row = await agyDeps.setAgySwitch(agyPatch)
-    return buildReply(agent, patch, deps.readConfig(), row.effective)
+    return buildReply(agent, patch, deps.readConfig(), isBuiltinAgy, row.effective)
   }
   const failure = await deps.writeConfig((current) => switchPlan(agent, patch, current))
   if (failure !== undefined) switchError('write_failed', `开关写入失败：${failure}`)
-  return buildReply(agent, patch, deps.readConfig(), undefined, frontmatter)
+  return buildReply(agent, patch, deps.readConfig(), isBuiltinAgy, undefined, frontmatter)
 }
 
 /**
@@ -400,20 +402,36 @@ export async function registerPresetsRpc(
             if (!isRecord(payload.patch)) switchError('invalid_input', 'patch 必须是对象', 'patch')
             const agent = payload.agent
             if (typeof agent !== 'string' || agent.trim() === '') switchError('invalid_input', 'agent 必填', 'agent')
+            // issue#41-4 identity routing: a user `agy.md` and the built-in
+            // member share the `agy` wire name. An explicit `kind: 'builtin'`
+            // (the only defined literal) addresses the built-in member; without
+            // a kind the roster owns the decision — a roster hit is the file
+            // identity, and only a roster miss falls back to the built-in
+            // member, which is exactly the shape pre-kind clients send.
+            if (payload.kind !== undefined && payload.kind !== 'builtin') {
+              switchError('invalid_input', 'kind 必须是 builtin 或省略', 'kind')
+            }
+            if (payload.kind === 'builtin' && agent !== AGY_AGENT) {
+              switchError('invalid_input', 'kind=builtin 仅用于内置 agy 成员', 'kind')
+            }
             const roster = listAgentFiles(directory).agents
-            const known = agent === AGY_AGENT || roster.some((file) => file.meta.name === agent)
+            const inRoster = roster.some((file) => file.meta.name === agent)
+            const isBuiltinAgy = payload.kind === 'builtin' || (agent === AGY_AGENT && !inRoster)
+            const known = isBuiltinAgy || inRoster
             if (!known) switchError('unknown_agent', `未知的 agent：${agent}`, 'agent')
             const patch = (payload.patch ?? {}) as SwitchPatch
-            validatePatch(agent, patch)
+            validatePatch(agent, patch, isBuiltinAgy)
             const frontmatter = roster.find((file) => file.meta.name === agent)?.meta as AgentSwitchFrontmatter | undefined
             if (switchDeps === undefined) switchError('invalid_input', 'switch-set config seams are not injected')
             const enableWritten = (patch as Record<string, unknown>).enable !== undefined
             value = await withAgentLock(agent, async () => {
-              const written = await handleSwitchSet(agent, patch, switchDeps, agyDeps, frontmatter)
-              // The agy writer already syncs the provider and refreshes the
-              // roster once through its own hook; refreshing again here would
-              // rebuild it 2–3 times per write (P1-2.4).
-              if (enableWritten && agent !== AGY_AGENT) {
+              const written = await handleSwitchSet(agent, patch, switchDeps, agyDeps, frontmatter, isBuiltinAgy)
+              // The builtin agy writer already syncs the provider and refreshes
+              // the roster once through its own hook; refreshing again here
+              // would rebuild it 2–3 times per write (P1-2.4). A file
+              // `agy.md` enable write still goes through switchPlan and must
+              // refresh like any other file agent.
+              if (enableWritten && !isBuiltinAgy) {
                 // Only the enable switch changes the roster; the other five are
                 // read live by the dispatch tools and need no re-registration.
                 try { await refreshRoster() } catch (error) {

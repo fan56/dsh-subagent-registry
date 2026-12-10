@@ -350,6 +350,52 @@ assert.ok(!nodes.some(node => node.props?.role === 'note'), 'no override notice 
 pageController.discard('list')
 if (pageController.getSnapshot().confirmation) await pageController.confirm()
 
+// Issue#41-4: a user agy.md file card and the builtin agy card share the wire
+// name `agy`. Each card must read its own state (`agy` vs `builtin:agy`), and
+// the edit-form override note must work for agy.md — the old builtin-id
+// exclusion (PR#40) wrongly suppressed it.
+list = {
+  directory: 'isolated/agents',
+  entries: [{
+    id: 'agy', version: 'v1', fields: { name: 'agy', display_name: 'AGY 文件', model: 'smoke/fileagy' }, body: 'x', source: '', structured: true,
+    switches: { enable: true, model: 'smoke/fileagy', thinking: 'high', dispatch: 'background', maxRounds: 20 },
+    effective: { model: 'smoke/fileagy', thinking: 'high', dispatch: 'background', resume: 'off', maxRounds: 20 },
+  }],
+  builtinMembers: [{
+    id: 'agy', displayName: '外部任务', enabled: false, switches: { model: 'gemini-4-neon' },
+    effective: { dispatch: 'background', resume: 'off' }, fixed: { dispatch: true, resume: true, maxRounds: true },
+    modelOptions: [{ value: 'gemini-4-neon', name: 'Neon' }], thinkingOptions: ['high'], availability: { ok: true },
+  }],
+}
+await pageController.load()
+nodes.length = 0
+collect(main.component(pageProps))
+const agyScopes = nodes.filter(node => node.props?.['data-switch-row'] === 'agy')
+assert.equal(agyScopes.length, 2, 'the agy.md file card and the builtin agy card each render a strip')
+const gather = (node, bag) => {
+  if (!node || typeof node !== 'object') return
+  if (Array.isArray(node)) { node.forEach(child => gather(child, bag)); return }
+  if (typeof node.type === 'function') { gather(node.type(node.props), bag); return }
+  bag.push(node); gather(node.props?.children, bag)
+}
+const agyModelValues = agyScopes.map((scope) => { const bag = []; gather(scope, bag); return bag.find(node => node.props?.['data-switch-key'] === 'model')?.props.value })
+assert.deepEqual(
+  agyModelValues.slice().sort(),
+  ['gemini-4-neon', 'smoke/fileagy'],
+  'the two agy cards must each show their own model value',
+)
+const agyFileEntry = list.entries[0]
+pageController.start('edit', agyFileEntry)
+nodes.length = 0
+collect(main.component(pageProps))
+const agyNote = nodes.find(node => node.props?.role === 'note')
+assert.ok(agyNote, 'agy.md edit mode must show the override note (the builtin-id exclusion is gone)')
+const agyNoteFields = [].concat(agyNote.props.children).find(child => child?.props?.['data-override-fields'] !== undefined)
+assert.ok(agyNoteFields, 'the agy.md note must carry the machine-readable fields paragraph')
+assert.equal(agyNoteFields.props['data-override-fields'], '模型 smoke/fileagy · 思考档位 high · 运行方式 后台 · 轮次上限 20')
+pageController.discard('list')
+if (pageController.getSnapshot().confirmation) await pageController.confirm()
+
 // test hygiene: hand the untouched list back to the later sections
 list = { directory: 'isolated/agents', entries: [original] }
 await pageController.load()

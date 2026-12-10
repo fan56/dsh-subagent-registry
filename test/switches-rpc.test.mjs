@@ -416,6 +416,66 @@ async function harness(options = {}) {
 }
 
 // ---------------------------------------------------------------------------
+// Identity routing (issue#41-4): a user agy.md and the built-in member share
+// the `agy` wire name, so routing keys off an explicit `kind: 'builtin'` and,
+// absent one, off the roster. Old clients (no kind) keep working: without a
+// user file their request still reaches the built-in member.
+// ---------------------------------------------------------------------------
+{
+  const h = await harness()
+  try {
+    // No file + no kind -> built-in member (legacy wire shape, byte-compatible).
+    const legacy = await h.call({ agent: 'agy', patch: { model: 'gemini-4-neon' } })
+    assert.equal(legacy.ok, true, legacy.error)
+    assert.deepEqual(h.agyCalls.at(-1), { model: 'gemini-4-neon' })
+    assert.equal(h.config.value.agentSwitches.agy, undefined, 'no file: nothing lands in the file dictionary')
+    assert.equal(legacy.effective.dispatch, 'background', 'the builtin echo is unchanged for legacy callers')
+    // The kind value domain is exactly {undefined, 'builtin'}.
+    const badKind = await h.call({ agent: 'agy', kind: 'file', patch: { model: 'smoke/x' } })
+    assert.equal(badKind.code, 'invalid_input')
+    assert.equal(badKind.field, 'kind')
+    const wrongAgent = await h.call({ agent: 'worker', kind: 'builtin', patch: { model: 'smoke/x' } })
+    assert.equal(wrongAgent.code, 'invalid_input', 'non-agy agents may not carry kind')
+    assert.equal(wrongAgent.field, 'kind')
+    console.log('PASS routing: legacy no-kind agy stays builtin; the kind value domain is enforced')
+  } finally { await h.dispose() }
+}
+{
+  const h = await harness()
+  await writeFile(join(h.directory, 'agy.md'), '---\nname: agy\nmodel: smoke/fileagy\n---\nuser-owned\n')
+  try {
+    // File present + explicit kind:'builtin' -> the built-in member's keys.
+    const builtin = await h.call({ agent: 'agy', kind: 'builtin', patch: { model: 'gemini-4-neon' } })
+    assert.equal(builtin.ok, true, builtin.error)
+    assert.deepEqual(h.agyCalls.at(-1), { model: 'gemini-4-neon' })
+    assert.equal(h.config.value.agyModel, 'gemini-4-neon')
+    assert.equal(h.config.value.agentSwitches.agy, undefined, 'kind=builtin never writes the file dictionary')
+    // File present + a bare write (the file card's wire shape) -> the file
+    // dictionary with plain file rules: builtin-fixed fields are writable.
+    const file = await h.call({ agent: 'agy', patch: { model: 'smoke/fileagy', thinking: 'high', dispatch: 'background', resume: 'on', maxRounds: 5 } })
+    assert.equal(file.ok, true, file.error)
+    assert.deepEqual(h.config.value.agentSwitches.agy, { model: 'smoke/fileagy', thinking: 'high', dispatch: 'background', resume: 'on', maxRounds: 5 })
+    assert.deepEqual(h.agyCalls, [{ model: 'gemini-4-neon' }], 'the builtin writer is unreachable from the file route')
+    // The agy_busy gate is reachable only through the builtin route.
+    h.setBusy(true)
+    const busyBuiltin = await h.call({ agent: 'agy', kind: 'builtin', patch: { enable: false } })
+    assert.equal(busyBuiltin.code, 'agy_busy', 'the busy gate lives on the builtin route alone')
+    h.setBusy(false)
+    // File-route enable writes disabledAgents AND refreshes the roster — the
+    // old builtin exemption must no longer swallow the file identity.
+    const enabled = await h.call({ agent: 'agy', patch: { enable: false } })
+    assert.equal(enabled.ok, true, enabled.error)
+    assert.deepEqual(h.config.value.disabledAgents, ['agy'], 'file enable parks the agy.md name')
+    assert.equal(h.refreshes, 1, 'file-route enable refreshes the roster')
+    // An empty patch on the file route echoes the file's own effective values.
+    const echo = await h.call({ agent: 'agy', patch: {} })
+    assert.equal(echo.ok, true, echo.error)
+    assert.equal(echo.effective.model, 'smoke/fileagy', 'the file-route echo reads file layers')
+    console.log('PASS routing: explicit kind=builtin, bare agy writes the file identity, roster refresh fixed')
+  } finally { await h.dispose() }
+}
+
+// ---------------------------------------------------------------------------
 // Cross-line wiring (post-merge T17a): the REAL line ① writer/reader
 // (agy-switches.ts) behind the switch-set agy branch. The write must land in
 // the config store and fire the T7b hot-sync hook — index.ts wires

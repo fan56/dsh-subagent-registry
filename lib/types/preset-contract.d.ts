@@ -146,6 +146,11 @@ export interface SwitchSetEffective {
 export interface SwitchSetRequest {
     agent: string;
     patch: SwitchPatch;
+    /** The only defined literal: addresses the built-in member explicitly. A
+     *  file agent travels under its bare name with NO kind — `'file'` is
+     *  deliberately not defined. Without a kind, a roster miss on `agy` falls
+     *  back to the built-in member (the shape pre-kind clients send). */
+    kind?: 'builtin';
 }
 export type SwitchSetErrorCode = 'unknown_agent' | 'invalid_input' | 'fixed_switch' | 'agy_busy' | 'write_failed' | 'conflict' | 'roster_refresh_failed';
 export interface SwitchSetError {

@@ -148,7 +148,15 @@ export interface SwitchSetEffective {
 }
 
 /** POST /api/subagent-presets/switch-set request payload. */
-export interface SwitchSetRequest { agent: string; patch: SwitchPatch }
+export interface SwitchSetRequest {
+  agent: string
+  patch: SwitchPatch
+  /** The only defined literal: addresses the built-in member explicitly. A
+   *  file agent travels under its bare name with NO kind — `'file'` is
+   *  deliberately not defined. Without a kind, a roster miss on `agy` falls
+   *  back to the built-in member (the shape pre-kind clients send). */
+  kind?: 'builtin'
+}
 
 export type SwitchSetErrorCode =
   | 'unknown_agent'

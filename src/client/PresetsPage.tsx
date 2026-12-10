@@ -158,10 +158,11 @@ export function PresetsPage({ controller }: PresetsPageProps) {
   // dispatch/maxRounds at runtime (switch overrides win over frontmatter),
   // while the chips show the effective values — without a note the two
   // surfaces silently disagree. List the overriding switches in edit mode.
-  // Builtin member ids are excluded: a user-created `agy.md` shares the `agy`
-  // switch key with the builtin row, whose overrides the file agent never reads.
+  // Built-in members live under their own `builtin:`-prefixed switch keys
+  // (issue#41-4), so a user `agy.md` reads pure file data and needs no
+  // builtin-id exclusion here.
   const overrideParts: string[] = []
-  if (draft?.mode === 'edit' && draft.original && !builtinRows.some(member => member.id === draft.original?.id)) {
+  if (draft?.mode === 'edit' && draft.original) {
     const values = state.switches[draft.original.id]?.values
     if (values?.model) overrideParts.push(`${t.switchModel} ${values.model}`)
     if (values?.thinking) overrideParts.push(`${t.switchThinking} ${values.thinking}`)
@@ -473,14 +474,17 @@ export function PresetsPage({ controller }: PresetsPageProps) {
                     </div>
                   </div>
                 </div>
+                {/* The strip's state rides the `builtin:`-prefixed map key —
+                    the same convention as this card's React key above. `row`
+                    keeps the bare member id for labels/aria only. */}
                 <AgentSwitchStrip
                   row={{ id: member.id, displayName }}
-                  view={state.switches[member.id] ?? EMPTY_AGENT_SWITCH_VIEW}
+                  view={state.switches[`builtin:${member.id}`] ?? EMPTY_AGENT_SWITCH_VIEW}
                   catalog={state.catalog}
                   catalogStatus={state.catalogStatus}
                   builtin={member}
-                  onChange={patch => { void controller.switchSet(member.id, patch) }}
-                  pending={state.switches[member.id]?.pending.length}
+                  onChange={patch => { void controller.switchSet(`builtin:${member.id}`, patch) }}
+                  pending={state.switches[`builtin:${member.id}`]?.pending.length}
                   language={state.language}
                 />
               </article>
