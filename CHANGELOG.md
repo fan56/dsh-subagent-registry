@@ -4,7 +4,23 @@ All notable changes to this project will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## [Unreleased]
+## [0.27.6] - 2026-12-11
+
+### Changed
+- **Behavior change: the built-in `agy` card and a user-created `agy.md` card
+  now keep independent switch states and no longer overwrite each other**
+  (issue#41). Both identities traveled under the one wire name `agy` and merged
+  into a single switch record: the built-in row (reconciled last) clobbered the
+  file card's confirmed and effective state, both cards read and wrote that
+  same record, and every `agy` switch-set landed on the built-in writer, so
+  `agentSwitches['agy']` on a user `agy.md` was unreachable from the panel. The
+  panel now keys built-in members as `builtin:<id>` and routes writes by card
+  identity: when `agy.md` is on the roster, writes through its card go to the
+  file agent — with the roster refresh any file-agent write gets — and the
+  built-in card writes only the built-in. A bare `agy` write without a kind
+  resolves through the roster: hit → the file agent, miss → the built-in.
+  No data migration: a hand-edited `agentSwitches['agy']` still reads as
+  file-agent data, and `disabledAgents` remains a shared name-level gate.
 
 ### Fixed
 - **The sub-agents edit form now says when card inline switches are overriding
@@ -13,9 +29,32 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
   silently showed only the frontmatter fallback — with an override active the
   two surfaces disagreed with no explanation. The structured edit form now
   renders a note listing the overriding switches (model / thinking / dispatch /
-  round cap) and how to hand control back to the form. Builtin member ids are
-  excluded, so editing a user-created `agy.md` is not misattributed the builtin
-  `agy` row's switches.
+  round cap) and how to hand control back to the form. The note applies to
+  every file agent, including a user-created `agy.md`, whose card switches no
+  longer blend into the built-in `agy` row's (see Changed above).
+- **The thinking chip's `data-level` now reads the effective thinking**
+  (issue#41). With `thinking: off` in the `.md` frontmatter and a card switch
+  forcing `high`, the chip displayed `high` with `data-active="true"` while
+  `data-level="off"` kept the grey rule — chip text and `data-level`
+  contradicted each other and the chip greyed out a running override. Both
+  attributes now derive from the same effective value, so `data-active="true"`
+  and `data-level="off"` are mutually exclusive by construction.
+- **Copy mode now flags the source agent's inline switches** (issue#41).
+  Copying a sub-agent prefilled the form from the source's frontmatter only,
+  while the source's runtime behavior also included its card switches — the
+  copy silently behaved differently from the original with no hint anywhere. A
+  note next to the copied-from hint now lists the source's overriding switches
+  and says the copy's `.md` carries only the fallback values in this form, so
+  the same overrides can be set on the copy's card after saving.
+
+### Added
+- **The panel now surfaces the workspace `.dsh-profile` model layer for file
+  agents** (issue#41). The runtime resolves agent switches through a workspace
+  `.dsh-profile` pin that never reached the panel, so chips, the edit form and
+  the `.md` could all agree on a model/thinking value the runtime overrides at
+  launch. List rows now carry the pinned profile, and the edit/copy forms
+  render a second note with raw `model X · thinking Y` fields when the pin
+  differs from the frontmatter; equal profiles stay silent.
 
 ## [0.27.5] - 2026-12-05
 
