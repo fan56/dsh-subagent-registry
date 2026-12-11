@@ -486,6 +486,10 @@ collect(main.component(pageProps))
 const profileNote = nodes.find(node => node.props?.role === 'note')
 assert.ok(profileNote, 'a pinned profile differing from the frontmatter must render the profile note')
 const profileNoteChildren = [].concat(profileNote.props.children)
+// issue#42-1 edit-side pin (new): the copy-context title must never leak into
+// edit mode. Placed before the older title check so a "copy wording
+// everywhere" regression fails on this new assertion first.
+assert.ok(!profileNoteChildren.some(child => child?.props?.children === '源 agent 的模型 profile 钉住不随复制'), 'edit mode must not show the copy-context title')
 assert.ok(profileNoteChildren.some(child => child?.props?.children === '模型 profile 覆盖生效中'), 'profile note title renders')
 const profileFieldsParagraph = profileNoteChildren.find(child => child?.props?.['data-profile-fields'] !== undefined)
 assert.ok(profileFieldsParagraph, 'profile note carries the machine-readable fields paragraph')

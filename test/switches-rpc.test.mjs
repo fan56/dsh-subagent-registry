@@ -537,32 +537,37 @@ async function harness(options = {}) {
 // issue#42-4: pin the thinking whitelist difference between the two routes.
 // Builtin agy accepts `default` (AGY_THINKING_LEVELS) but not off/max; a file
 // agent — including a user agy.md — accepts off/max (THINKING_LEVELS) but not
-// `default`. Previous tests pinned the split only via dispatch/resume/maxRounds.
+// `default`. `high` is accepted by BOTH routes and is the control case: it
+// rules out the degenerate "validation rejects every thinking value" failure
+// that a default/off/max-only table could not distinguish. Previous tests
+// pinned the split only via dispatch/resume/maxRounds.
 {
   const builtin = await harness()
   try {
     const okDefault = await builtin.call({ agent: 'agy', kind: 'builtin', patch: { thinking: 'default' } })
     assert.equal(okDefault.ok, true, 'builtin route accepts thinking=default')
+    const okHigh = await builtin.call({ agent: 'agy', kind: 'builtin', patch: { thinking: 'high' } })
+    assert.equal(okHigh.ok, true, 'builtin route accepts thinking=high (shared-value control)')
     for (const rejected of ['off', 'max']) {
       const bad = await builtin.call({ agent: 'agy', kind: 'builtin', patch: { thinking: rejected } })
       assert.equal(bad.code, 'invalid_input', `builtin route rejects thinking=${rejected}`)
       assert.equal(bad.field, 'thinking')
     }
-    console.log('PASS issue#42-4: builtin thinking accepts default, rejects off/max')
+    console.log('PASS issue#42-4: builtin thinking accepts default+high, rejects off/max')
   } finally { await builtin.dispose() }
 }
 {
   const file = await harness()
   await writeFile(join(file.directory, 'agy.md'), '---\nname: agy\nmodel: smoke/fileagy\n---\nuser-owned\n')
   try {
-    for (const accepted of ['off', 'max']) {
+    for (const accepted of ['off', 'max', 'high']) {
       const ok = await file.call({ agent: 'agy', patch: { thinking: accepted } })
-      assert.equal(ok.ok, true, `file route (agy.md) accepts thinking=${accepted}`)
+      assert.equal(ok.ok, true, `file route (agy.md) accepts thinking=${accepted}${accepted === 'high' ? ' (shared-value control)' : ''}`)
     }
     const bad = await file.call({ agent: 'agy', patch: { thinking: 'default' } })
     assert.equal(bad.code, 'invalid_input', 'file route rejects thinking=default')
     assert.equal(bad.field, 'thinking')
-    console.log('PASS issue#42-4: file route (agy.md) thinking accepts off/max, rejects default')
+    console.log('PASS issue#42-4: file route (agy.md) thinking accepts off/max/high, rejects default')
   } finally { await file.dispose() }
 }
 
