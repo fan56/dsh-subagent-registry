@@ -4,6 +4,18 @@ All notable changes to this project will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Fixed
+- **Three Russian panel strings are translated instead of falling back to English**
+  (issue#43). `switchEffectiveHint`, `switchOverrideTitle` and `switchOverrideHint`
+  in the ru `Strings` table were left as English copies when they were added on
+  the issue#39/#41 fix line; `strings-parity` only checked key sets, so it never
+  caught the language. The `switchOverrideHint` interpolation is preserved. The
+  earlier switch-key placeholders (kept in English by prior decision) and the
+  intentionally English `thinkingChipLabel` are untouched. `strings-parity` now
+  pins these three keys to Cyrillic values so the regression cannot return.
+
 ## [0.27.6] - 2026-12-11
 
 ### Changed
