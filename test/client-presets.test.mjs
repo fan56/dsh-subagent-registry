@@ -494,6 +494,27 @@ assert.ok(profileNoteChildren.some(child => typeof child?.props?.children === 's
 pageController.discard('list')
 if (pageController.getSnapshot().confirmation) await pageController.confirm()
 
+// issue#42-1: the profile note carries copy-context wording in copy mode —
+// the pinned profile belongs to the source agent and the copy's new name
+// never inherits it. Edit mode keeps the original wording.
+list = {
+  directory: 'isolated/agents',
+  entries: [{ ...profileOriginal, id: 'profiled-copy', fields: { ...profileOriginal.fields, name: 'profiled-copy' }, modelProfile: { model: 'pinned/engineer', thinking: 'max' } }],
+}
+await pageController.load()
+pageController.start('copy', list.entries[0])
+nodes.length = 0
+collect(main.component(pageProps))
+const copyProfileNote = nodes.find(node => node.props?.role === 'note')
+assert.ok(copyProfileNote, 'copy mode renders the profile note when the source has a pin')
+const copyProfileChildren = [].concat(copyProfileNote.props.children)
+assert.ok(copyProfileChildren.some(child => child?.props?.children === '源 agent 的模型 profile 钉住不随复制'), 'copy mode uses the copy-specific profile title')
+assert.ok(!copyProfileChildren.some(child => child?.props?.children === '模型 profile 覆盖生效中'), 'copy mode must not show the edit-context title')
+assert.ok(copyProfileChildren.some(child => typeof child?.props?.children === 'string' && child.props.children.includes('不会带上')), 'copy hint says the copy does not inherit the pin')
+assert.ok(copyProfileChildren.find(child => child?.props?.['data-profile-fields'])?.props['data-profile-fields'] === 'model pinned/engineer · thinking max', 'copy note still carries the raw source pin values')
+pageController.discard('list')
+if (pageController.getSnapshot().confirmation) await pageController.confirm()
+
 // Profile equal to the frontmatter → no note (the pinned profile adds nothing
 // the form does not already show).
 list = {

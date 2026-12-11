@@ -543,9 +543,13 @@ export function PresetsPage({ controller }: PresetsPageProps) {
               profile values are machine data, not translated copy. */}
           {profileFields.length > 0 && (
             <div className={styles.switchOverride} role="note">
-              <p className={styles.switchOverrideTitle}>{t.modelProfileNoteTitle}</p>
+              {/* issue#42-1: in copy mode the pinned profile belongs to the
+                  source agent only — the copy's new name never inherits it.
+                  Use copy-context copy so the note is not misread as a state
+                  of the copy (as the edit-mode wording implies). */}
+              <p className={styles.switchOverrideTitle}>{draft?.mode === 'copy' ? t.copyProfileNoteTitle : t.modelProfileNoteTitle}</p>
               <p className={styles.switchOverrideFields} data-profile-fields={profileFields.join(' · ')}>{profileFields.join(' · ')}</p>
-              <p className={styles.hint}>{t.modelProfileNoteHint}</p>
+              <p className={styles.hint}>{draft?.mode === 'copy' ? t.copyProfileNoteHint : t.modelProfileNoteHint}</p>
             </div>
           )}
           {input('display_name', t.displayNameHint)}

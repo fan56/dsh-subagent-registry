@@ -280,6 +280,25 @@ async function harness(options = {}) {
   } finally { await h.dispose() }
 }
 
+// issue#42-3: the list handler must call composeProfile ONCE per entry. Before
+// the fix it called it twice (explicitly for the row + again inside fileEffective).
+{
+  let calls = 0
+  const h = await harness({
+    composeProfile: (agent, base) => {
+      calls += 1
+      return agent === 'worker' ? { model: 'pinned/worker' } : { model: 'pinned/scribe' }
+    },
+  })
+  try {
+    const list = await h.callList()
+    assert.equal(list.entries.length, 2, 'fixture has two file agents')
+    console.log(`LIST_COMPOSE_CALLS=${calls}`)
+    assert.equal(calls, 2, 'composeProfile must be called exactly once per entry (issue#42-3)')
+    console.log('PASS issue#42-3: list calls composeProfile once per entry')
+  } finally { await h.dispose() }
+}
+
 // ---------------------------------------------------------------------------
 // Field-level errors: invalid / fixed / unknown agent; provider-only model.
 // ---------------------------------------------------------------------------
@@ -513,6 +532,38 @@ async function harness(options = {}) {
     assert.equal(echo.effective.model, 'smoke/fileagy', 'the file-route echo reads file layers')
     console.log('PASS routing: explicit kind=builtin, bare agy writes the file identity, roster refresh fixed')
   } finally { await h.dispose() }
+}
+
+// issue#42-4: pin the thinking whitelist difference between the two routes.
+// Builtin agy accepts `default` (AGY_THINKING_LEVELS) but not off/max; a file
+// agent — including a user agy.md — accepts off/max (THINKING_LEVELS) but not
+// `default`. Previous tests pinned the split only via dispatch/resume/maxRounds.
+{
+  const builtin = await harness()
+  try {
+    const okDefault = await builtin.call({ agent: 'agy', kind: 'builtin', patch: { thinking: 'default' } })
+    assert.equal(okDefault.ok, true, 'builtin route accepts thinking=default')
+    for (const rejected of ['off', 'max']) {
+      const bad = await builtin.call({ agent: 'agy', kind: 'builtin', patch: { thinking: rejected } })
+      assert.equal(bad.code, 'invalid_input', `builtin route rejects thinking=${rejected}`)
+      assert.equal(bad.field, 'thinking')
+    }
+    console.log('PASS issue#42-4: builtin thinking accepts default, rejects off/max')
+  } finally { await builtin.dispose() }
+}
+{
+  const file = await harness()
+  await writeFile(join(file.directory, 'agy.md'), '---\nname: agy\nmodel: smoke/fileagy\n---\nuser-owned\n')
+  try {
+    for (const accepted of ['off', 'max']) {
+      const ok = await file.call({ agent: 'agy', patch: { thinking: accepted } })
+      assert.equal(ok.ok, true, `file route (agy.md) accepts thinking=${accepted}`)
+    }
+    const bad = await file.call({ agent: 'agy', patch: { thinking: 'default' } })
+    assert.equal(bad.code, 'invalid_input', 'file route rejects thinking=default')
+    assert.equal(bad.field, 'thinking')
+    console.log('PASS issue#42-4: file route (agy.md) thinking accepts off/max, rejects default')
+  } finally { await file.dispose() }
 }
 
 // ---------------------------------------------------------------------------
