@@ -4,6 +4,29 @@ All notable changes to this project will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Changed
+- **Four P2 follow-ups from the issue#41 final review are closed out**
+  (issue#42), none of which blocked v0.27.6:
+  - **Copy mode now uses copy-context wording for the model-profile note.**
+    The note describes the source agent's `.dsh-profile` pin; the copy gets a
+    new name and never inherits that pin, so reusing the edit-mode wording read
+    as a false claim about the copy. Two new string keys give it copy-specific
+    copy in all four locales (Russian translated, not an English placeholder),
+    and `client-presets` now covers the copy branch alongside the edit branch.
+  - **The `list` handler calls `composeProfile` once per entry instead of twice**
+    (equivalent refactor): the already-computed profile is passed into
+    `fileEffective` rather than recomputed inside it. The seam is idempotent and
+    never-throws, so behavior is byte-identical; a count assertion pins it.
+  - **The agy.md list/switch-set TOCTOU is documented in code.** A file created
+    or deleted between the panel read and the write can route a bare `agy`
+    write to the other identity, visible on the next `list`; this is inherent to
+    name-based roster routing and gets a comment, not a code fix.
+  - **The thinking-whitelist split is pinned by a differential test.** The
+    built-in route accepts `default` and rejects `off`/`max`; the file route
+    (including a user `agy.md`) accepts `off`/`max` and rejects `default`.
+
 ## [0.27.6] - 2026-12-11
 
 ### Changed
