@@ -150,6 +150,8 @@ export interface Strings {
   copyOverrideNoteHint: string
   modelProfileNoteTitle: string
   modelProfileNoteHint: string
+  copyProfileNoteTitle: string
+  copyProfileNoteHint: string
 }
 
 const zh: Strings = {
@@ -291,6 +293,8 @@ const zh: Strings = {
   copyOverrideNoteHint: '以下行内开关仅作用于源 agent；副本的 .md 只含表单中的回退值，如需相同覆盖请保存后在副本卡片上单独设置。',
   modelProfileNoteTitle: '模型 profile 覆盖生效中',
   modelProfileNoteHint: '该值来自工作区 .dsh-profile 钉住的 profile；行内开关仍优先于它，此处编辑的是 .md 回退值。',
+  copyProfileNoteTitle: '源 agent 的模型 profile 钉住不随复制',
+  copyProfileNoteHint: '以下 profile 值只描述源 agent 的运行状态；副本使用新名字，不会带上源 agent 的 .dsh-profile 钉住。此表单编辑的只是副本 .md 的回退值。',
 }
 
 // Russian wording reused verbatim from the approved i18n/ru branch.
@@ -434,6 +438,8 @@ const ru: Strings = {
   copyOverrideNoteHint: 'Перечисленные ниже переключатели действуют только на исходного суб-агента; в .md копии попадут только резервные значения из этой формы. Чтобы задать те же переопределения, настройте их на карточке копии после сохранения.',
   modelProfileNoteTitle: 'Действует переопределение профиля модели',
   modelProfileNoteHint: 'Это значение закреплено профилем рабочей области (.dsh-profile); переключатели карточки всё равно приоритетнее, а эта форма редактирует резервные значения .md.',
+  copyProfileNoteTitle: 'Привязка модели profile исходного агента не копируется',
+  copyProfileNoteHint: 'Приведённые ниже значения profile описывают только состояние исходного агента; копия получает новое имя и не наследует привязку .dsh-profile исходного агента. Эта форма редактирует лишь резервные значения .md копии.',
 }
 
 const en: Strings = {
@@ -575,6 +581,8 @@ const en: Strings = {
   copyOverrideNoteHint: "The inline switches below apply only to the source agent; the copy's .md carries only the fallback values from this form. To apply the same overrides, set them on the copy's card after saving.",
   modelProfileNoteTitle: 'A model profile override is active',
   modelProfileNoteHint: 'This value comes from the profile pinned by the workspace .dsh-profile file; card switches still take precedence, and this form edits the .md fallback values.',
+  copyProfileNoteTitle: "The source agent's model profile pin is not copied",
+  copyProfileNoteHint: "The profile values below only describe the source agent's runtime state; the copy gets a new name and does not inherit the source's .dsh-profile pin. This form edits only the copy's .md fallback values.",
 }
 
 const es: Strings = {
@@ -717,6 +725,8 @@ const es: Strings = {
   copyOverrideNoteHint: 'Los interruptores indicados a continuación se aplican solo al agente origen; el .md de la copia lleva únicamente los valores de respaldo de este formulario. Para aplicar las mismas anulaciones, configúralas en la tarjeta de la copia después de guardar.',
   modelProfileNoteTitle: 'Hay una anulación de perfil de modelo activa',
   modelProfileNoteHint: 'Este valor viene del perfil fijado por el archivo .dsh-profile del espacio de trabajo; los interruptores de la tarjeta siguen teniendo prioridad y este formulario edita los valores de respaldo del .md.',
+  copyProfileNoteTitle: 'La fijación de perfil de modelo del agente original no se copia',
+  copyProfileNoteHint: 'Los valores de perfil de abajo solo describen el estado de ejecución del agente original; la copia recibe un nombre nuevo y no hereda la fijación .dsh-profile del original. Este formulario edita únicamente los valores de respaldo del .md de la copia.',
 }
 
 const tables: Record<Language, Strings> = { zh, en, ru, es }

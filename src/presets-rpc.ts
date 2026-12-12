@@ -6,7 +6,7 @@ import {
 } from './preset-contract.ts'
 import { createPresetStore } from './preset-store.ts'
 import { listAgentFiles, THINKING_LEVELS } from './agents-dir.ts'
-import { normalizeAgentSwitch, resolveAgentSwitches, type AgentResumeMode, type AgentSwitchFrontmatter } from './agent-switches.ts'
+import { normalizeAgentSwitch, resolveAgentSwitches, type AgentModelProfile, type AgentResumeMode, type AgentSwitchFrontmatter } from './agent-switches.ts'
 import type { RegistryConfigPlan, SettingsPathOpLike } from './subagents-command.ts'
 
 const AGY_AGENT = 'agy'
@@ -180,6 +180,7 @@ function fileEffective(
   current: Record<string, unknown>,
   frontmatter: AgentSwitchFrontmatter | undefined,
   composeProfile?: SwitchSetDeps['composeProfile'],
+  precomputedProfile?: AgentModelProfile | undefined,
 ): SwitchSetEffective {
   const configuredResume = current.resume
   const defaults: { resume?: AgentResumeMode } = {}
@@ -191,9 +192,13 @@ function fileEffective(
     switches: isRecord(switches) ? switches : undefined,
     // issue#41-2: without the injected seam this stays undefined — the exact
     // pre-seam behavior (inline switches > frontmatter > deployment default).
-    modelProfile: composeProfile === undefined
-      ? undefined
-      : composeProfile(agent, { model: frontmatter?.model, thinking: frontmatter?.thinking }),
+    // issue#42-3: the `list` path passes the already-computed profile so the
+    // seam is called once per entry; other callers still get lazy fallback.
+    modelProfile: precomputedProfile !== undefined
+      ? precomputedProfile
+      : composeProfile === undefined
+        ? undefined
+        : composeProfile(agent, { model: frontmatter?.model, thinking: frontmatter?.thinking }),
     frontmatter,
     defaults,
   })
@@ -370,11 +375,13 @@ export async function registerPresetsRpc(
                   // issue#41-2: the model-profile layer rides the row only when
                   // the seam is injected; absent → no field, byte-identical to
                   // the pre-seam reply.
+                  // issue#42-3: compose once per entry and pass the value into
+                  // fileEffective instead of letting it re-resolve the layer.
                   const profile = switchDeps.composeProfile?.(entry.id, { model: frontmatter?.model, thinking: frontmatter?.thinking })
                   return {
                     ...entry,
                     switches: fileListSwitches(entry.id, current),
-                    effective: fileEffective(entry.id, current, frontmatter, switchDeps.composeProfile),
+                    effective: fileEffective(entry.id, current, frontmatter, switchDeps.composeProfile, profile),
                     ...(profile === undefined ? {} : { modelProfile: profile }),
                   }
                 }),
@@ -435,6 +442,12 @@ export async function registerPresetsRpc(
             }
             const roster = listAgentFiles(directory).agents
             const inRoster = roster.some((file) => file.meta.name === agent)
+            // issue#42-2 (documentation only, inherent to roster-based routing):
+            // if an agy.md is created/deleted between the panel's `list` and
+            // this switch-set call, `inRoster` can differ from what the panel
+            // saw, so a bare `agy` write may land on the other identity. It
+            // becomes visible on the next `list`. This TOCTOU window is a
+            // property of name-based roster routing — no code fix is attempted.
             const isBuiltinAgy = payload.kind === 'builtin' || (agent === AGY_AGENT && !inRoster)
             const known = isBuiltinAgy || inRoster
             if (!known) switchError('unknown_agent', `未知的 agent：${agent}`, 'agent')

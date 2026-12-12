@@ -147,6 +147,8 @@ export interface Strings {
     copyOverrideNoteHint: string;
     modelProfileNoteTitle: string;
     modelProfileNoteHint: string;
+    copyProfileNoteTitle: string;
+    copyProfileNoteHint: string;
 }
 /** Unknown or missing languages fall back to the Chinese defaults. */
 export declare function stringsFor(lang: Language | undefined): Strings;
