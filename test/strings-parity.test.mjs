@@ -23,4 +23,22 @@ for (const [name, pick] of [
   console.log(`PASS ${name}: ${LANGUAGES.join('/')} share ${expected.length} top-level keys`)
 }
 
+// issue#43: the ru table's three late-added switch-note keys were English
+// placeholders that slipped past key-only parity. The earlier switch keys
+// (L403-L429) and `thinkingChipLabel` are intentionally English per the
+// source comments and 702f225, so pin ONLY these three translated keys.
+const CYRILLIC = /[\u0400-\u04FF]/
+const ruSwitchNotes = stringsFor('ru')
+const enSwitchNotes = stringsFor('en')
+for (const key of ['switchEffectiveHint', 'switchOverrideTitle', 'switchOverrideHint']) {
+  const ruValue = ruSwitchNotes[key]
+  const enValue = enSwitchNotes[key]
+  const rendered = typeof ruValue === 'function' ? ruValue('Follow') : ruValue
+  assert.equal(typeof rendered, 'string', `${key}: ru value is a string or string-returning function`)
+  assert(CYRILLIC.test(rendered), `${key}: ru value must contain Cyrillic (issue#43)`)
+  assert.notEqual(rendered, typeof enValue === 'function' ? enValue('Follow') : enValue, `${key}: ru value must differ from en`)
+}
+const ruOverrideHint = ruSwitchNotes.switchOverrideHint('Follow')
+assert(ruOverrideHint.includes('Follow'), 'switchOverrideHint: ru reverse-case keeps the follow-label interpolation')
+
 console.log('strings parity checks passed')
