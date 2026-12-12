@@ -77,48 +77,33 @@ jobs:
       - name: Install dependencies (frozen lockfile)
         run: pnpm install --frozen-lockfile
 
-      - name: Install dsh CLI (rolling rc/stable line — newest of latest/next, never alpha; wave-pinned closure, falls back to the other tag)
+      - name: Install dsh CLI (pinned to the supported rc from peerDependencies; wave-pinned closure)
         run: |
-          # Policy (2026-09-03): the alpha line is retired for CI. Resolve the
-          # newest of the `latest` (stable) and `next` (rc) dist-tags at
-          # runtime, never hand-pinned — when a stable 0.1.2+ lands on
-          # `latest` it wins over the rc by plain semver compare.
-          STABLE="$(npm view @deepseek-ai/dsh@latest version)"
-          RC="$(npm view @deepseek-ai/dsh@next version 2>/dev/null || true)"
-          # Prerelease-aware node compare, NOT sort -V (trap on record: sort -V
-          # ranks an rc ABOVE the same-version stable, so once a stable lands
-          # on `latest` sort -V would pick the older rc).
-          # History: newest-of(latest,next) restored 2026-10-17 for the 0.2.1
-          # line; suspended 2026-11-04 by the incident pin (0.2.2-rc.1 wave
-          # then incomplete and breaking for the un-adapted source);
-          # restored 2026-11-05 after the 0.2.2-rc.1 adaptation landed (see
-          # the file header and CHANGELOG "Unreleased").
-          DSH_VERSION="$STABLE"
-          if [ -n "$RC" ] && node -e '
-            const parse = (v) => { const [core, pre] = v.split("-"); return { c: core.split(".").map(Number), pre } }
-            const A = parse(process.argv[1]), B = parse(process.argv[2])
-            for (let i = 0; i < 3; i++) {
-              if (A.c[i] !== B.c[i]) process.exit(A.c[i] > B.c[i] ? 0 : 1)
-            }
-            if ((A.pre === undefined) !== (B.pre === undefined)) process.exit(A.pre === undefined ? 0 : 1)
-            const pa = String(A.pre ?? "").split("."), pb = String(B.pre ?? "").split(".")
-            // The rc segments compare NUMERICALLY per dot segment (rc.10 > rc.2
-            // — a plain string compare lets the OLDER rc win once an rc index
-            // reaches two digits), numeric identifiers sort below alphanumeric
-            // ones (semver), and the shorter identifier list loses.
-            for (let i = 0; i < Math.max(pa.length, pb.length); i++) {
-              const x = pa[i], y = pb[i]
-              if (x === undefined) process.exit(1)
-              if (y === undefined) process.exit(0)
-              const xn = /^\d+$/.test(x), yn = /^\d+$/.test(y)
-              if (xn !== yn) process.exit(xn ? 1 : 0)
-              if (xn) { if (Number(x) !== Number(y)) process.exit(Number(x) > Number(y) ? 0 : 1) }
-              else if (x !== y) process.exit(x > y ? 0 : 1)
-            }
-            process.exit(0)
-          ' "$RC" "$STABLE"; then
-            DSH_VERSION="$RC"
-          fi
+          # The supported rc is the peerDependencies lower bound — the same
+          # single source of truth the "Guard latest drift" job asserts and
+          # the support-matrix tests pin. All @deepseek-ai/dsh-* peers must
+          # share one lower bound; anything else is a matrix bug.
+          SUPPORTED="$(node -e '
+            const p = require("./package.json")
+            const lo = (v) => typeof v === "string" && v.startsWith(">=") ? v.slice(2).split(" ")[0] : null
+            const rows = Object.entries(p.peerDependencies ?? {}).filter(([n]) => n.startsWith("@deepseek-ai/dsh-"))
+            if (!rows.length) process.exit(1)
+            const base = lo(rows[0][1])
+            if (!base) process.exit(1)
+            for (const [, v] of rows) { if (lo(v) !== base) process.exit(2) }
+            console.log(base)
+          ')" || { echo "::error:: cannot derive the supported rc from package.json peerDependencies"; exit 1; }
+          # Policy (2026-12-12, incident 2): the closure is PINNED to the
+          # supported rc — floating is retired until the next adaptation
+          # lands in peerDependencies, then restore newest-of(latest, next).
+          # History: newest-of(latest,next) floated 2026-10-17; incident-pinned
+          # 2026-11-04 (incomplete 0.2.2-rc.1 wave); restored 2026-11-05 after
+          # that adaptation. On 2026-12-12 upstream put 0.3.0-alpha.1 then
+          # 0.3.0-rc.1 on `next`; the float picked rc.1 and broke compile
+          # against the 0.2.2-rc.5-only support matrix (alpha filtering alone
+          # could not help — rc.1 is an rc). The step name said "never alpha"
+          # since 2026-09-03 but the code never even enforced that.
+          DSH_VERSION="$SUPPORTED"
           # The install goes into a scratch prefix as the publish wave's OWN
           # closure: every @deepseek-ai/* range the resolved version declares
           # is pinned to its base version via npm overrides. A plain
@@ -127,15 +112,8 @@ jobs:
           #    the same tower, so one incomplete upstream wave (next=0.1.5-rc.3
           #    shipped without dsh-client-ui-sidebar-documentpreview@rc.3)
           #    poisons fresh installs of the OLDER, complete version too;
-          # 2. a wave with missing base versions fails HERE — instead of
-          #    redding CI on upstream's breakage — and falls back to the other
-          #    dist-tag; both ends uninstallable stays red (a real signal).
-          ALT=""
-          if [ "$DSH_VERSION" != "$STABLE" ]; then
-            ALT="$STABLE"
-          elif [ -n "$RC" ] && [ "$RC" != "$DSH_VERSION" ]; then
-            ALT="$RC"
-          fi
+          # 2. a wave with missing base versions fails HERE — redding CI is
+          #    the real signal; there is no fallback to another dist-tag.
           DSH_DIR="${RUNNER_TEMP:-/tmp}/dsh-cli-install"
           install_dsh() {
             local ver="$1" dir="$2"
@@ -158,16 +136,8 @@ jobs:
             ' "$ver" "$dir"
             (cd "$dir" && npm install --no-audit --no-fund >/dev/null)
           }
-          echo "dsh closure: ${DSH_VERSION}"
-          if ! install_dsh "$DSH_VERSION" "$DSH_DIR"; then
-            if [ -z "$ALT" ]; then
-              echo "::error:: dsh@${DSH_VERSION} won't install and there is no other dist-tag to fall back to"
-              exit 1
-            fi
-            echo "::warning:: dsh@${DSH_VERSION} won't install (incomplete upstream publish wave?) — falling back to ${ALT}"
-            DSH_DIR="${RUNNER_TEMP:-/tmp}/dsh-cli-install-fallback"
-            install_dsh "$ALT" "$DSH_DIR" || { echo "::error:: neither ${DSH_VERSION} nor ${ALT} installs"; exit 1; }
-          fi
+          echo "dsh closure: ${DSH_VERSION} (pinned to the supported rc line)"
+          install_dsh "$DSH_VERSION" "$DSH_DIR" || { echo "::error:: dsh@${DSH_VERSION} won't install — fix the upstream publish wave or update the support matrix"; exit 1; }
           # Later steps (link-dsh-closure, boot smoke) use the scratch CLI.
           echo "${DSH_DIR}/node_modules/.bin" >> "$GITHUB_PATH"
           echo "DSH_CLOSURE_DIR=${DSH_DIR}/node_modules/@deepseek-ai" >> "$GITHUB_ENV"
@@ -209,48 +179,33 @@ jobs:
       - name: Install dependencies (frozen lockfile)
         run: pnpm install --frozen-lockfile
 
-      - name: Install dsh CLI (rolling rc/stable line — newest of latest/next, never alpha; wave-pinned closure, falls back to the other tag)
+      - name: Install dsh CLI (pinned to the supported rc from peerDependencies; wave-pinned closure)
         run: |
-          # Policy (2026-09-03): the alpha line is retired for CI. Resolve the
-          # newest of the `latest` (stable) and `next` (rc) dist-tags at
-          # runtime, never hand-pinned — when a stable 0.1.2+ lands on
-          # `latest` it wins over the rc by plain semver compare.
-          STABLE="$(npm view @deepseek-ai/dsh@latest version)"
-          RC="$(npm view @deepseek-ai/dsh@next version 2>/dev/null || true)"
-          # Prerelease-aware node compare, NOT sort -V (trap on record: sort -V
-          # ranks an rc ABOVE the same-version stable, so once a stable lands
-          # on `latest` sort -V would pick the older rc).
-          # History: newest-of(latest,next) restored 2026-10-17 for the 0.2.1
-          # line; suspended 2026-11-04 by the incident pin (0.2.2-rc.1 wave
-          # then incomplete and breaking for the un-adapted source);
-          # restored 2026-11-05 after the 0.2.2-rc.1 adaptation landed (see
-          # the file header and CHANGELOG "Unreleased").
-          DSH_VERSION="$STABLE"
-          if [ -n "$RC" ] && node -e '
-            const parse = (v) => { const [core, pre] = v.split("-"); return { c: core.split(".").map(Number), pre } }
-            const A = parse(process.argv[1]), B = parse(process.argv[2])
-            for (let i = 0; i < 3; i++) {
-              if (A.c[i] !== B.c[i]) process.exit(A.c[i] > B.c[i] ? 0 : 1)
-            }
-            if ((A.pre === undefined) !== (B.pre === undefined)) process.exit(A.pre === undefined ? 0 : 1)
-            const pa = String(A.pre ?? "").split("."), pb = String(B.pre ?? "").split(".")
-            // The rc segments compare NUMERICALLY per dot segment (rc.10 > rc.2
-            // — a plain string compare lets the OLDER rc win once an rc index
-            // reaches two digits), numeric identifiers sort below alphanumeric
-            // ones (semver), and the shorter identifier list loses.
-            for (let i = 0; i < Math.max(pa.length, pb.length); i++) {
-              const x = pa[i], y = pb[i]
-              if (x === undefined) process.exit(1)
-              if (y === undefined) process.exit(0)
-              const xn = /^\d+$/.test(x), yn = /^\d+$/.test(y)
-              if (xn !== yn) process.exit(xn ? 1 : 0)
-              if (xn) { if (Number(x) !== Number(y)) process.exit(Number(x) > Number(y) ? 0 : 1) }
-              else if (x !== y) process.exit(x > y ? 0 : 1)
-            }
-            process.exit(0)
-          ' "$RC" "$STABLE"; then
-            DSH_VERSION="$RC"
-          fi
+          # The supported rc is the peerDependencies lower bound — the same
+          # single source of truth the "Guard latest drift" job asserts and
+          # the support-matrix tests pin. All @deepseek-ai/dsh-* peers must
+          # share one lower bound; anything else is a matrix bug.
+          SUPPORTED="$(node -e '
+            const p = require("./package.json")
+            const lo = (v) => typeof v === "string" && v.startsWith(">=") ? v.slice(2).split(" ")[0] : null
+            const rows = Object.entries(p.peerDependencies ?? {}).filter(([n]) => n.startsWith("@deepseek-ai/dsh-"))
+            if (!rows.length) process.exit(1)
+            const base = lo(rows[0][1])
+            if (!base) process.exit(1)
+            for (const [, v] of rows) { if (lo(v) !== base) process.exit(2) }
+            console.log(base)
+          ')" || { echo "::error:: cannot derive the supported rc from package.json peerDependencies"; exit 1; }
+          # Policy (2026-12-12, incident 2): the closure is PINNED to the
+          # supported rc — floating is retired until the next adaptation
+          # lands in peerDependencies, then restore newest-of(latest, next).
+          # History: newest-of(latest,next) floated 2026-10-17; incident-pinned
+          # 2026-11-04 (incomplete 0.2.2-rc.1 wave); restored 2026-11-05 after
+          # that adaptation. On 2026-12-12 upstream put 0.3.0-alpha.1 then
+          # 0.3.0-rc.1 on `next`; the float picked rc.1 and broke compile
+          # against the 0.2.2-rc.5-only support matrix (alpha filtering alone
+          # could not help — rc.1 is an rc). The step name said "never alpha"
+          # since 2026-09-03 but the code never even enforced that.
+          DSH_VERSION="$SUPPORTED"
           # The install goes into a scratch prefix as the publish wave's OWN
           # closure: every @deepseek-ai/* range the resolved version declares
           # is pinned to its base version via npm overrides. A plain
@@ -259,15 +214,8 @@ jobs:
           #    the same tower, so one incomplete upstream wave (next=0.1.5-rc.3
           #    shipped without dsh-client-ui-sidebar-documentpreview@rc.3)
           #    poisons fresh installs of the OLDER, complete version too;
-          # 2. a wave with missing base versions fails HERE — instead of
-          #    redding CI on upstream's breakage — and falls back to the other
-          #    dist-tag; both ends uninstallable stays red (a real signal).
-          ALT=""
-          if [ "$DSH_VERSION" != "$STABLE" ]; then
-            ALT="$STABLE"
-          elif [ -n "$RC" ] && [ "$RC" != "$DSH_VERSION" ]; then
-            ALT="$RC"
-          fi
+          # 2. a wave with missing base versions fails HERE — redding CI is
+          #    the real signal; there is no fallback to another dist-tag.
           DSH_DIR="${RUNNER_TEMP:-/tmp}/dsh-cli-install"
           install_dsh() {
             local ver="$1" dir="$2"
@@ -290,16 +238,8 @@ jobs:
             ' "$ver" "$dir"
             (cd "$dir" && npm install --no-audit --no-fund >/dev/null)
           }
-          echo "dsh closure: ${DSH_VERSION}"
-          if ! install_dsh "$DSH_VERSION" "$DSH_DIR"; then
-            if [ -z "$ALT" ]; then
-              echo "::error:: dsh@${DSH_VERSION} won't install and there is no other dist-tag to fall back to"
-              exit 1
-            fi
-            echo "::warning:: dsh@${DSH_VERSION} won't install (incomplete upstream publish wave?) — falling back to ${ALT}"
-            DSH_DIR="${RUNNER_TEMP:-/tmp}/dsh-cli-install-fallback"
-            install_dsh "$ALT" "$DSH_DIR" || { echo "::error:: neither ${DSH_VERSION} nor ${ALT} installs"; exit 1; }
-          fi
+          echo "dsh closure: ${DSH_VERSION} (pinned to the supported rc line)"
+          install_dsh "$DSH_VERSION" "$DSH_DIR" || { echo "::error:: dsh@${DSH_VERSION} won't install — fix the upstream publish wave or update the support matrix"; exit 1; }
           # Later steps (link-dsh-closure, boot smoke) use the scratch CLI.
           echo "${DSH_DIR}/node_modules/.bin" >> "$GITHUB_PATH"
           echo "DSH_CLOSURE_DIR=${DSH_DIR}/node_modules/@deepseek-ai" >> "$GITHUB_ENV"
