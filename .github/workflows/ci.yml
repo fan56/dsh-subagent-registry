@@ -83,8 +83,21 @@ jobs:
           # newest of the `latest` (stable) and `next` (rc) dist-tags at
           # runtime, never hand-pinned — when a stable 0.1.2+ lands on
           # `latest` it wins over the rc by plain semver compare.
+          # Enforced 2026-12-12 (incident): upstream put 0.3.0-alpha.1 on
+          # `next`, the newest-of compare picked it over rc.5, and compile
+          # broke against the rc-only support matrix — this step's name always
+          # said "never alpha", the code just never filtered them. Alphas on
+          # either tag are now dropped before the compare.
           STABLE="$(npm view @deepseek-ai/dsh@latest version)"
           RC="$(npm view @deepseek-ai/dsh@next version 2>/dev/null || true)"
+          # Drop alpha prereleases from BOTH tags before the compare (the rc
+          # line is the only supported prerelease class; see incident note).
+          case "$STABLE" in *-alpha*) STABLE="" ;; esac
+          case "$RC" in *-alpha*) RC="" ;; esac
+          if [ -z "$STABLE" ]; then
+            echo "::error:: @deepseek-ai/dsh dist-tags.latest is an alpha; this repo supports only the rc line"
+            exit 1
+          fi
           # Prerelease-aware node compare, NOT sort -V (trap on record: sort -V
           # ranks an rc ABOVE the same-version stable, so once a stable lands
           # on `latest` sort -V would pick the older rc).
@@ -215,8 +228,21 @@ jobs:
           # newest of the `latest` (stable) and `next` (rc) dist-tags at
           # runtime, never hand-pinned — when a stable 0.1.2+ lands on
           # `latest` it wins over the rc by plain semver compare.
+          # Enforced 2026-12-12 (incident): upstream put 0.3.0-alpha.1 on
+          # `next`, the newest-of compare picked it over rc.5, and compile
+          # broke against the rc-only support matrix — this step's name always
+          # said "never alpha", the code just never filtered them. Alphas on
+          # either tag are now dropped before the compare.
           STABLE="$(npm view @deepseek-ai/dsh@latest version)"
           RC="$(npm view @deepseek-ai/dsh@next version 2>/dev/null || true)"
+          # Drop alpha prereleases from BOTH tags before the compare (the rc
+          # line is the only supported prerelease class; see incident note).
+          case "$STABLE" in *-alpha*) STABLE="" ;; esac
+          case "$RC" in *-alpha*) RC="" ;; esac
+          if [ -z "$STABLE" ]; then
+            echo "::error:: @deepseek-ai/dsh dist-tags.latest is an alpha; this repo supports only the rc line"
+            exit 1
+          fi
           # Prerelease-aware node compare, NOT sort -V (trap on record: sort -V
           # ranks an rc ABOVE the same-version stable, so once a stable lands
           # on `latest` sort -V would pick the older rc).
