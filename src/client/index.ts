@@ -4,11 +4,9 @@ import type { MainPanelId } from '@deepseek-ai/dsh-client-ui-layout/client'
 import type {} from '@deepseek-ai/dsh-client-ui-sidebar/client'
 import type {} from '@deepseek-ai/dsh-client-ui-renderer/client'
 import type { ConnectionHandle } from '@deepseek-ai/dsh-client-connection/client'
-import type { RemoteResult } from '@deepseek-ai/dsh-api-remotes/client'
-import type { ModelCatalog } from '@deepseek-ai/dsh-api-settings-controller/types'
 import type {} from '@deepseek-ai/dsh-api-session-controller/client'
 import type { SubagentAddress, SubagentCatalogEntry } from '@deepseek-ai/dsh-subagent/client'
-// Type-only: pulls the SlotMap entry for `settings.plugins.tab` and the
+// Type-only: pulls the SlotMap entry for `settings.section` and the
 // ctx.configForms Context merge (the form service is a cordis service, never a
 // value import from the settings plugin).
 import type {} from '@deepseek-ai/dsh-client-ui-settings/client'
@@ -39,7 +37,7 @@ const RESYNC_MS = 3_000
 // `configForms` is deliberately NOT a top-level dependency: hosts without the
 // optional settings package must still activate both main panels. The settings
 // tab is registered through an optional sub-injection below.
-export const inject = ['slots', 'layout', 'connection', 'remote', 'remote.session', 'remote.subagents', 'sessions']
+export const inject = ['slots', 'layout', 'connection', 'remote', 'remote.session', 'remote.models', 'remote.subagents', 'sessions']
 
 interface PanelVisibility {
   showPresets: boolean
@@ -187,13 +185,13 @@ function agyClientOf(
 
 /** Resolve a child's recorded model route to the catalog's own display labels. */
 function modelLabelReader(ctx: Context & { readonly connection: ConnectionHandle }) {
-  // `ctx.remote` is `ClientRemote` from @deepseek-ai/dsh-api-gateway, a package
-  // this repo does not depend on: a bare `pnpm install` closure (CI's host-matrix
-  // job builds without the global dsh CLI) makes the member `any`, which erases
-  // the chain's parameter types. Name the method's real type here so the labels
-  // below stay typed against either closure. The read stays lazy: a fixture
-  // Context may carry no `remote` at all until the first projection asks.
-  const catalog = () => (ctx.remote.session.modelCatalog as () => Promise<RemoteResult<ModelCatalog>>)()
+  // The Host-generation model catalog is the `models` Typert namespace owned by
+  // @deepseek-ai/dsh-api-settings-controller (`models/catalog`); rc.1 moved it
+  // off `session`, which has no catalog member any more. Both namespaces are
+  // mounted by @deepseek-ai/dsh-api-remotes, so the read needs no cast here.
+  // It stays lazy: a fixture Context may carry no `remote` until the first
+  // projection asks.
+  const catalog = () => ctx.remote.models.catalog()
   let loading: Promise<ReadonlyMap<string, { name: string; effort: (id: string | undefined) => string | undefined }>> | undefined
   const load = () => loading ??= catalog().then(result => {
     const labels = new Map<string, { name: string; effort: (id: string | undefined) => string | undefined }>()
@@ -382,7 +380,7 @@ export function apply(ctx: Context & { readonly connection: ConnectionHandle }):
       return result.value as PresetReply<T>
     },
     async models() {
-      const result = await ctx.remote.session.modelCatalog()
+      const result = await ctx.remote.models.catalog()
       if (!result.ok) throw new Error(result.error.message)
       return result.value
     },
@@ -457,11 +455,14 @@ export function apply(ctx: Context & { readonly connection: ConnectionHandle }):
     }
 
     // Hiding both tabs only unregisters the sidebar entry, never this settings
-    // page that lets a person bring them back.
+    // page that lets a person bring them back. rc.1 removed the
+    // `settings.plugins.tab` slot together with Settings → Built-in plugins;
+    // its documented replacement for a plugin's own settings page is a
+    // `settings.section` entry (Settings nav + the Plugins page row).
     settingsCtx.effect(() => {
       let activeLanguage = configuredLanguage()
-      const registerTab = (language: Language) => settingsCtx.slots.inject('settings.plugins.tab', () => settingsCtx.slots.register({
-        name: 'settings.plugins.tab',
+      const registerTab = (language: Language) => settingsCtx.slots.inject('settings.section', () => settingsCtx.slots.register({
+        name: 'settings.section',
         id: SETTINGS_NAMESPACE,
         order: 60,
         label: panelVisibilityStringsFor(language).tabLabel,
@@ -547,7 +548,10 @@ export function apply(ctx: Context & { readonly connection: ConnectionHandle }):
       }, SubagentIcon))
       if (typeof disposeSidebar === 'function') disposers.push(disposeSidebar)
       // Wrapped: a host that never declares the composer dock must lose only this
-      // widget, never the manager page or the sidebar entry beside it.
+      // widget, never the manager page or the sidebar entry beside it. rc.1 types
+      // the injection callback as `() => SlotInjectionEffect`, so the caught
+      // failure returns a no-op disposer instead of `undefined`: the injection
+      // stays well-formed while nothing is registered.
       const disposeWidget = ctx.slots.inject('conversation.input.dock', () => { try { return ctx.slots.register({
         name: 'conversation.input.dock', id: 'subagent-status', order: 6,
         inject: () => ({
@@ -561,7 +565,7 @@ export function apply(ctx: Context & { readonly connection: ConnectionHandle }):
             ctx.layout.selectPanel(PANEL_ID)
           },
         }),
-      }, SubagentWidgetDock) } catch { return undefined } })
+      }, SubagentWidgetDock) } catch { return () => {} } })
       if (typeof disposeWidget === 'function') disposers.push(disposeWidget)
       registered = true
       appliedKey = keyOf(visibility)

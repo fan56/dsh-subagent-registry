@@ -35,16 +35,19 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
-      # The published surface this repo supports is exactly 0.2.2-rc.5. If the
-      # registry moves on and nobody updates the matrix, fail loudly instead of
-      # letting CI keep passing against an untested newer host.
-      - name: Check dsh dist-tag latest matches the supported RC
+      # The pinned supported host must remain a real published version. The
+      # 0.3.0 line currently ships on the `next` dist-tag while `latest` still
+      # points at the older 0.2.2 stable, so pinning to `latest` would pick the
+      # wrong host; assert instead that SUPPORTED is published. Bump SUPPORTED
+      # here only in the PR that adapts package.json peers/devDeps,
+      # test/package-compat.test.mjs and test/host-matrix.test.mjs.
+      - name: Check supported host version is published
         run: |
-          SUPPORTED='0.2.2-rc.5'
-          LATEST="$(npm view @deepseek-ai/dsh dist-tags.latest)"
-          echo "dsh dist-tags.latest=${LATEST}; supported=${SUPPORTED}"
-          if [ "$LATEST" != "$SUPPORTED" ]; then
-            echo "::error:: @deepseek-ai/dsh latest drifted to ${LATEST}; this repo supports only ${SUPPORTED}. Update the support matrix (package.json peers/devDeps, test/package-compat.test.mjs, test/host-matrix.test.mjs and this guard) before proceeding."
+          SUPPORTED='0.3.0-rc.1'
+          PUBLISHED="$(npm view "@deepseek-ai/dsh@${SUPPORTED}" version)"
+          echo "dsh ${SUPPORTED} published as ${PUBLISHED}; supported=${SUPPORTED}"
+          if [ "$PUBLISHED" != "$SUPPORTED" ]; then
+            echo "::error:: @deepseek-ai/dsh@${SUPPORTED} is not published (resolved ${PUBLISHED}); update the support matrix before proceeding."
             exit 1
           fi
 
@@ -283,7 +286,7 @@ jobs:
           # before a fixture is allowed to run — no synthetic closure here.
           # Only the latest RC is supported; old hosts are no longer tested.
           for SPEC in \
-            0.2.2-rc.5:DSH_TEST_022RC5_CLOSURE_DIR; do
+            0.3.0-rc.1:DSH_TEST_030RC1_CLOSURE_DIR; do
             VERSION="${SPEC%%:*}"
             VAR="${SPEC##*:}"
             DIR="${RUNNER_TEMP:-/tmp}/host-closure-${VERSION}"

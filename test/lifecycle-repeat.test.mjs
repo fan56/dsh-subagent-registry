@@ -14,6 +14,8 @@ const dir = mkdtempSync(join(tmpdir(), 'registry-lifecycle-repeat-'))
 writeFileSync(join(dir, 'worker.md'), '---\nname: worker\nmodel: probe/worker\n---\nworker persona\n')
 const parent = {
   id: 'lifecycle-parent', options: {},
+  // rc.1: dsh-subagent's delegation seam reads parent.model.current().
+  model: { current: () => ({}) },
   session: { header: {}, requestHeader: () => undefined },
 }
 const signal = new AbortController().signal

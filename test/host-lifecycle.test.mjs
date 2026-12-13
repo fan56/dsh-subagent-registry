@@ -26,7 +26,14 @@ import { scopeOf } from '@deepseek-ai/dsh-scope'
 import * as Registry from '../lib/index.js'
 
 const hostVersion = process.env.DSH_TEST_HOST_VERSION ?? ''
-const modernHost = hostVersion === '' || Number(/^0\.2\.(\d+)/.exec(hostVersion)?.[1] ?? 0) >= 2
+const hostSemver = /^(\d+)\.(\d+)\.(\d+)/.exec(hostVersion)
+const modernHost = hostVersion === '' || (
+  hostSemver !== null && (
+    Number(hostSemver[1]) > 0
+    || Number(hostSemver[2]) > 2
+    || (Number(hostSemver[2]) === 2 && Number(hostSemver[3]) >= 2)
+  )
+)
 const SPAWN_NAMES = ['subagent', 'subagent_fork', 'subagent_codex', 'subagent_claude_code', 'workflow', 'ralph', 'use_agent']
 const deferred = () => Promise.withResolvers()
 const ctx = new Context()

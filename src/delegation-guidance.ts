@@ -33,16 +33,24 @@ export function registerDelegationGuidance(ctx: Context, dispatch: ToolDefinitio
     // section only exists when its tool was actually presented).
     const schemas = visibleSchemas(ctx.tools, context.scope)
     const visible = new Set(schemas.map(tool => tool.name))
-    // rc.1 PTC root exposes its transport via names()/registered(), not getAll().
-    // Fall back to the registry view when those seams are absent (older hosts).
+    // rc.1 exposes a restriction-aware registered() seam: a denied inherited
+    // tool reads as absent there, while names().known still lists every
+    // registration and getAll() only shows what a root puts on the wire. Use
+    // registered() as the authority whenever it exists (both native and PTC
+    // roots resolve registrations through it); fall back to the visible ∪ known
+    // registry view only on older hosts that expose no registered() seam.
     const tools = ctx.tools as unknown as {
       names?: (scope?: object) => { known?: readonly string[] }
       registered?: (name: string, scope?: object) => unknown
     }
     const ptcKnown = new Set(tools.names?.(context.scope)?.known ?? [])
-    const present = (name: string) => visible.has(name) || ptcKnown.has(name)
-    const isDispatch = tools.registered?.(dispatch.name, context.scope) === dispatch
-      || ctx.tools.get(dispatch.name, context.scope) === dispatch
+    const hasRegistered = typeof tools.registered === 'function'
+    const present = (name: string): boolean => hasRegistered
+      ? tools.registered!(name, context.scope) !== undefined
+      : visible.has(name) || ptcKnown.has(name)
+    const isDispatch = hasRegistered
+      ? tools.registered!(dispatch.name, context.scope) === dispatch
+      : ctx.tools.get(dispatch.name, context.scope) === dispatch
     if (!present(dispatch.name) || !isDispatch) return assembly
 
     const originals = assembly.sections.filter(section =>
