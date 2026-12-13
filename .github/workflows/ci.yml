@@ -55,7 +55,7 @@ jobs:
     strategy:
       matrix:
         # The shipped engines floor plus current LTS.
-        node-version: [22, 24]
+        node-version: [24.22.3, 26]
     steps:
       - uses: actions/checkout@v4
 
@@ -172,7 +172,7 @@ jobs:
       - name: Setup Node
         uses: actions/setup-node@v4
         with:
-          node-version: 22
+          node-version: 24.22.3
           cache: pnpm
           cache-dependency-path: pnpm-lock.yaml
 
@@ -268,7 +268,7 @@ jobs:
       - name: Setup Node
         uses: actions/setup-node@v4
         with:
-          node-version: 22
+          node-version: 24.22.3
           cache: pnpm
           cache-dependency-path: pnpm-lock.yaml
 
@@ -324,7 +324,7 @@ jobs:
       - name: Setup Node
         uses: actions/setup-node@v4
         with:
-          node-version: 22
+          node-version: 24.22.3
 
       # Deliberately no pnpm install: the probe uses a bare consumer so npm's
       # default peer resolution is the only thing under test.
