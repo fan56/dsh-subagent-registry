@@ -1,5 +1,5 @@
 import { type Language, type PresetEntry, type PresetFields, type PresetKey, type PresetList, type PresetReply, type SavePreset, type SwitchPatch, type SwitchSetEffective } from '../preset-contract.ts';
-import type { ModelCatalog } from '@deepseek-ai/dsh-api-session-controller/types';
+import type { ModelCatalog } from '@deepseek-ai/dsh-api-settings-controller/types';
 export type DraftMode = 'create' | 'copy' | 'edit' | 'repair';
 export interface Draft {
     mode: DraftMode;
