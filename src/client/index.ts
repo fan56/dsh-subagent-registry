@@ -32,6 +32,19 @@ export const PANEL_ID = 'subagent-presets' as MainPanelId
 export const PANEL_LABEL = '子智能体'
 /** Settings namespace, spelled here rather than imported: client code must not pull a Host module into the browser bundle. */
 const SETTINGS_NAMESPACE = 'dsh-subagent-registry'
+/** Minimal structural shape of the rc.1 `remote.models.catalog()` result, so
+ * the client also typechecks without a linked Host type closure (CI host matrix). */
+type ModelCatalogResult = {
+  ok: boolean
+  value?: { groups: readonly {
+    id: string
+    models: readonly {
+      id: string
+      name: string
+      reasoning?: { efforts?: readonly { id: string; name?: string }[]; defaultEffort?: string }
+    }[]
+  }[] }
+}
 /** Visibility re-read rhythm, aligned with the agy controller's own background poll. */
 const RESYNC_MS = 3_000
 // `configForms` is deliberately NOT a top-level dependency: hosts without the
@@ -191,11 +204,14 @@ function modelLabelReader(ctx: Context & { readonly connection: ConnectionHandle
   // mounted by @deepseek-ai/dsh-api-remotes, so the read needs no cast here.
   // It stays lazy: a fixture Context may carry no `remote` until the first
   // projection asks.
-  const catalog = () => ctx.remote.models.catalog()
+  // Annotated structurally: the host-matrix job compiles without the linked
+  // type closure, where ctx.remote.models is untyped and `result` would be any.
+  const catalog = (): Promise<ModelCatalogResult> =>
+    ctx.remote.models.catalog() as unknown as Promise<ModelCatalogResult>
   let loading: Promise<ReadonlyMap<string, { name: string; effort: (id: string | undefined) => string | undefined }>> | undefined
   const load = () => loading ??= catalog().then(result => {
     const labels = new Map<string, { name: string; effort: (id: string | undefined) => string | undefined }>()
-    if (!result.ok) return labels
+    if (!result.ok || result.value === undefined) return labels
     for (const group of result.value.groups) {
       for (const entry of group.models) {
         const efforts = new Map((entry.reasoning?.efforts ?? []).map((item: { id: string; name?: string }) => [item.id, item.name]))
