@@ -1,5 +1,11 @@
 import type { Context } from '@deepseek-ai/cordis'
 import type { ToolDefinition } from '@deepseek-ai/dsh-tools'
+
+/** rc.1 ToolsService uses getAll()+projection; legacy doubles expose schemas(). */
+function visibleSchemas(tools: { getAll?: (scope?: object) => readonly ToolDefinition[], schemas?: (scope?: object) => readonly ToolDefinition[] }, scope?: object): readonly ToolDefinition[] {
+  if (typeof tools.getAll === 'function') return scope === undefined ? tools.getAll() : tools.getAll(scope)
+  return (scope === undefined ? tools.schemas!() : tools.schemas!(scope)) as readonly ToolDefinition[]
+}
 import type {} from '@deepseek-ai/dsh-system-prompt'
 
 // Match only the host's generated delegation section, not arbitrary persona text.
@@ -25,7 +31,7 @@ export function registerDelegationGuidance(ctx: Context, dispatch: ToolDefinitio
     // set only by conditional registrations not admitted this step — the
     // section-presence gating below already absorbs that (a native delegation
     // section only exists when its tool was actually presented).
-    const schemas = ctx.tools.schemas(context.scope)
+    const schemas = visibleSchemas(ctx.tools, context.scope)
     const visible = new Set(schemas.map(tool => tool.name))
     if (!visible.has(dispatch.name) || ctx.tools.get(dispatch.name, context.scope) !== dispatch) return assembly
 
@@ -51,7 +57,7 @@ export function registerDelegationGuidance(ctx: Context, dispatch: ToolDefinitio
       replaced = true
       return replacement
     })
-    if (!replaced) sections.push({ name: `tool:${dispatch.name}:delegation`, text })
+    if (!replaced) sections.push({ name: `tool:${dispatch.name}:delegation`, text, order: Number.MAX_SAFE_INTEGER })
     return { ...assembly, sections }
   })
 }

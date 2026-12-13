@@ -182,11 +182,11 @@ export async function runProgram(deps: CodemodeDeps, args: {
     })
     const result = await runtime.run(spec)
     if (result.error !== undefined) {
-      throw new CodeRunFailedError(formatRunFailure(result.error, result.logs))
+      throw new CodeRunFailedError(formatRunFailure(result.error, result.output.map(out => typeof out === 'string' ? out : String((out as { text?: string }).text ?? ''))))
     }
     return {
       value: result.value ?? null,
-      logs: result.logs,
+      logs: result.output.map(out => typeof out === 'string' ? out : String((out as { text?: string }).text ?? '')),
       jevCalls: collectors.jevCalls,
       storeWrites: collectors.storeWrites,
     }

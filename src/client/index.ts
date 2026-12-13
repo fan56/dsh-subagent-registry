@@ -4,7 +4,8 @@ import type { MainPanelId } from '@deepseek-ai/dsh-client-ui-layout/client'
 import type {} from '@deepseek-ai/dsh-client-ui-sidebar/client'
 import type {} from '@deepseek-ai/dsh-client-ui-renderer/client'
 import type { ConnectionHandle } from '@deepseek-ai/dsh-client-connection/client'
-import type { ModelCatalog, RemoteResult } from '@deepseek-ai/dsh-api-remotes/client'
+import type { RemoteResult } from '@deepseek-ai/dsh-api-remotes/client'
+import type { ModelCatalog } from '@deepseek-ai/dsh-api-settings-controller/types'
 import type {} from '@deepseek-ai/dsh-api-session-controller/client'
 import type { SubagentAddress, SubagentCatalogEntry } from '@deepseek-ai/dsh-subagent/client'
 // Type-only: pulls the SlotMap entry for `settings.plugins.tab` and the
@@ -199,7 +200,7 @@ function modelLabelReader(ctx: Context & { readonly connection: ConnectionHandle
     if (!result.ok) return labels
     for (const group of result.value.groups) {
       for (const entry of group.models) {
-        const efforts = new Map((entry.reasoning?.efforts ?? []).map(item => [item.id, item.name]))
+        const efforts = new Map((entry.reasoning?.efforts ?? []).map((item: { id: string; name?: string }) => [item.id, item.name]))
         const fallback = entry.reasoning?.defaultEffort
         labels.set(`${group.id}\u0000${entry.id}`, {
           name: entry.name,
