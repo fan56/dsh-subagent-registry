@@ -43,7 +43,7 @@ writeFileSync(
   '---\nname: plain\ndescription: "demo agent without a thinking level"\n---\nYou are the plain body.\n',
 )
 
-const PARENT = { id: 'session-parent', options: {}, session: { header: { delegationDepth: 0 }, requestHeader: () => undefined } }
+const PARENT = { id: 'session-parent', options: {}, model: { current: () => ({}) }, session: { header: { delegationDepth: 0 }, requestHeader: () => undefined } }
 const EXEC = { agent: PARENT, signal: new AbortController().signal }
 
 /** Fake ctx for the tool: resume seams + a scripted fresh-dispatch seam. */

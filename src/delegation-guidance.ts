@@ -33,18 +33,28 @@ export function registerDelegationGuidance(ctx: Context, dispatch: ToolDefinitio
     // section only exists when its tool was actually presented).
     const schemas = visibleSchemas(ctx.tools, context.scope)
     const visible = new Set(schemas.map(tool => tool.name))
-    if (!visible.has(dispatch.name) || ctx.tools.get(dispatch.name, context.scope) !== dispatch) return assembly
+    // rc.1 PTC root exposes its transport via names()/registered(), not getAll().
+    // Fall back to the registry view when those seams are absent (older hosts).
+    const tools = ctx.tools as unknown as {
+      names?: (scope?: object) => { known?: readonly string[] }
+      registered?: (name: string, scope?: object) => unknown
+    }
+    const ptcKnown = new Set(tools.names?.(context.scope)?.known ?? [])
+    const present = (name: string) => visible.has(name) || ptcKnown.has(name)
+    const isDispatch = tools.registered?.(dispatch.name, context.scope) === dispatch
+      || ctx.tools.get(dispatch.name, context.scope) === dispatch
+    if (!present(dispatch.name) || !isDispatch) return assembly
 
     const originals = assembly.sections.filter(section =>
       hostDelegationNames(section.text).some(name => section.name === `tool:${name}`),
     )
     const nativeNames = [...new Set(originals.flatMap(section =>
-      hostDelegationNames(section.text).filter(name => visible.has(name)),
+      hostDelegationNames(section.text).filter(name => present(name)),
     ))]
     const text = [
       `When delegating, use a matching role from the \`${dispatch.name}\` roster with a self-contained prompt.${nativeNames.includes('subagent_fork') ? ' Use `subagent_fork` only when inheriting the current conversation is necessary.' : ''}`,
       'Start independent custom-agent calls together; use `background=true` and continue useful work. Wait in the foreground only when your next step depends on the result. Do not batch agy with other calls: dispatch only one agy task at a time.',
-      ...(visible.has(askToolName) ? [
+      ...(present(askToolName) ? [
         `Use \`${askToolName}\` to follow up with a background custom agent and wait for its reply; external agy tasks cannot be followed up.`,
       ] : []),
     ].join('\n\n')

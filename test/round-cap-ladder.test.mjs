@@ -791,6 +791,7 @@ test('T5b driveResumedRun calls onResumed after resume and before followup with 
   const parent = {
     id: 'parent-resume',
     options: { subagentDepth: 0, provider: 'parent-prov', model: 'parent-model' },
+    model: { current: () => ({ provider: 'parent-prov', model: 'parent-model' }) },
     session: { header: {}, requestHeader: () => undefined },
     ctx: {
       effect(fn) {
@@ -1011,6 +1012,7 @@ test('T5b resumed hard stop uses onResumed budget and returns resumed partial ou
   const parent = {
     id: 'parent-1',
     options: { subagentDepth: 0, provider: 'parent-prov', model: 'parent-model' },
+    model: { current: () => ({ provider: 'parent-prov', model: 'parent-model' }) },
     session: { header: {}, requestHeader: () => undefined },
     ctx: {
       effect(fn) {

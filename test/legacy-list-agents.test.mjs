@@ -32,9 +32,9 @@ import * as Bridge from '../lib/legacy-list-agents.js'
   const devControlDir = join(dirname(fileURLToPath(import.meta.url)), '..', 'node_modules', '@deepseek-ai', 'dsh-tool-subagent-control')
   assert.ok(existsSync(join(devControlDir, 'package.json')), 'the pinned dev closure carries the control package')
   const devManifest = JSON.parse(readFileSync(join(devControlDir, 'package.json'), 'utf8'))
-  assert.match(String(devManifest.version), /^0\.2\.2/, 'the dev closure pins a 0.2.2-generation control package')
-  assert.equal(devManifest.exports?.['./list-agents'], undefined, 'the 0.2.2+ exports map drops ./list-agents (the issue #8 condition)')
-  assert.equal(Bridge.controlPackageExportsListAgents(devControlDir), false, 'probe says no legacy mount on the 0.2.2+ dev closure')
+  assert.match(String(devManifest.version), /^0\.[23]/, 'the dev closure pins a supported (0.2.2+ or 0.3.0) control package')
+  assert.equal(devManifest.exports?.['./list-agents'], undefined, 'the supported exports map drops ./list-agents (the issue #8 condition)')
+  assert.equal(Bridge.controlPackageExportsListAgents(devControlDir), false, 'probe says no legacy mount on the supported dev closure')
   console.log(`PASS probe on the pinned dev closure (${devManifest.version}): ./list-agents absent → no legacy mount`)
 
   // The floor tower, when its published closure is present locally: the map

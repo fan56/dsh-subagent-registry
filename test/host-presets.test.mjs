@@ -8,7 +8,9 @@ import { Context, Service } from '@deepseek-ai/cordis'
 import AgentRegistry from '@deepseek-ai/dsh-agent'
 import AgentLoop from '@deepseek-ai/dsh-agent-loop'
 import LlmRuntime, { LlmAdapter } from '@deepseek-ai/dsh-llm'
-import SessionStore, { SessionId } from '@deepseek-ai/dsh-session'
+import SessionStore from '@deepseek-ai/dsh-session-store'
+import PersistedSessionData from '@deepseek-ai/dsh-session-data-persisted'
+import { SessionId } from '@deepseek-ai/dsh-session'
 import Projection from '@deepseek-ai/dsh-session-projection'
 import Query from '@deepseek-ai/dsh-session-query'
 import SystemPrompt from '@deepseek-ai/dsh-system-prompt'
@@ -73,7 +75,7 @@ try {
   await writeFile(join(directory, 'worker.md'), '---\nname: worker\nmodel: smoke/child\ndeep: 0\n---\noriginal persona\n')
   await writeFile(join(directory, 'waiting.md'), '---\nname: waiting\nmodel: smoke/waiting\ndeep: 3\n---\nwaiting persona\n')
   await ctx.plugin(LlmRuntime)
-  await ctx.plugin(SessionStore)
+  await ctx.plugin(SessionStore); await ctx.plugin(PersistedSessionData)
   await ctx.plugin(Projection)
   await ctx.plugin(Query)
   await ctx.plugin(SystemPrompt)
@@ -82,7 +84,7 @@ try {
   await ctx.plugin(Tools)
   await ctx.plugin(AgentRegistry)
   await ctx.plugin(Persistence, { root: join(root, 'sessions') })
-  await ctx.plugin(AgentLoop, { agents: [] })
+  await ctx.plugin(AgentLoop)
   await ctx.plugin(Subagents)
   await ctx.plugin(Spawn, { providerName: 'spawn' })
   await ctx.plugin(Skills)

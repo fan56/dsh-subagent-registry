@@ -21,8 +21,8 @@ assert.equal(dshPeers.length, 15, 'all 15 published DSH peers must be declared')
 // previous rc, the alpha line and the next minor — under BOTH default
 // node-semver semantics and includePrerelease (no prerelease escape hatch
 // may widen the declared support matrix).
-const admitted = '0.2.2-rc.5'
-const rejected = ['0.2.2-rc.4', '0.2.3-alpha.2', '0.3.0']
+const admitted = '0.3.0-rc.1'
+const rejected = ['0.2.2-rc.5', '0.3.0-alpha.1', '0.4.0']
 const semantics = [
   ['default', {}],
   ['includePrerelease', { includePrerelease: true }],
@@ -37,11 +37,11 @@ for (const name of dshPeers) {
   }
 }
 
-// schemastery is pinned to the 3.19 line only; 3.18.5 is out of support.
+// schemastery is pinned to the 3.20 line only; 3.19 is out of support.
 const schemastery = '@deepseek-ai/schemastery'
 for (const [label, options] of semantics) {
-  assert(semver.satisfies('3.19.0', peers[schemastery], options), `schemastery peer must admit 3.19.0 with ${label} semantics`)
-  assert(!semver.satisfies('3.18.5', peers[schemastery], options), `schemastery peer must reject 3.18.5 with ${label} semantics`)
+  assert(semver.satisfies('3.20.0', peers[schemastery], options), `schemastery peer must admit 3.20.0 with ${label} semantics`)
+  assert(!semver.satisfies('3.19.0', peers[schemastery], options), `schemastery peer must reject 3.19.0 with ${label} semantics`)
 }
 
 // Every pinned devDependency that has a peer must agree with that peer, with
@@ -55,7 +55,7 @@ for (const [name, range] of Object.entries(peers)) {
     assert.equal(pinned, admitted, `${name} devDependency must be pinned to ${admitted}`)
   }
 }
-assert.equal(devDependencies[schemastery], '3.19.0', 'schemastery devDependency must stay on 3.19.0')
+assert.equal(devDependencies[schemastery], '3.20.0', 'schemastery devDependency must stay on 3.20.0')
 
 // Host-owned packages stay peer-only; the host closure supplies exactly one
 // copy. All peers are optional so npm/pnpm never materialize a second one.
@@ -64,4 +64,4 @@ for (const name of Object.keys(peers)) {
   assert.equal(peerMeta[name]?.optional, true, `${name} must be an optional peer`)
 }
 
-console.log(`package-compat: PASS — ${pkg.version}, 15 DSH peers admit only ${admitted} (reject rc.4 / 0.2.3-alpha.2 / 0.3.0), schemastery admits 3.19.0 only, devDeps agree, all peers optional`)
+console.log(`package-compat: PASS — ${pkg.version}, 15 DSH peers admit only ${admitted} (reject rc.4 / 0.2.3-alpha.2 / 0.3.0), schemastery admits 3.20.0 only, devDeps agree, all peers optional`)

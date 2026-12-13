@@ -20,7 +20,9 @@ import Loader, { EntryGroup } from '@deepseek-ai/cordis-plugin-loader'
 import AgentRegistry from '@deepseek-ai/dsh-agent'
 import AgentLoop from '@deepseek-ai/dsh-agent-loop'
 import LlmRuntime, { LlmAdapter, createUserMessage } from '@deepseek-ai/dsh-llm'
-import SessionStore, { SessionId } from '@deepseek-ai/dsh-session'
+import SessionStore from '@deepseek-ai/dsh-session-store'
+import PersistedSessionData from '@deepseek-ai/dsh-session-data-persisted'
+import { SessionId } from '@deepseek-ai/dsh-session'
 import SessionProjectionRegistry from '@deepseek-ai/dsh-session-projection'
 import SessionQueryEngine from '@deepseek-ai/dsh-session-query'
 import SystemPrompt from '@deepseek-ai/dsh-system-prompt'
@@ -161,18 +163,18 @@ ctx.on('session/event', (session, event) => {
 let disposeError
 try {
   await ctx.plugin(LlmRuntime)
-  await ctx.plugin(SessionStore)
+  await ctx.plugin(SessionStore); await ctx.plugin(PersistedSessionData)
   await ctx.plugin(SessionProjectionRegistry)
   await ctx.plugin(SessionQueryEngine)
   await ctx.plugin(SystemPrompt)
   await ctx.plugin(FsLocal)
   await ctx.plugin((await import('@deepseek-ai/dsh-working-directory')).default)
   await ctx.plugin(ToolRuntime)
-  await ctx.plugin(await import('@deepseek-ai/dsh-tool-executor-native'))
+  await ctx.plugin(await import('@deepseek-ai/dsh-tool-registry-native'))
   await ctx.plugin(AgentRegistry)
   const JsonlPersistenceModule = await import('@deepseek-ai/dsh-session-persistence-jsonl')
   await ctx.plugin(JsonlPersistenceModule.default ?? JsonlPersistenceModule, { root: join(root, 'sessions') })
-  await ctx.plugin(AgentLoop, { agents: [] })
+  await ctx.plugin(AgentLoop)
   // T0b V6/V6b: the host capacity probe needs subagent.maxActiveSubagents = 1
   // (default 8) so a single in-flight child fills the whole slot pool.
   await ctx.plugin(SubagentRuntime, { maxActiveSubagents: 1 })

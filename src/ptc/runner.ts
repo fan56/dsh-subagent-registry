@@ -83,6 +83,13 @@ export interface RunCollectors extends JevCollector, StoreCollector {}
  * runtime's diagnostic, then the captured logs — the self-correction
  * payload the host's CODE_RUN_FAILED contract promises.
  */
+
+/** rc.1 renamed PtcRunResult.logs to output[]; accept both shapes at the adapter boundary. */
+function runLogs(result: { output?: readonly unknown[]; logs?: readonly string[] }): string[] {
+  if (Array.isArray(result.output)) return result.output.map(o => typeof o === 'string' ? o : String((o as { text?: unknown }).text ?? ''))
+  return (result.logs ?? []).slice()
+}
+
 export function formatRunFailure(failure: PtcRunFailure, logs: readonly string[]): string {
   const logTail = logs.length > 0 ? `\n${logs.join('\n')}` : ''
   return `${failure.kind}: ${failure.message}${logTail}`
@@ -182,11 +189,11 @@ export async function runProgram(deps: CodemodeDeps, args: {
     })
     const result = await runtime.run(spec)
     if (result.error !== undefined) {
-      throw new CodeRunFailedError(formatRunFailure(result.error, result.output.map(out => typeof out === 'string' ? out : String((out as { text?: string }).text ?? ''))))
+      throw new CodeRunFailedError(formatRunFailure(result.error, runLogs(result)))
     }
     return {
       value: result.value ?? null,
-      logs: result.output.map(out => typeof out === 'string' ? out : String((out as { text?: string }).text ?? '')),
+      logs: runLogs(result),
       jevCalls: collectors.jevCalls,
       storeWrites: collectors.storeWrites,
     }

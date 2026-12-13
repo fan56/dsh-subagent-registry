@@ -168,7 +168,9 @@
     "react": "^18.3.1",
     "semver": "7.8.5",
     "typescript": "^5.9.0",
-    "@deepseek-ai/dsh-api-settings-controller": "0.3.0-rc.1"
+    "@deepseek-ai/dsh-api-settings-controller": "0.3.0-rc.1",
+    "@deepseek-ai/dsh-tool-registry-native": "0.3.0-rc.1",
+    "@deepseek-ai/dsh-session-data-persisted": "0.3.0-rc.1"
   },
   "dsh": {
     "bundle": {

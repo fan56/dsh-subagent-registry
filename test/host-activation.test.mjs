@@ -7,7 +7,9 @@ import { Context, Service } from '@deepseek-ai/cordis'
 import AgentRegistry from '@deepseek-ai/dsh-agent'
 import AgentLoop from '@deepseek-ai/dsh-agent-loop'
 import LlmRuntime, { LlmAdapter } from '@deepseek-ai/dsh-llm'
-import SessionStore, { SessionId } from '@deepseek-ai/dsh-session'
+import SessionStore from '@deepseek-ai/dsh-session-store'
+import PersistedSessionData from '@deepseek-ai/dsh-session-data-persisted'
+import { SessionId } from '@deepseek-ai/dsh-session'
 import SessionProjectionRegistry from '@deepseek-ai/dsh-session-projection'
 import SessionQueryEngine from '@deepseek-ai/dsh-session-query'
 import SystemPrompt from '@deepseek-ai/dsh-system-prompt'
@@ -83,7 +85,7 @@ try {
   await mkdir(agentsDir)
   await writeFile(join(agentsDir, 'worker.md'), '---\nname: worker\nmodel: smoke/child\nthinking: high\ndeep: 0\n---\nFollow the task.\n')
   await ctx.plugin(LlmRuntime)
-  await ctx.plugin(SessionStore)
+  await ctx.plugin(SessionStore); await ctx.plugin(PersistedSessionData)
   await ctx.plugin(SessionProjectionRegistry)
   await ctx.plugin(SessionQueryEngine)
   await ctx.plugin(SystemPrompt)
@@ -91,10 +93,10 @@ try {
   if (process.env.DSH_TEST_HOST_VERSION !== '0.2.0-rc.2') await ctx.plugin((await import('@deepseek-ai/dsh-working-directory')).default)
   await ctx.plugin(ToolRuntime)
   // 0.2.2+ moved tool execution into a plugin mounted beside ToolRuntime.
-  if (modernHost) await ctx.plugin((await import('@deepseek-ai/dsh-tool-executor-native')))
+  if (modernHost) await ctx.plugin((await import('@deepseek-ai/dsh-tool-registry-native')))
   await ctx.plugin(AgentRegistry)
   await ctx.plugin(JsonlSessionPersistence, { root: join(root, 'sessions') })
-  await ctx.plugin(AgentLoop, { agents: [] })
+  await ctx.plugin(AgentLoop)
   await ctx.plugin(SubagentRuntime)
   await ctx.plugin(Spawn, { providerName: 'spawn' })
   ctx.llm.registerAdapter(['smoke'], adapter)
@@ -132,8 +134,8 @@ try {
   await ctx.plugin(PtcPresentation)
   let restorePtc
   if (modernHost) {
-    const NativeExecutor = await import('@deepseek-ai/dsh-tool-executor-native')
-    const PtcExecutor = await import('@deepseek-ai/dsh-tool-executor-ptc')
+    const NativeExecutor = await import('@deepseek-ai/dsh-tool-registry-native')
+    const PtcExecutor = await import('@deepseek-ai/dsh-tool-registry-ptc')
     const ptcPlugin = await parent.ctx.plugin(PtcExecutor, {})
     restorePtc = async () => {
       await ptcPlugin.dispose()
