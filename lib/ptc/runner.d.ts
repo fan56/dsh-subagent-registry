@@ -64,11 +64,6 @@ export interface CodemodeDeps {
 /** Aggregate spend/state metadata one run reports back. */
 export interface RunCollectors extends JevCollector, StoreCollector {
 }
-/**
- * The failure text fed to the model on a failed run: the failure kind, the
- * runtime's diagnostic, then the captured logs — the self-correction
- * payload the host's CODE_RUN_FAILED contract promises.
- */
 export declare function formatRunFailure(failure: PtcRunFailure, logs: readonly string[]): string;
 /** Assemble the per-call binding pair: jev (decision calls) + store (state). */
 export declare function buildBindings(deps: CodemodeDeps, signal: AbortSignal, collectors: RunCollectors, session: Parameters<typeof createStoreBinding>[0]): PtcBindingNamespace[];

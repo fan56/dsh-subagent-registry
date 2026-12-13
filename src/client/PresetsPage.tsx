@@ -1,6 +1,6 @@
 import { useEffect, useId, useRef, useState, useSyncExternalStore, type ReactNode } from 'react'
 import { Button, Input, Modal } from '@deepseek-ai/dsh-client-ui-primitives'
-import type { ModelCatalogModel, ModelProviderGroup } from '@deepseek-ai/dsh-api-session-controller/types'
+import type { ModelCatalogModel, ModelProviderGroup } from '@deepseek-ai/dsh-api-settings-controller/types'
 import type { BuiltinMemberRow, PresetKey, PresetList, SwitchPatch } from '../preset-contract.ts'
 import { isDirty, type PresetsController } from './presets-state.ts'
 import { AgentSwitchStrip, EMPTY_AGENT_SWITCH_VIEW } from './AgentSwitchStrip.tsx'
@@ -199,7 +199,7 @@ export function PresetsPage({ controller }: PresetsPageProps) {
   const defaultModelLabel = defaultModelSelection ? t.inheritDefaultRoute(`${defaultModelSelection.provider}/${defaultModelSelection.model}`) : t.inheritDefault
   const currentModel = draft?.fields[key_of('model')] ?? ''
   function key_of(k: PresetKey): PresetKey { return k }
-  const isModelInCatalog = currentModel === '' || catalogGroups.some(g => g.models.some(m => `${g.id}/${m.id}` === currentModel))
+  const isModelInCatalog = currentModel === '' || catalogGroups.some(g => g.models.some((m: { id: string }) => `${g.id}/${m.id}` === currentModel))
 
   const onModelChange = (nextModel: string) => {
     controller.field('model', nextModel)
@@ -218,7 +218,7 @@ export function PresetsPage({ controller }: PresetsPageProps) {
       const efforts = targetModelObj.reasoning?.efforts ?? []
       if (efforts.length === 0) {
         if (draft?.fields.thinking) controller.field('thinking', '')
-      } else if (draft?.fields.thinking && !efforts.some(e => e.id === draft.fields.thinking)) {
+      } else if (draft?.fields.thinking && !efforts.some((e: { id: string; name?: string }) => e.id === draft.fields.thinking)) {
         controller.field('thinking', '')
       }
     }
@@ -246,7 +246,7 @@ export function PresetsPage({ controller }: PresetsPageProps) {
       const defaultEffortNote = reasoning.defaultEffort ? ` (${reasoning.defaultEffort})` : ''
       thinkingOptions = [
         ['', t.inheritDefaultWithNote(defaultEffortNote)],
-        ...reasoning.efforts.map(e => [
+        ...reasoning.efforts.map((e: { id: string; name?: string }) => [
           e.id,
           e.name && e.name.toLowerCase() !== e.id.toLowerCase() ? `${e.name} (${e.id})` : e.id,
         ] as [string, string]),
@@ -254,7 +254,7 @@ export function PresetsPage({ controller }: PresetsPageProps) {
       if (draft?.fields.thinking && !thinkingOptions.some(([val]) => val === draft.fields.thinking)) {
         thinkingOptions.push([draft.fields.thinking, t.thinkingUnlisted(draft.fields.thinking)])
       }
-      thinkingHint = t.thinkingHintEfforts(reasoning.efforts.map(e => e.id).join(' / '))
+      thinkingHint = t.thinkingHintEfforts(reasoning.efforts.map((e: { id: string; name?: string }) => e.id).join(' / '))
     } else {
       thinkingOptions = [['', t.thinkingUnsupportedOption]]
       if (draft?.fields.thinking) {
@@ -571,7 +571,7 @@ export function PresetsPage({ controller }: PresetsPageProps) {
               <option value="">{defaultModelLabel}</option>
               {catalogGroups.map(group => (
                 <optgroup key={group.id} label={group.name}>
-                  {group.models.map(m => (
+                  {group.models.map((m: { id: string; name?: string }) => (
                     <option key={`${group.id}/${m.id}`} value={`${group.id}/${m.id}`}>
                       {m.name} ({group.id}/{m.id})
                     </option>
@@ -589,7 +589,7 @@ export function PresetsPage({ controller }: PresetsPageProps) {
           )}
           {state.catalogStatus === 'loading' && <p className={styles.hint} role="status">{t.loadingCatalog}</p>}
           {state.catalogError && <div className={styles.catalogError} role="status"><p className={styles.errorText}>{t.catalogError(state.catalogError)}</p><p className={styles.hint}>{t.catalogErrorHint}</p><Button type="button" className={styles.action} disabled={busy || state.catalogStatus === 'loading'} onClick={() => { void controller.loadModels() }}>{t.retryCatalog}</Button></div>}
-          {state.catalog?.failures.map(item => <p className={styles.errorText} key={item.id}>{t.catalogFailure(item.name, item.message)}</p>)}
+          {state.catalog?.failures.map((item: { id: string; name: string; message: string }) => <p className={styles.errorText} key={item.id}>{t.catalogFailure(item.name, item.message)}</p>)}
           {select('thinking', thinkingHint, thinkingOptions, thinkingDisabled)}
           {field('body', t.bodyHint, <textarea {...common('body')} className={`${styles.control} ${styles.body}`} value={draft.body} onChange={event => controller.text('body', event.target.value)} />)}
           <details className={styles.advanced} open={draft.advanced} onToggle={event => controller.advanced(event.currentTarget.open)}>

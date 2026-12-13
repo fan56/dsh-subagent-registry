@@ -140,6 +140,7 @@ runInNewContext(js, { module, exports: module.exports, __PRESETS_CSS__: css, __A
   throw new Error(`Unexpected bundled dependency ${id}`)
 } })
 assert.ok(module.exports.inject.includes('remote.subagents'), 'inject must declare remote.subagents so the web stop path can reach interruptByUser')
+assert.ok(module.exports.inject.includes('remote.models'), 'inject must declare remote.models for the rc.1 model catalog')
 const registrations = new Map()
 const cleanups = []
 const navigation = []
@@ -156,8 +157,10 @@ const clientCtx = {
   },
   connection: { rpc: { async call(channel, endpoint, payload) { assert.equal(channel, '/api'); if (endpoint === 'subagent-presets/save') return { ok: true, value: { ok: false, code: 'invalid_id', field: 'id', error: 'Unsafe name' } }; assert.equal(endpoint, 'subagent-presets/list'); assert.equal(payload, null); return { ok: true, value: { ok: true, value: listLanguage ? { ...list, language: listLanguage } : list } } } } },
   remote: {
-    session: {
-      async modelCatalog() {
+    // rc.1: the Host-generation catalog is the `models` namespace of
+    // @deepseek-ai/dsh-api-settings-controller (`models/catalog`).
+    models: {
+      async catalog() {
         return {
           ok: true,
           value: {
@@ -221,7 +224,7 @@ assert.equal(styleNodes[0].textContent, css)
 assert.equal(styleNodes[1].textContent, '')
 assert.equal(styleNodes[2].textContent, '', 'settings tab carries its own scoped style chunk')
 assert.equal(styleNodes[3].textContent, '', 'subagent widget carries its own scoped style chunk')
-assert.ok(registrations.has('settings.plugins.tab:dsh-subagent-registry'), 'settings tab is always registered')
+assert.ok(registrations.has('settings.section:dsh-subagent-registry'), 'settings tab is always registered')
 const main = registrations.get('main:subagent-presets')
 const sidebar = registrations.get('sidebar.panellist:subagent-presets')
 const agyMain = registrations.get('main:subagent-agy')
@@ -902,7 +905,7 @@ console.log('Live conditional sidebar registration checks passed (tab toggling, 
   await live.ready()
   assert.equal(live.registrations.has('main:subagent-presets'), true, 'no configForms must not block the main panel')
   assert.equal(live.registrations.has('sidebar.panellist:subagent-presets'), true, 'no configForms must not block the sidebar')
-  assert.equal(live.registrations.has('settings.plugins.tab:dsh-subagent-registry'), false, 'no settings tab without configForms')
+  assert.equal(live.registrations.has('settings.section:dsh-subagent-registry'), false, 'no settings tab without configForms')
   live.dispose()
   console.log('PASS optional settings: hosts without configForms keep both main panels')
 }
@@ -917,10 +920,10 @@ console.log('Live conditional sidebar registration checks passed (tab toggling, 
   await new Promise(resolve => setImmediate(resolve))
   assert.equal(live.listCalls(), before + 1, 'a settings write triggers an immediate list re-read')
   assert.equal(live.injected().showPresets, false, 'sidebar follows the settings toggle without a poll tick')
-  assert.equal(live.registrations.has('settings.plugins.tab:dsh-subagent-registry'), true)
+  assert.equal(live.registrations.has('settings.section:dsh-subagent-registry'), true)
   // Bound accessors must be stable across slot re-injection (useSyncExternalStore).
-  const face = live.registrations.get('settings.plugins.tab:dsh-subagent-registry').options.inject()
-  const again = live.registrations.get('settings.plugins.tab:dsh-subagent-registry').options.inject()
+  const face = live.registrations.get('settings.section:dsh-subagent-registry').options.inject()
+  const again = live.registrations.get('settings.section:dsh-subagent-registry').options.inject()
   assert.equal(again.subscribe, face.subscribe, 'subscribe identity stays stable')
   assert.equal(again.getSnapshot, face.getSnapshot, 'getSnapshot identity stays stable')
   assert.equal(again.set, face.set, 'set identity stays stable')

@@ -9,7 +9,9 @@ import { Context } from '@deepseek-ai/cordis'
 import AgentRegistry from '@deepseek-ai/dsh-agent'
 import AgentLoop from '@deepseek-ai/dsh-agent-loop'
 import LlmRuntime, { LlmAdapter } from '@deepseek-ai/dsh-llm'
-import SessionStore, { SessionId } from '@deepseek-ai/dsh-session'
+import SessionStore from '@deepseek-ai/dsh-session-store'
+import PersistedSessionData from '@deepseek-ai/dsh-session-data-persisted'
+import { SessionId } from '@deepseek-ai/dsh-session'
 import SessionProjectionRegistry from '@deepseek-ai/dsh-session-projection'
 import SessionQueryEngine from '@deepseek-ai/dsh-session-query'
 import SystemPrompt from '@deepseek-ai/dsh-system-prompt'
@@ -24,7 +26,14 @@ import { scopeOf } from '@deepseek-ai/dsh-scope'
 import * as Registry from '../lib/index.js'
 
 const hostVersion = process.env.DSH_TEST_HOST_VERSION ?? ''
-const modernHost = hostVersion === '' || Number(/^0\.2\.(\d+)/.exec(hostVersion)?.[1] ?? 0) >= 2
+const hostSemver = /^(\d+)\.(\d+)\.(\d+)/.exec(hostVersion)
+const modernHost = hostVersion === '' || (
+  hostSemver !== null && (
+    Number(hostSemver[1]) > 0
+    || Number(hostSemver[2]) > 2
+    || (Number(hostSemver[2]) === 2 && Number(hostSemver[3]) >= 2)
+  )
+)
 const SPAWN_NAMES = ['subagent', 'subagent_fork', 'subagent_codex', 'subagent_claude_code', 'workflow', 'ralph', 'use_agent']
 const deferred = () => Promise.withResolvers()
 const ctx = new Context()
@@ -77,13 +86,13 @@ const assertGone = async () => {
 try {
   const agentsDir = join(root, 'agents'); await mkdir(agentsDir)
   await writeFile(join(agentsDir, 'worker.md'), '---\nname: worker\nmodel: probe/worker\nthinking: high\ndeep: 3\n---\nWorker persona retained\n')
-  for (const Plugin of [LlmRuntime, SessionStore, SessionProjectionRegistry, SessionQueryEngine, SystemPrompt, FsLocal]) await ctx.plugin(Plugin)
+  for (const Plugin of [LlmRuntime, SessionStore, PersistedSessionData, SessionProjectionRegistry, SessionQueryEngine, SystemPrompt, FsLocal]) await ctx.plugin(Plugin)
   if (hostVersion !== '0.2.0-rc.2') await ctx.plugin((await import('@deepseek-ai/dsh-working-directory')).default)
   await ctx.plugin(ToolRuntime)
-  if (modernHost) await ctx.plugin((await import('@deepseek-ai/dsh-tool-executor-native')))
+  if (modernHost) await ctx.plugin((await import('@deepseek-ai/dsh-tool-registry-native')))
   await ctx.plugin(AgentRegistry)
   await ctx.plugin(JsonlSessionPersistence, { root: join(root, 'sessions') })
-  await ctx.plugin(AgentLoop, { agents: [] }); await ctx.plugin(SubagentRuntime)
+  await ctx.plugin(AgentLoop); await ctx.plugin(SubagentRuntime)
   await ctx.plugin(Spawn, { providerName: 'spawn' }); await ctx.plugin(SkillRegistry)
   ctx.llm.registerAdapter(['probe'], adapter)
   await ctx.plugin(Registry, { agentsDir, provider: 'spawn', toolName: 'use_agent', askToolName: 'ask_agent' })

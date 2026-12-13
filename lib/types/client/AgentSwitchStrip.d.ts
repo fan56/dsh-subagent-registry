@@ -1,4 +1,4 @@
-import type { ModelCatalog } from '@deepseek-ai/dsh-api-session-controller/types';
+import type { ModelCatalog } from '@deepseek-ai/dsh-api-settings-controller/types';
 import type { BuiltinMemberRow, Language, SwitchPatch } from '../preset-contract.ts';
 import { type AgentSwitchView } from './presets-state.ts';
 /** Safe view for rows the controller has not seen yet. */

@@ -22,7 +22,7 @@ for (const name of ['alpha', 'beta', 'gamma']) {
 function fakeExec() {
   return {
     signal: new AbortController().signal,
-    agent: { id: 'parent-1', options: {}, session: { header: {} } },
+    agent: { id: 'parent-1', options: {}, session: { header: {} , model: { current: () => ({}) } } },
   }
 }
 

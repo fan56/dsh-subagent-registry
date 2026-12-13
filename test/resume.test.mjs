@@ -518,6 +518,9 @@ function fakeResumeBackend(prior, scriptTurn, { whenIdle = async () => {}, paren
 const DRIVE_PARENT = {
   id: 'session-parent',
   options: { provider: 'parent-prov', model: 'parent-model' },
+  // rc.1: dsh-subagent's delegation seam reads parent.model.current(); the old
+  // parent.options-only double is insufficient.
+  model: { current: () => ({ provider: 'parent-prov', model: 'parent-model' }) },
   session: { header: { delegationDepth: 0 }, requestHeader: () => undefined },
 }
 

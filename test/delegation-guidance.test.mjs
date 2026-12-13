@@ -126,4 +126,74 @@ const BACKTICK_LIST = 'Start independent delegations with `subagent` or `subagen
   console.log('PASS hidden subagent_fork suppresses fork hint')
 }
 
+// --- rc.1 registered() seam: restriction-aware presence beats names().known ---
+
+function makeRegisteredHarness(values = {}, visible = [ROSTER, 'subagent', 'subagent_fork', ASK]) {
+  let handler
+  const dispatch = { name: ROSTER }
+  // By default the dispatch name resolves to the exact dispatch definition the
+  // plugin registered; a test may pass a different value for ROSTER to model a
+  // shadowed definition.
+  const registered = { [ROSTER]: dispatch, subagent: { name: 'subagent' }, subagent_fork: { name: 'subagent_fork' }, [ASK]: { name: ASK }, ...values }
+  const ctx = {
+    on(event, listener) {
+      assert.equal(event, 'system-prompt/assemble')
+      handler = listener
+      return () => { handler = undefined }
+    },
+    tools: {
+      schemas: () => visible.map(name => ({ name })),
+      get: name => registered[name],
+      registered: name => registered[name],
+    },
+  }
+  const dispose = registerDelegationGuidance(ctx, dispatch, ASK)
+  assert.ok(handler, 'guidance listener registered')
+  return {
+    dispose,
+    async assemble(sections) {
+      const assembly = { sections, tools: [], contexts: [], variables: {} }
+      return handler(assembly, { scope: {} }, async () => assembly)
+    },
+  }
+}
+
+{
+  // ask_agent is listed in schemas/known but restricted away: registered()
+  // returns undefined for it, so its follow-up line must be dropped.
+  const { dispose, assemble } = makeRegisteredHarness({ [ASK]: undefined })
+  const result = await assemble([{ name: 'tool:subagent', text: BACKTICK_LIST }])
+  const guidance = result.sections.find(section => section.text.startsWith('When delegating,'))
+  assert.ok(guidance)
+  assert.match(guidance.text, /Use `subagent_fork` only/, 'fork stays present via registered()')
+  assert.doesNotMatch(guidance.text, /Use `ask_agent`/, 'denied ask_agent is absent even though schemas list it')
+  dispose()
+  console.log('PASS rc.1 registered() hides a restricted ask_agent despite schemas/known')
+}
+
+{
+  // registered() is authoritative: no schemas at all, but the dispatch and ask
+  // registrations resolve, so the guidance section is still injected. Fork is
+  // restricted away here, so its hint must be dropped.
+  const { dispose, assemble } = makeRegisteredHarness({ subagent_fork: undefined }, [])
+  const result = await assemble([{ name: 'tool:subagent', text: BACKTICK_LIST }])
+  const guidance = result.sections.find(section => section.text.startsWith('When delegating,'))
+  assert.ok(guidance, 'guidance injected from registered() alone')
+  assert.match(guidance.text, /Use `ask_agent`/)
+  assert.doesNotMatch(guidance.text, /Use `subagent_fork` only/, 'fork absent when registered() has no fork')
+  dispose()
+  console.log('PASS rc.1 registered() is authoritative without visible schemas')
+}
+
+{
+  // A shadowed dispatch definition must receive no registry guidance.
+  const shadow = { name: ROSTER, description: 'Another definition.' }
+  const { dispose, assemble } = makeRegisteredHarness({ [ROSTER]: shadow })
+  const original = [{ name: 'tool:subagent', text: BACKTICK_LIST }]
+  const result = await assemble(original)
+  assert.deepEqual(result.sections, original, 'shadowed dispatch leaves the native section untouched')
+  dispose()
+  console.log('PASS rc.1 shadowed dispatch via registered() gets no guidance')
+}
+
 console.log('\nAll assertions passed.')

@@ -7,7 +7,9 @@ import { Context, Service } from '@deepseek-ai/cordis'
 import AgentRegistry from '@deepseek-ai/dsh-agent'
 import AgentLoop from '@deepseek-ai/dsh-agent-loop'
 import LlmRuntime, { LlmAdapter } from '@deepseek-ai/dsh-llm'
-import SessionStore, { SessionId } from '@deepseek-ai/dsh-session'
+import SessionStore from '@deepseek-ai/dsh-session-store'
+import PersistedSessionData from '@deepseek-ai/dsh-session-data-persisted'
+import { SessionId } from '@deepseek-ai/dsh-session'
 import SessionProjectionRegistry from '@deepseek-ai/dsh-session-projection'
 import SessionQueryEngine from '@deepseek-ai/dsh-session-query'
 import SystemPrompt from '@deepseek-ai/dsh-system-prompt'
@@ -30,7 +32,14 @@ import { foregroundLabel } from '../lib/resume.js'
 // 0.2.0/0.2.1 closures predate them and must never import them. An unset
 // version selects the pinned dev closure, which is on the 0.2.2 line.
 const hostVersion = process.env.DSH_TEST_HOST_VERSION ?? ''
-const modernHost = hostVersion === '' || Number(/^0\.2\.(\d+)/.exec(hostVersion)?.[1] ?? 0) >= 2
+const hostSemver = /^(\d+)\.(\d+)\.(\d+)/.exec(hostVersion)
+const modernHost = hostVersion === '' || (
+  hostSemver !== null && (
+    Number(hostSemver[1]) > 0
+    || Number(hostSemver[2]) > 2
+    || (Number(hostSemver[2]) === 2 && Number(hostSemver[3]) >= 2)
+  )
+)
 const SPAWN_NAMES = ['subagent', 'subagent_fork', 'subagent_codex', 'subagent_claude_code', 'workflow', 'ralph', 'use_agent']
 const assertLeafSurface = (names, path) => {
   for (const name of SPAWN_NAMES) {
@@ -83,7 +92,7 @@ try {
   await mkdir(agentsDir)
   await writeFile(join(agentsDir, 'worker.md'), '---\nname: worker\nmodel: smoke/child\nthinking: high\ndeep: 0\n---\nFollow the task.\n')
   await ctx.plugin(LlmRuntime)
-  await ctx.plugin(SessionStore)
+  await ctx.plugin(SessionStore); await ctx.plugin(PersistedSessionData)
   await ctx.plugin(SessionProjectionRegistry)
   await ctx.plugin(SessionQueryEngine)
   await ctx.plugin(SystemPrompt)
@@ -91,10 +100,10 @@ try {
   if (process.env.DSH_TEST_HOST_VERSION !== '0.2.0-rc.2') await ctx.plugin((await import('@deepseek-ai/dsh-working-directory')).default)
   await ctx.plugin(ToolRuntime)
   // 0.2.2+ moved tool execution into a plugin mounted beside ToolRuntime.
-  if (modernHost) await ctx.plugin((await import('@deepseek-ai/dsh-tool-executor-native')))
+  if (modernHost) await ctx.plugin((await import('@deepseek-ai/dsh-tool-registry-native')))
   await ctx.plugin(AgentRegistry)
   await ctx.plugin(JsonlSessionPersistence, { root: join(root, 'sessions') })
-  await ctx.plugin(AgentLoop, { agents: [] })
+  await ctx.plugin(AgentLoop)
   await ctx.plugin(SubagentRuntime)
   await ctx.plugin(Spawn, { providerName: 'spawn' })
   ctx.llm.registerAdapter(['smoke'], adapter)
@@ -105,6 +114,14 @@ try {
   const parent = await ctx.agentLoop.create(SessionId('registry-smoke-parent'), { provider: 'smoke', model: 'parent' })
   const scope = scopeOf(parent.ctx)
   const assemble = () => ctx.systemPrompt.assemble({ scope })
+  // rc.1 rebuilds the `systemUpdates` callback on every assembly; compare the
+  // rest of the assembly by value and that callback by type.
+  const sameAssembly = (a, b, message) => {
+    assert.equal(typeof a.systemUpdates, typeof b.systemUpdates, message)
+    const { systemUpdates: _a, ...restA } = a
+    const { systemUpdates: _b, ...restB } = b
+    assert.deepEqual(restA, restB, message)
+  }
   const textOfAssembly = assembly => assembly.sections.map(section => section.text).join('\n')
   const baseline = await assemble()
   const registry = await ctx.plugin(Registry, { agentsDir, provider: 'spawn', toolName: 'use_agent', askToolName: 'ask_agent' })
@@ -132,15 +149,15 @@ try {
   await ctx.plugin(PtcPresentation)
   let restorePtc
   if (modernHost) {
-    const NativeExecutor = await import('@deepseek-ai/dsh-tool-executor-native')
-    const PtcExecutor = await import('@deepseek-ai/dsh-tool-executor-ptc')
+    const NativeExecutor = await import('@deepseek-ai/dsh-tool-registry-native')
+    const PtcExecutor = await import('@deepseek-ai/dsh-tool-registry-ptc')
     const ptcPlugin = await parent.ctx.plugin(PtcExecutor, {})
     restorePtc = async () => {
       await ptcPlugin.dispose()
-      // Unloading a scoped executor leaves that scope with no selection
+      // Unloading a scoped root leaves that scope with no selection
       // instead of falling back to the root; reinstall the native one so the
       // assertions below still exercise the default presentation path.
-      await parent.ctx.tools.setExecutor(new NativeExecutor.NativeToolExecutor(parent.ctx))
+      await parent.ctx.tools.setRoot(new NativeExecutor.NativeToolRegistry())
     }
   } else {
     restorePtc = parent.ctx.tools.presentAs('ptc')
@@ -267,17 +284,23 @@ try {
   await assert.rejects(canceled, /cancel|abort/)
 
   adapter.script.push({ error: 'HOST_DIAGNOSTIC_TEST' })
-  await assert.rejects(call({ fresh: true }), /HOST_DIAGNOSTIC_TEST/)
+  // rc.1's activation result deliberately omits the raw model error message
+  // (which may carry a response body) and reports a generic code-only
+  // diagnostic instead. The run must still reject with a child diagnostic;
+  // on older hosts the verbatim adapter message remains present.
+  await assert.rejects(call({ fresh: true }), modernHost
+    ? /subagent run failed[\s\S]*Child diagnostic:/
+    : /HOST_DIAGNOSTIC_TEST/)
   assert.equal(adapter.script.length, 0)
   await registry.dispose()
-  assert.deepEqual(await assemble(), baseline, 'unmount restores the entire native assembly')
+  sameAssembly(await assemble(), baseline, 'unmount restores the entire native assembly')
   const renamed = await ctx.plugin(Registry, { agentsDir, provider: 'spawn', toolName: 'delegate_custom', askToolName: 'follow_custom' })
   const renamedText = textOfAssembly(await assemble())
   assert.match(renamedText, /from the `delegate_custom`/)
   assert.match(renamedText, /Use `follow_custom`/)
   assert.doesNotMatch(renamedText, /`use_agent`|`ask_agent`/)
   await renamed.dispose()
-  assert.deepEqual(await assemble(), baseline)
+  sameAssembly(await assemble(), baseline)
   const scoped = await parent.ctx.plugin(Registry, { agentsDir, provider: 'spawn', toolName: 'scoped_custom', askToolName: 'scoped_ask' })
   assert.match(textOfAssembly(await assemble()), /from the `scoped_custom`/)
   assert.doesNotMatch(textOfAssembly(await ctx.systemPrompt.assemble()), /scoped_custom/)
@@ -285,7 +308,7 @@ try {
   const scopedResult = await ctx.tools.get('scoped_custom', scope).execute({ agent: 'worker', prompt: 'scoped leaf task', fresh: true }, { agent: parent, signal })
   assert.equal(textOf(scopedResult), 'SCOPED_FG_OK', 'scoped leaf dispatch must also filter its own tool')
   await scoped.dispose()
-  assert.deepEqual(await assemble(), baseline)
+  sameAssembly(await assemble(), baseline)
   console.log('host-activation: PASS — plugin mount, English guidance, native schemas, visibility, renamed tools, unmount, foreground/background, cold resume, ask, cancellation, persisted errors')
 } finally {
   parentJoin?.dispose()

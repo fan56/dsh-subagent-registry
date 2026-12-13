@@ -12,7 +12,7 @@ import { Config } from '../lib/index.js'
 
 const DIR = mkdtempSync(join(tmpdir(), 'acp-routing-'))
 
-const parent = () => ({ id: 'root-1', options: {}, session: { header: {} }, ctx: {} })
+const parent = () => ({ id: 'root-1', options: {}, session: { header: {} , model: { current: () => ({}) } }, ctx: {} })
 const exec = () => ({ signal: new AbortController().signal, agent: parent() })
 
 function config(overrides = {}) {
@@ -94,7 +94,7 @@ function fakeActivation({ result, onDispose } = {}) {
 // --- nested caller refused before any host call -----------------------------
 
 {
-  const nested = { id: 'child-1', options: {}, session: { header: { parentSession: 'root-1' } }, ctx: {} }
+  const nested = { id: 'child-1', options: {}, session: { header: { parentSession: 'root-1' } , model: { current: () => ({}) } }, ctx: {} }
   const ctx = { subagents: { startActivation: async () => { throw new Error('should not reach the host') } } }
   await assert.rejects(
     () => activateExternal(ctx, 'registry-acp', 'agy', [], new AbortController().signal, 'caller', nested),

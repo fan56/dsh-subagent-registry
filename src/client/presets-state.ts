@@ -3,7 +3,7 @@ import {
   type SwitchPatch, type SwitchSetEffective, type SwitchSetReply,
 } from '../preset-contract.ts'
 import { stringsFor } from './strings.ts'
-import type { ModelCatalog } from '@deepseek-ai/dsh-api-session-controller/types'
+import type { ModelCatalog } from '@deepseek-ai/dsh-api-settings-controller/types'
 
 export type DraftMode = 'create' | 'copy' | 'edit' | 'repair'
 export interface Draft {

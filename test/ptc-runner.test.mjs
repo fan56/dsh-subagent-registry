@@ -11,7 +11,7 @@ import assert from 'node:assert/strict'
 const { createCodemodeTool, runProgram, formatRunFailure, CODEMODE_TOOL_NAME, DEFAULT_RUN_TIMEOUT_MS, CodeRunFailedError: Crf } =
   await import('../lib/ptc/runner.js')
 // RUN_CODE_NAME stays a host import; CodeRunFailedError moved out of dsh-tools
-// in 0.2.2-rc.1 (now dsh-tool-executor-ptc) and the lib exports its own
+// in 0.2.2-rc.1 (now dsh-tool-registry-ptc) and the lib exports its own
 // canonical-shape subclass, so the instanceof target comes from lib.
 const { RUN_CODE_NAME } = await import('@deepseek-ai/dsh-tools')
 

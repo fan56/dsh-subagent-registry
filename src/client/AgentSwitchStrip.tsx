@@ -1,5 +1,5 @@
 import { useState, type ReactNode } from 'react'
-import type { ModelCatalog } from '@deepseek-ai/dsh-api-session-controller/types'
+import type { ModelCatalog } from '@deepseek-ai/dsh-api-settings-controller/types'
 import type { BuiltinMemberRow, Language, SwitchPatch } from '../preset-contract.ts'
 import { switchDisableRules, type AgentSwitchView, type ClientSwitchKey } from './presets-state.ts'
 import { stringsFor } from './strings.ts'
