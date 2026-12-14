@@ -1,19 +1,17 @@
 # Weekly install-integration e2e: the assertions in
 # e2e/podman-install/entry.sh run BARE on the runner (no podman needed on
 # Linux — the Containerfile is only the purification chamber for local mac
-# runs). This is the rolling gate for the #2 packaging class: a published
-# tarball whose postinstall target goes missing, a closure linker that starts
-# running in consumer trees, or a host that stops composing/booting the
-# released plugins all turn this red without anyone re-running anything.
+# runs). This is the packaging-class gate: a published tarball whose
+# postinstall target goes missing, a closure linker that starts running in
+# consumer trees, or a host that stops composing/booting the released plugins
+# all turn this red without anyone re-running anything.
 #
 # Plugin versions resolve LIVE from the official registry at run time (with
 # fix-version floors), so the suite always tests what users install today.
-# The dsh HOST also resolves LIVE again: 2026-11-05 restored the rolling
-# next-or-latest (prerelease-aware) resolution after the 0.2.2-rc.1
-# adaptation landed — the 2026-11-04 incident pin had suspended it while the
-# wave was incomplete (dsh-plan-mode@0.2.2-rc.1 404) and the source still
-# spoke the 0.2.1-rc.5 surface. See the install step below and CHANGELOG
-# "Unreleased".
+# The dsh HOST, however, is pinned to the supported version as an explicit
+# constant (see SUPPORTED below) — rolling is retired (2026-12-12). A separate
+# non-blocking Canary workflow reports newer upstream dist-tags; raising the
+# pin must land in the same PR that adapts the source to the new host closure.
 name: e2e install
 
 on:
@@ -44,41 +42,19 @@ jobs:
         with:
           node-version: 24.22.3
 
-      - name: Install the dsh CLI (rolling next-or-latest, prerelease-aware)
+      - name: Install dsh CLI (pinned supported host closure)
         run: |
-          # Restored 2026-11-05 from this file's git history (the 2026-11-04
-          # incident pin had suspended the rolling resolution while the 0.2.2
-          # wave was incomplete and the source un-adapted — CHANGELOG
-          # "Unreleased"). Prerelease-aware node compare, NOT sort -V.
-          S="$(npm view @deepseek-ai/dsh@latest version --registry=https://registry.npmjs.org)"
-          R="$(npm view @deepseek-ai/dsh@next version --registry=https://registry.npmjs.org 2>/dev/null || true)"
-          V="$(STABLE="$S" RC="$R" node -e '
-            const cmp = (x, y) => {
-              const parse = (v) => { const [core, pre] = v.split("-"); const c = core.split(".").map(Number); while (c.length < 3) c.push(0); return { c, pre } }
-              const A = parse(x), B = parse(y)
-              for (let i = 0; i < 3; i++) if (A.c[i] !== B.c[i]) return A.c[i] - B.c[i]
-              if ((A.pre === undefined) !== (B.pre === undefined)) return A.pre === undefined ? 1 : -1
-              const pa = String(A.pre ?? "").split("."), pb = String(B.pre ?? "").split(".")
-              // rc segments compare NUMERICALLY per dot segment (rc.10 > rc.2 —
-              // a string compare lets the OLDER rc win), numeric identifiers
-              // sort below alphanumeric ones (semver), shorter list loses.
-              for (let i = 0; i < Math.max(pa.length, pb.length); i++) {
-                const x = pa[i], y = pb[i]
-                if (x === undefined) return -1
-                if (y === undefined) return 1
-                const xn = /^\d+$/.test(x), yn = /^\d+$/.test(y)
-                if (xn !== yn) return xn ? -1 : 1
-                if (xn) { if (Number(x) !== Number(y)) return Number(x) > Number(y) ? 1 : -1 }
-                else if (x !== y) return x > y ? 1 : -1
-              }
-              return 0
-            }
-            const s = process.env.STABLE || "", r = process.env.RC || ""
-            if (!s && !r) { console.error("cannot resolve @deepseek-ai/dsh"); process.exit(1) }
-            console.log(!s ? r : !r ? s : (cmp(s, r) >= 0 ? s : r))
-          ')"
-          echo "host dsh: $V (latest=$S, next=$R)"
-          npm install -g --no-fund --no-audit "@deepseek-ai/dsh@$V"
+          # The supported dsh host is an explicit constant, NOT derived from
+          # package.json and never floated across dist-tags: dsh `latest`/`next`
+          # can move independently of this repo's source line, and a floating
+          # install compiles against the wrong closure. BUMP RULE: raising
+          # SUPPORTED must land in the SAME PR that adapts the source to the
+          # new host closure (this workflow compiles, tests and boot-smokes
+          # against it). Policy (2026-12-12): rolling is retired.
+          SUPPORTED='0.3.0-rc.1'
+          DSH_VERSION="$SUPPORTED"
+          echo "host dsh: $DSH_VERSION"
+          npm install -g --no-fund --no-audit "@deepseek-ai/dsh@$DSH_VERSION"
           dsh --version
 
       - name: Run the install-integration suite
