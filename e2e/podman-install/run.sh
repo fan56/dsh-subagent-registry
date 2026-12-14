@@ -23,30 +23,12 @@ REPO_ROOT="$(cd "$DIR/../.." && pwd)"
 IMAGE="localhost/dsh-podman-install:latest"
 REGISTRY="https://registry.npmjs.org"
 
-# Host floor is >=0.2.0-rc.2 across the wave; roll latest vs next keeping the
-# NEWER. Prerelease-aware comparison via node: sort -V ranks 0.2.0-rc.2 ABOVE
-# 0.2.0 (verified), which would silently pick the older rc once a stable
-# 0.2.0 ships.
-STABLE="$(npm view @deepseek-ai/dsh@latest version --registry="$REGISTRY" 2>/dev/null || true)"
-RC="$(npm view @deepseek-ai/dsh@next version --registry="$REGISTRY" 2>/dev/null || true)"
-DSH_VERSION=$(STABLE="$STABLE" RC="$RC" node -e '
-  const cmp = (x, y) => {
-    const parse = (v) => {
-      const [core, pre] = v.split("-")
-      const c = core.split(".").map(Number)
-      while (c.length < 3) c.push(0)
-      return { c, pre }
-    }
-    const A = parse(x), B = parse(y)
-    for (let i = 0; i < 3; i++) if (A.c[i] !== B.c[i]) return A.c[i] - B.c[i]
-    if ((A.pre === undefined) !== (B.pre === undefined)) return A.pre === undefined ? 1 : -1
-    return String(A.pre ?? "").localeCompare(String(B.pre ?? ""))
-  }
-  const s = process.env.STABLE || "", r = process.env.RC || ""
-  if (!s && !r) { console.error("cannot resolve @deepseek-ai/dsh from latest/next — network?"); process.exit(1) }
-  console.log(!s ? r : !r ? s : (cmp(s, r) >= 0 ? s : r))
-')
-echo "==> host dsh for the image: ${DSH_VERSION} (latest=${STABLE:-none}, next=${RC:-none})"
+# The supported dsh host is an explicit constant, NOT floated across
+# dist-tags (policy 2026-12-12: rolling is retired). BUMP RULE: raising
+# this version must land in the SAME PR that adapts the source to the new
+# host closure (matches e2e-install.yml).
+DSH_VERSION='0.3.0-rc.1'
+echo "==> host dsh for the image: ${DSH_VERSION}"
 
 echo "==> building the image"
 podman build -f "$DIR/Containerfile" -t "$IMAGE" --build-arg "DSH_VERSION=$DSH_VERSION" "$DIR"
