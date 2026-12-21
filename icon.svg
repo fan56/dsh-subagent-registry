@@ -1,8 +1,17 @@
-<svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" xmlns="http://www.w3.org/2000/svg">
-  <circle cx="6.5" cy="5" r="2"/>
-  <path d="M6.5 7v12"/>
-  <path d="M6.5 11c3.5 0 3.5-4.5 7-4.5"/>
-  <path d="M6.5 11c3.5 0 3.5 4.5 7 4.5"/>
-  <circle cx="16.5" cy="6.5" r="2"/>
-  <circle cx="16.5" cy="15.5" r="2"/>
+<svg width="36" height="36" viewBox="0 0 36 36" fill="none" xmlns="http://www.w3.org/2000/svg">
+  <defs>
+    <linearGradient id="subagent-trunk" x1="10" y1="9" x2="25" y2="27" gradientUnits="userSpaceOnUse">
+      <stop stop-color="#4FE3D6" />
+      <stop offset="1" stop-color="#3B82F6" />
+    </linearGradient>
+  </defs>
+  <path d="M10.5 11.5V27.5" stroke="url(#subagent-trunk)" stroke-width="2.6" stroke-linecap="round" />
+  <path d="M10.5 18C15.5 18 15.8 11.5 21.5 11.5" stroke="#4FE3D6" stroke-width="2.6" stroke-linecap="round" />
+  <path d="M10.5 18C15.5 18 15.8 24.5 21.5 24.5" stroke="#7E9BFF" stroke-width="2.6" stroke-linecap="round" />
+  <circle cx="10.5" cy="8.5" r="3.4" fill="#67C7FE" />
+  <circle cx="10.5" cy="8.5" r="1.3" fill="#FFFFFF" />
+  <circle cx="25" cy="11.5" r="3.6" fill="#52E3A4" />
+  <circle cx="25" cy="11.5" r="1.4" fill="#FFFFFF" />
+  <circle cx="25" cy="24.5" r="3.6" fill="#A68BFF" />
+  <circle cx="25" cy="24.5" r="1.4" fill="#FFFFFF" />
 </svg>
