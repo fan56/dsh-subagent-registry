@@ -1,7 +1,8 @@
 {
   "meta": {
     "title": "dsh-subagent-registry",
-    "description": "将 ~/.dsh/agents/*.md 注册为可调用子代理（use_agent），支持可续跑的后台派发与 ask_agent 追问。"
+    "description": "把 ~/.dsh/agents/*.md 自定义 agent 注册为可按名调用的 dsh 子代理：后台派发、追问、断点续跑。",
+    "detail": "detail/DETAIL.zh.md"
   },
   "subagents": {
     "commandDescription": "管理子代理：勾选要停用的 agent、安装可选 agent（ptc-subagent / minimal-subagent）、联动 codemode（PTC）工具链开关。",

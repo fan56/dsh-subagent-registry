@@ -1,7 +1,7 @@
 {
   "meta": {
     "title": "dsh-subagent-registry",
-    "description": "Registra ~/.dsh/agents/*.md como subagentes invocables (use_agent), con lanzamiento continuo en segundo plano y preguntas de seguimiento con ask_agent."
+    "description": "Registra agentes definidos en ~/.dsh/agents/*.md como subagentes dsh invocables por nombre."
   },
   "subagents": {
     "commandDescription": "Gestiona los subagentes: activa o desactiva agentes de la lista, instala agentes opcionales (ptc-subagent / minimal-subagent) y cambia el interruptor de la cadena de herramientas codemode (PTC).",

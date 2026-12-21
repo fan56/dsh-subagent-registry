@@ -1,7 +1,7 @@
 {
   "meta": {
     "title": "dsh-subagent-registry",
-    "description": "Регистрирует ~/.dsh/agents/*.md как вызываемых суб-агентов (use_agent) с возобновляемым фоновым запуском и уточнениями через ask_agent."
+    "description": "Регистрирует агентов из ~/.dsh/agents/*.md как вызываемых по имени суб-агентов dsh."
   },
   "subagents": {
     "commandDescription": "Управление суб-агентами: включение/отключение агентов ростера, установка опциональных агентов (ptc-subagent / minimal-subagent), переключатель цепочки codemode (PTC).",
