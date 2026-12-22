@@ -20,7 +20,7 @@ const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..'
 const pkg = JSON.parse(readFileSync(path.join(repoRoot, 'package.json'), 'utf8'))
 const ownName = pkg.name
 const dshPeers = Object.keys(pkg.peerDependencies ?? {}).filter(name => name.startsWith('@deepseek-ai/dsh-'))
-const hostVersion = '0.3.0-rc.1'
+const hostVersion = '0.3.0-rc.4'
 const schemastery = '@deepseek-ai/schemastery'
 const registry = 'https://registry.npmjs.org'
 // Windows needs cmd.exe to launch npm's .cmd shim; keep paths as separate arguments.

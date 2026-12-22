@@ -43,7 +43,7 @@ jobs:
       # test/package-compat.test.mjs and test/host-matrix.test.mjs.
       - name: Check supported host version is published
         run: |
-          SUPPORTED='0.3.0-rc.1'
+          SUPPORTED='0.3.0-rc.4'
           PUBLISHED="$(npm view "@deepseek-ai/dsh@${SUPPORTED}" version)"
           echo "dsh ${SUPPORTED} published as ${PUBLISHED}; supported=${SUPPORTED}"
           if [ "$PUBLISHED" != "$SUPPORTED" ]; then
@@ -80,22 +80,20 @@ jobs:
       - name: Install dependencies (frozen lockfile)
         run: pnpm install --frozen-lockfile
 
-      - name: Install dsh CLI (pinned to the supported rc from peerDependencies; wave-pinned closure)
+      - name: Install dsh CLI (pinned to the supported rc from devDependencies; wave-pinned closure)
         run: |
-          # The supported rc is the peerDependencies lower bound — the same
-          # single source of truth the "Guard latest drift" job asserts and
-          # the support-matrix tests pin. All @deepseek-ai/dsh-* peers must
-          # share one lower bound; anything else is a matrix bug.
+          # The supported rc is the exact @deepseek-ai/dsh-agent devDependency
+          # pin — the same single source of truth the "Guard latest drift" job
+          # asserts, release.yml installs, and the support-matrix tests pin.
           SUPPORTED="$(node -e '
             const p = require("./package.json")
-            const lo = (v) => typeof v === "string" && v.startsWith(">=") ? v.slice(2).split(" ")[0] : null
-            const rows = Object.entries(p.peerDependencies ?? {}).filter(([n]) => n.startsWith("@deepseek-ai/dsh-"))
-            if (!rows.length) process.exit(1)
-            const base = lo(rows[0][1])
-            if (!base) process.exit(1)
-            for (const [, v] of rows) { if (lo(v) !== base) process.exit(2) }
-            console.log(base)
-          ')" || { echo "::error:: cannot derive the supported rc from package.json peerDependencies"; exit 1; }
+            const ver = p.devDependencies?.["@deepseek-ai/dsh-agent"]
+            if (!ver || !/^\d+\.\d+\.\d+(-[0-9A-Za-z.-]+)?$/.test(ver)) {
+              console.error(`@deepseek-ai/dsh-agent devDependency must be an exact version, got: ${ver}`)
+              process.exit(1)
+            }
+            process.stdout.write(ver)
+          ')" || { echo "::error:: cannot derive the supported rc from package.json devDependencies"; exit 1; }
           # Policy (2026-12-12, incident 2): the closure is PINNED to the
           # supported rc — floating is retired until the next adaptation
           # lands in peerDependencies, then restore newest-of(latest, next).
@@ -182,22 +180,20 @@ jobs:
       - name: Install dependencies (frozen lockfile)
         run: pnpm install --frozen-lockfile
 
-      - name: Install dsh CLI (pinned to the supported rc from peerDependencies; wave-pinned closure)
+      - name: Install dsh CLI (pinned to the supported rc from devDependencies; wave-pinned closure)
         run: |
-          # The supported rc is the peerDependencies lower bound — the same
-          # single source of truth the "Guard latest drift" job asserts and
-          # the support-matrix tests pin. All @deepseek-ai/dsh-* peers must
-          # share one lower bound; anything else is a matrix bug.
+          # The supported rc is the exact @deepseek-ai/dsh-agent devDependency
+          # pin — the same single source of truth the "Guard latest drift" job
+          # asserts, release.yml installs, and the support-matrix tests pin.
           SUPPORTED="$(node -e '
             const p = require("./package.json")
-            const lo = (v) => typeof v === "string" && v.startsWith(">=") ? v.slice(2).split(" ")[0] : null
-            const rows = Object.entries(p.peerDependencies ?? {}).filter(([n]) => n.startsWith("@deepseek-ai/dsh-"))
-            if (!rows.length) process.exit(1)
-            const base = lo(rows[0][1])
-            if (!base) process.exit(1)
-            for (const [, v] of rows) { if (lo(v) !== base) process.exit(2) }
-            console.log(base)
-          ')" || { echo "::error:: cannot derive the supported rc from package.json peerDependencies"; exit 1; }
+            const ver = p.devDependencies?.["@deepseek-ai/dsh-agent"]
+            if (!ver || !/^\d+\.\d+\.\d+(-[0-9A-Za-z.-]+)?$/.test(ver)) {
+              console.error(`@deepseek-ai/dsh-agent devDependency must be an exact version, got: ${ver}`)
+              process.exit(1)
+            }
+            process.stdout.write(ver)
+          ')" || { echo "::error:: cannot derive the supported rc from package.json devDependencies"; exit 1; }
           # Policy (2026-12-12, incident 2): the closure is PINNED to the
           # supported rc — floating is retired until the next adaptation
           # lands in peerDependencies, then restore newest-of(latest, next).
@@ -286,7 +282,7 @@ jobs:
           # before a fixture is allowed to run — no synthetic closure here.
           # Only the latest RC is supported; old hosts are no longer tested.
           for SPEC in \
-            0.3.0-rc.1:DSH_TEST_030RC1_CLOSURE_DIR; do
+            0.3.0-rc.4:DSH_TEST_030RC4_CLOSURE_DIR; do
             VERSION="${SPEC%%:*}"
             VAR="${SPEC##*:}"
             DIR="${RUNNER_TEMP:-/tmp}/host-closure-${VERSION}"

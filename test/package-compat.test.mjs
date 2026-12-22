@@ -21,7 +21,7 @@ assert.equal(dshPeers.length, 15, 'all 15 published DSH peers must be declared')
 // previous rc, the alpha line and the next minor — under BOTH default
 // node-semver semantics and includePrerelease (no prerelease escape hatch
 // may widen the declared support matrix).
-const admitted = '0.3.0-rc.1'
+const admitted = '0.3.0-rc.4'
 const rejected = ['0.2.2-rc.5', '0.3.0-alpha.1', '0.4.0']
 const semantics = [
   ['default', {}],
@@ -64,4 +64,4 @@ for (const name of Object.keys(peers)) {
   assert.equal(peerMeta[name]?.optional, true, `${name} must be an optional peer`)
 }
 
-console.log(`package-compat: PASS — ${pkg.version}, 15 DSH peers admit only ${admitted} (reject rc.4 / 0.2.3-alpha.2 / 0.3.0), schemastery admits 3.20.0 only, devDeps agree, all peers optional`)
+console.log(`package-compat: PASS — ${pkg.version}, 15 DSH peers admit only ${admitted} (reject 0.2.2-rc.5 / 0.3.0-alpha.1 / 0.4.0), schemastery admits 3.20.0 only, devDeps agree, all peers optional`)

@@ -27,7 +27,7 @@ REGISTRY="https://registry.npmjs.org"
 # dist-tags (policy 2026-12-12: rolling is retired). BUMP RULE: raising
 # this version must land in the SAME PR that adapts the source to the new
 # host closure (matches e2e-install.yml).
-DSH_VERSION='0.3.0-rc.1'
+DSH_VERSION='0.3.0-rc.4'
 echo "==> host dsh for the image: ${DSH_VERSION}"
 
 echo "==> building the image"
