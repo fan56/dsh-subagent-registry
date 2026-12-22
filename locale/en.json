@@ -1,7 +1,8 @@
 {
   "meta": {
     "title": "dsh-subagent-registry",
-    "description": "Registers ~/.dsh/agents/*.md as callable subagents (use_agent) with continuable background dispatch and ask_agent follow-ups."
+    "description": "Register ~/.dsh/agents/*.md custom agents as callable dsh subagents: background dispatch, follow-ups, resume.",
+    "detail": "detail/DETAIL.md"
   },
   "subagents": {
     "commandDescription": "Manage subagents: toggle roster agents on/off, install opt-in agents (ptc-subagent / minimal-subagent), flip the codemode (PTC) toolchain switch.",
