@@ -17,11 +17,12 @@ const devDependencies = pkg.devDependencies ?? {}
 const dshPeers = Object.keys(peers).filter(name => name.startsWith('@deepseek-ai/dsh-'))
 assert.equal(dshPeers.length, 15, 'all 15 published DSH peers must be declared')
 
-// Only the newest RC is supported. The range must admit rc.5 and reject the
-// previous rc, the alpha line and the next minor — under BOTH default
-// node-semver semantics and includePrerelease (no prerelease escape hatch
-// may widen the declared support matrix).
-const admitted = '0.3.0-rc.1'
+// The declared support matrix is 0.3.0-rc.1 through 0.3.0-rc.4. The range must
+// admit every rc in that line and reject the previous line, the alpha line and
+// the next minor — under BOTH default node-semver semantics and
+// includePrerelease (no prerelease escape hatch may widen the declared support
+// matrix).
+const admitted = ['0.3.0-rc.1', '0.3.0-rc.2', '0.3.0-rc.3', '0.3.0-rc.4']
 const rejected = ['0.2.2-rc.5', '0.3.0-alpha.1', '0.4.0']
 const semantics = [
   ['default', {}],
@@ -30,17 +31,21 @@ const semantics = [
 for (const name of dshPeers) {
   assert(semver.validRange(peers[name]), `${name} must declare a valid semver range`)
   for (const [label, options] of semantics) {
-    assert(semver.satisfies(admitted, peers[name], options), `${name} must admit ${admitted} with ${label} semantics`)
+    for (const version of admitted) {
+      assert(semver.satisfies(version, peers[name], options), `${name} must admit ${version} with ${label} semantics`)
+    }
     for (const version of rejected) {
       assert(!semver.satisfies(version, peers[name], options), `${name} must reject ${version} with ${label} semantics`)
     }
   }
 }
 
-// schemastery is pinned to the 3.20 line only; 3.19 is out of support.
+// schemastery peer stays on the 3.20 line and must admit both 3.20.0 and
+// 3.20.1 so the rc.1–rc.4 host closures satisfy it; 3.19 is out of support.
 const schemastery = '@deepseek-ai/schemastery'
 for (const [label, options] of semantics) {
   assert(semver.satisfies('3.20.0', peers[schemastery], options), `schemastery peer must admit 3.20.0 with ${label} semantics`)
+  assert(semver.satisfies('3.20.1', peers[schemastery], options), `schemastery peer must admit 3.20.1 with ${label} semantics`)
   assert(!semver.satisfies('3.19.0', peers[schemastery], options), `schemastery peer must reject 3.19.0 with ${label} semantics`)
 }
 
@@ -52,10 +57,10 @@ for (const [name, range] of Object.entries(peers)) {
   assert(semver.satisfies(pinned, range), `devDependency ${name}@${pinned} must satisfy peer ${range}`)
   assert(semver.satisfies(pinned, range, { includePrerelease: true }), `devDependency ${name}@${pinned} must satisfy peer ${range} with includePrerelease`)
   if (name.startsWith('@deepseek-ai/dsh-')) {
-    assert.equal(pinned, admitted, `${name} devDependency must be pinned to ${admitted}`)
+    assert.equal(pinned, '0.3.0-rc.4', `${name} devDependency must be pinned to 0.3.0-rc.4`)
   }
 }
-assert.equal(devDependencies[schemastery], '3.20.0', 'schemastery devDependency must stay on 3.20.0')
+assert.equal(devDependencies[schemastery], '3.20.1', 'schemastery devDependency must stay on 3.20.1')
 
 // Host-owned packages stay peer-only; the host closure supplies exactly one
 // copy. All peers are optional so npm/pnpm never materialize a second one.
@@ -64,4 +69,4 @@ for (const name of Object.keys(peers)) {
   assert.equal(peerMeta[name]?.optional, true, `${name} must be an optional peer`)
 }
 
-console.log(`package-compat: PASS — ${pkg.version}, 15 DSH peers admit only ${admitted} (reject rc.4 / 0.2.3-alpha.2 / 0.3.0), schemastery admits 3.20.0 only, devDeps agree, all peers optional`)
+console.log(`package-compat: PASS — ${pkg.version}, 15 DSH peers admit ${admitted.join(' / ')} (reject 0.2.2-rc.5 / 0.3.0-alpha.1 / 0.4.0), schemastery admits 3.20.0 and 3.20.1, devDeps agree, all peers optional`)

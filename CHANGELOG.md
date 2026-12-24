@@ -4,7 +4,7 @@ All notable changes to this project will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## [Unreleased]
+## [0.28.0] - 2026-12-13
 
 ### Changed
 - **Four P2 follow-ups from the issue#41 final review are closed out**
@@ -36,6 +36,21 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
   earlier switch-key placeholders (kept in English by prior decision) and the
   intentionally English `thinkingChipLabel` are untouched. `strings-parity` now
   pins these three keys to Cyrillic values so the regression cannot return.
+
+## [0.28.3] - 2026-12-24
+
+### Changed
+- **Align the dev-time dependency pins and npm-install probe with the
+  0.3.0-rc.4 host closure.** dsh 0.3.0-rc.4 declares `@deepseek-ai/cordis
+  ~4.2.1` and `@deepseek-ai/schemastery ~3.20.1`; devDependencies pin
+  `@deepseek-ai/cordis` 4.2.1 and `@deepseek-ai/schemastery` 3.20.1, and the
+  published-tarball probe targets that closure. The schemastery peer stays
+  `^3.20.0`, which the rc.1 through rc.4 host closures all satisfy.
+
+### Fixed
+- **Explicit `Config` schema type annotation** so declaration emit no longer
+  references cosmokit through a nested dependency path (TS2742 under the
+  isolated host closure).
 
 ## [0.27.6] - 2026-12-11
 

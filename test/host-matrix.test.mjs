@@ -13,7 +13,7 @@ const fixtures = process.argv.slice(2).length ? process.argv.slice(2) : ['host-a
 // Only the latest RC is supported; the older host matrix is retired from CI
 // (the runtime compatibility branches in src/ remain intact).
 for (const [version, variable, directory] of [
-  ['0.3.0-rc.1', 'DSH_TEST_030RC1_CLOSURE_DIR', 'dsh-type-closure-030rc1'],
+  ['0.3.0-rc.4', 'DSH_TEST_030RC4_CLOSURE_DIR', 'dsh-type-closure-030rc4'],
 ]) {
   for (const fixture of fixtures) {
     const result = spawnSync(process.execPath, ['--import', './test/host-sdk-imports.mjs', `./test/${fixture}.test.mjs`], {
@@ -28,4 +28,4 @@ for (const [version, variable, directory] of [
     assert.equal(result.status, 0, `real host ${version}: ${fixture} must pass`)
   }
 }
-console.log('host-matrix: PASS — the compiled plugin on the one supported host (0.3.0-rc.1)')
+console.log('host-matrix: PASS — the compiled plugin on the one supported host (0.3.0-rc.4)')

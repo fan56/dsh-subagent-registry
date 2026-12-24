@@ -259,7 +259,11 @@ const AgentSwitch = z.object({
   maxRounds: z.number().description('Positive integer round cap; strict validation occurs in switch-set RPC.'),
 })
 
-export const Config = z.object({
+// Explicit schema type annotation: without it, declaration emit expands the
+// object/dict helper types into a reference to cosmokit resolved through a
+// nested dependency path (TS2742 under the isolated host closure), which is not
+// a portable public type.
+export const Config: z = z.object({
   agentsDir: z.string().default('~/.dsh/agents'),
   provider: z.string().default('spawn'),
   toolName: z.string().default('use_agent'),
