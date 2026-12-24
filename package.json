@@ -62,7 +62,7 @@
     "@deepseek-ai/dsh-subagent": ">=0.3.0-rc.1 <0.4.0",
     "@deepseek-ai/dsh-system-prompt": ">=0.3.0-rc.1 <0.4.0",
     "@deepseek-ai/dsh-tools": ">=0.3.0-rc.1 <0.4.0",
-    "@deepseek-ai/schemastery": "^3.20.1",
+    "@deepseek-ai/schemastery": "^3.20.0",
     "@deepseek-ai/dsh-client-connection": ">=0.3.0-rc.1 <0.4.0",
     "@deepseek-ai/dsh-client-ui-layout": ">=0.3.0-rc.1 <0.4.0",
     "@deepseek-ai/dsh-client-ui-renderer": ">=0.3.0-rc.1 <0.4.0",
