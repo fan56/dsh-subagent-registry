@@ -4,6 +4,20 @@ All notable changes to this project will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.28.3] - 2026-12-24
+
+### Changed
+- **Align the dependency pins and npm-install probe with the 0.3.0-rc.4 host
+  closure.** dsh 0.3.0-rc.4 declares `@deepseek-ai/cordis ~4.2.1` and
+  `@deepseek-ai/schemastery ~3.20.1`; devDependencies, the schemastery peer
+  range, the package-compat assertions and the published-tarball probe now
+  target those resolved versions instead of the rc.1-era 4.2.0 / 3.20.0 pins.
+
+### Fixed
+- **Explicit `Config` schema type annotation** so declaration emit no longer
+  references cosmokit through a nested dependency path (TS2742 under the
+  isolated host closure).
+
 ## [Unreleased]
 
 ### Changed

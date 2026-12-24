@@ -100,7 +100,7 @@ for (const name of dshPeers) {
   const version = installedVersion(name)
   if (version !== hostVersion) fail(`${name} resolved to ${version}, expected ${hostVersion} from the host closure`)
 }
-if (installedVersion(schemastery) !== '3.20.0') fail(`${schemastery} must resolve to the host's 3.20.0`)
+if (installedVersion(schemastery) !== '3.20.1') fail(`${schemastery} must resolve to the host's 3.20.1`)
 
 // Walk the whole consumer tree: the only @deepseek-ai scope dir allowed is the
 // top-level one. Any nested scope dir is a consumer-side copy shadowing the
@@ -133,5 +133,5 @@ if (existsSync(path.join(nodeModules, ownName, 'node_modules', '@deepseek-ai')))
 if (nestedScopeDirs.length > 0) fail(`nested @deepseek-ai copies under the consumer: ${nestedScopeDirs.join(', ')}`)
 if (schemasteryCopies.length !== 1) fail(`expected exactly one schemastery copy, found ${schemasteryCopies.length}: ${schemasteryCopies.join(', ')}`)
 
-console.log(`probe-npm-install: PASS — ${ownName}@${pkg.version} + @deepseek-ai/dsh@${hostVersion} installed by default npm; ${dshPeers.length} DSH peers at ${hostVersion}, one schemastery@3.20.0, no nested @deepseek-ai copies`)
+console.log(`probe-npm-install: PASS — ${ownName}@${pkg.version} + @deepseek-ai/dsh@${hostVersion} installed by default npm; ${dshPeers.length} DSH peers at ${hostVersion}, one schemastery@3.20.1, no nested @deepseek-ai copies`)
 rmSync(work, { recursive: true, force: true })
