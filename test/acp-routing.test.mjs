@@ -219,6 +219,8 @@ function fakeActivation({ result, onDispose } = {}) {
     }
     const tool = runAgentTool(ctx, config({ resume: 'off' }))
     assert.doesNotMatch(tool.description, /- agy \(Gemini plan/, 'built-in line shadowed by the user file')
+    assert.equal(Object.hasOwn(tool.parameters.properties, 'agyModel'), false, 'shadowed agy hides agyModel')
+    assert.equal(Object.hasOwn(tool.parameters.properties, 'agyThinking'), false, 'shadowed agy hides agyThinking')
     const result = await tool.execute({ agent: 'agy', prompt: 'x' }, exec())
     assert.equal(result.kind, 'agent-result')
     assert.equal(specs.length, 1)
@@ -230,13 +232,63 @@ function fakeActivation({ result, onDispose } = {}) {
   }
 }
 
-// --- switch off: description byte-identical to a plain roster --------------
+// --- switch off / hidden agy: description & parameters match a plain roster -
 
 {
   const plain = runAgentTool({}, { agentsDir: DIR, provider: 'spawn', toolName: 'use_agent' })
   const off = runAgentTool({}, config({ agy: { enabled: false, resolveExecutable: () => '/usr/bin/agy' } }))
+  const missing = runAgentTool({}, config({ agy: { enabled: true, resolveExecutable: () => undefined } }))
+  const toggled = runAgentTool({}, config({ disabledAgents: ['agy'] }))
   assert.equal(off.description, plain.description, 'no agy note or roster line when the switch is off')
-  console.log('PASS switch off: tool description unchanged')
+  assert.equal(Object.hasOwn(plain.parameters.properties, 'agyModel'), false, 'plain roster omits agyModel')
+  assert.equal(Object.hasOwn(plain.parameters.properties, 'agyThinking'), false, 'plain roster omits agyThinking')
+  assert.equal(Object.hasOwn(off.parameters.properties, 'agyModel'), false, 'switch off omits agyModel')
+  assert.equal(Object.hasOwn(off.parameters.properties, 'agyThinking'), false, 'switch off omits agyThinking')
+  assert.equal(Object.hasOwn(missing.parameters.properties, 'agyModel'), false, 'missing agy omits agyModel')
+  assert.equal(Object.hasOwn(missing.parameters.properties, 'agyThinking'), false, 'missing agy omits agyThinking')
+  assert.equal(Object.hasOwn(toggled.parameters.properties, 'agyModel'), false, 'disabled agy omits agyModel')
+  assert.equal(Object.hasOwn(toggled.parameters.properties, 'agyThinking'), false, 'disabled agy omits agyThinking')
+  assert.deepEqual(off.parameters, plain.parameters, 'switch off parameters match plain roster')
+  assert.doesNotMatch(off.parameters.properties.background.description, /agyBackground/, 'background description omits agy clause when hidden')
+
+  // Execution layer still validates direct callers passing agy params while hidden,
+  // and ordinary custom agents run cleanly when agy params are omitted.
+  writeFileSync(join(DIR, 'scout.md'), '---\nname: scout\ndescription: "read-only scout"\n---\nScout body.\n')
+  try {
+    const specs = []
+    const ctx = {
+      subagents: {
+        startActivation: async (spec) => { specs.push(spec); return fakeActivation().activation },
+        start: async () => { throw new Error('LEGACY_PATH') },
+      },
+    }
+    const disabledTool = runAgentTool(ctx, config({
+      resume: 'off',
+      agy: { enabled: false, resolveExecutable: () => '/usr/bin/agy' },
+    }))
+    const ok = await disabledTool.execute({ agent: 'scout', prompt: 'analyze' }, exec())
+    assert.equal(ok.kind, 'agent-result')
+    assert.equal(specs.length, 1)
+    assert.equal(specs[0].provider, 'spawn')
+    await assert.rejects(
+      () => disabledTool.execute({ agent: 'scout', prompt: 'analyze', agyModel: 'claude-sonnet-5-5' }, exec()),
+      (error) => {
+        assert.match(error.message, /agyModel only applies to the built-in agy member/)
+        return true
+      },
+    )
+    await assert.rejects(
+      () => disabledTool.execute({ agent: 'scout', prompt: 'analyze', agyThinking: 'high' }, exec()),
+      (error) => {
+        assert.equal(error.message, AGY_THINKING_NOT_AGY_MESSAGE)
+        return true
+      },
+    )
+    assert.equal(specs.length, 1, 'no activation when direct caller passes agy params to non-agy')
+  } finally {
+    rmSync(join(DIR, 'scout.md'), { force: true })
+  }
+  console.log('PASS switch off/hidden: description and parameters omit agy fields; direct-caller validation kept')
 }
 
 // --- T38: agyModel config key (volatile) + per-call override + fail-loud ----

@@ -1,6 +1,6 @@
 {
   "name": "@aiwayds/dsh-subagent-registry",
-  "version": "0.28.3",
+  "version": "0.28.4",
   "description": "Register ~/.dsh/agents/*.md custom agents as callable dsh subagents: background dispatch, follow-ups, resume.",
   "type": "module",
   "main": "lib/index.js",
