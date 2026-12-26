@@ -4,6 +4,20 @@ All notable changes to this project will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.28.4] - 2026-12-26
+
+### Fixed
+- **Omit `agyModel` and `agyThinking` from `use_agent` tool parameters when
+  the built-in `agy` member is not visible or enabled** (issue#54). Models that
+  tend to populate optional enum parameters were filling `agyThinking` when
+  calling ordinary custom subagents, triggering
+  `Error: agyThinking only applies to the built-in agy member` and repeated
+  retries. Both parameters (and the `agyBackground` clause in `background`'s
+  description) are now exposed only when built-in `agy` is active in the
+  roster, `refreshRoster` also replaces the registered tool when its parameter
+  schema changes (hot enable/disable), and execution-layer validation remains in
+  place for direct or raced callers.
+
 ## [0.28.0] - 2026-12-13
 
 ### Changed

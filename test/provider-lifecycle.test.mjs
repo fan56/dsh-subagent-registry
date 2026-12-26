@@ -29,6 +29,7 @@ const PROVIDER_EFFECT = 'dsh-subagent-registry:acp-provider'
 
 function mockCtx({ names = ['spawn'], warnings = [], scenario = 'hang' } = {}) {
   const providers = new Map(names.map((name) => [name, { name }]))
+  const registeredTools = new Map()
   const effects = new Map()
   const listeners = []
   const children = []
@@ -72,7 +73,13 @@ function mockCtx({ names = ['spawn'], warnings = [], scenario = 'hang' } = {}) {
       },
       startActivation: async () => { throw new Error('no dispatch in the lifecycle test') },
     },
-    tools: { register: () => () => {} },
+    tools: {
+      register(def) {
+        registeredTools.set(def.name, def)
+        return () => { if (registeredTools.get(def.name) === def) registeredTools.delete(def.name) }
+      },
+    },
+    registeredTools,
     skills: {
       registerProvider(create) {
         create({ signal: new AbortController().signal, invalidate() {} })
@@ -237,6 +244,10 @@ const AGY_EVENT = 'loader/volatile-update'
   const cfg = config()
   apply(ctx, cfg)
   assert.equal(ctx.providers.has('registry-acp'), false)
+  const initialTool = ctx.registeredTools.get('use_agent')
+  assert.ok(initialTool, 'use_agent is registered while agy is disabled')
+  assert.equal(Object.hasOwn(initialTool.parameters.properties, 'agyModel'), false, 'agyModel hidden while disabled')
+  assert.equal(Object.hasOwn(initialTool.parameters.properties, 'agyThinking'), false, 'agyThinking hidden while disabled')
   // A payload that does not name agyEnabled never triggers a sync.
   cfg.agyEnabled = true
   assert.equal(await ctx.fire(AGY_EVENT, ['ptcEnabled']), 1, 'listener registered on the plugin apply ctx')
@@ -244,11 +255,19 @@ const AGY_EVENT = 'loader/volatile-update'
   // Flat path array shape (registered — the T0a payload shape is the loader's).
   await ctx.fire(AGY_EVENT, ['agyEnabled'])
   await waitFor(() => ctx.providers.has('registry-acp'), 'hot enable registers')
+  await waitFor(() => {
+    const props = ctx.registeredTools.get('use_agent')?.parameters?.properties
+    return props !== undefined && Object.hasOwn(props, 'agyModel') && Object.hasOwn(props, 'agyThinking')
+  }, 'hot enable exposes agyModel and agyThinking')
   // Nested path-array shape.
   cfg.agyEnabled = false
   await ctx.fire(AGY_EVENT, [['agyEnabled']])
   await waitFor(() => !ctx.providers.has('registry-acp'), 'hot disable unregisters')
-  console.log('PASS hot toggle: volatile-update event registers/unregisters; other keys ignored')
+  await waitFor(() => {
+    const props = ctx.registeredTools.get('use_agent')?.parameters?.properties
+    return props !== undefined && !Object.hasOwn(props, 'agyModel') && !Object.hasOwn(props, 'agyThinking')
+  }, 'hot disable hides agyModel and agyThinking')
+  console.log('PASS hot toggle: volatile-update event registers/unregisters and swaps agy params; other keys ignored')
 }
 
 // --- settings-page disable with a run in flight: delayed unregister ----------
