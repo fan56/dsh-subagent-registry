@@ -4,6 +4,35 @@ All notable changes to this project will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.28.5] - 2026-12-26
+
+### Changed
+- **Consolidate shared runtime and client primitives and reduce bundle size.**
+  Added zero-dependency `src/shared.ts` and `src/client/helpers.ts`,
+  deduplicated strings, CSS rules, and switch/config helpers, and streamlined
+  `src/` (-369 lines net) and `lib/client.js` (261,181 B → 228,219 B, -12.6%).
+- **Eliminate redundant full-directory scans.** Roster/agy shadowing checks
+  (`src/tool-run-agent.ts`) now use O(1) `statSync` and single-pass
+  `buildRoster`, and `presets-rpc` `list`/`switch-set` reuse `store.list()`
+  results or read a single agent file while preserving path-traversal and UTF-8
+  validation.
+- **Eliminate O(N²) I/O and replay paths.** `ptc/usage.ts` checks `stat().size`
+  before reading `usage.jsonl` on append, `ptc/bindings/store.ts` replays
+  session events incrementally with a `seq` fast-path, and `interactive.ts`
+  (`waitForChildReply`) polls via an incremental cursor.
+- **Skip redundant idle client publishes.** `SubagentWidgetController` skips
+  unchanged idle `load(false)` publishes, and `AgyPanelController` skips
+  redundant page-skipped idle publishes.
+
+### Fixed
+- **Forward already-aborted `exec.signal` immediately in `ptc/runner.ts`** so
+  pre-aborted callers are not missed by the abort listener.
+- **Stabilize `SubagentPage`'s fallback `useSyncExternalStore` snapshot** when
+  `tabRequest` is omitted.
+- **Prevent transient catalog fetch errors from permanently poisoning
+  `modelLabelReader`'s cache** so subsequent reads recover once the catalog
+  becomes available.
+
 ## [0.28.4] - 2026-12-26
 
 ### Fixed
