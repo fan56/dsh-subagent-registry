@@ -1,4 +1,5 @@
 import type { Language } from '../preset-contract.ts'
+import { pickStrings } from './helpers.ts'
 
 export interface SubagentWidgetStrings {
   title: string
@@ -66,11 +67,8 @@ const es: SubagentWidgetStrings = {
   unknownHint: 'El estado no está disponible temporalmente',
 }
 
+const tables: Record<Language, SubagentWidgetStrings> = { zh, en, ru, es }
+
 export function subagentWidgetStringsFor(language: Language): SubagentWidgetStrings {
-  switch (language) {
-    case 'en': return en
-    case 'ru': return ru
-    case 'es': return es
-    case 'zh': return zh
-  }
+  return pickStrings(tables, language)
 }

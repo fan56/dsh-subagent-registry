@@ -21,9 +21,9 @@
  * @module dsh-subagent-registry/tool-run-agent
  */
 
-import { existsSync, readFileSync } from 'node:fs'
+import { existsSync, readFileSync, statSync } from 'node:fs'
 import { randomUUID } from 'node:crypto'
-import { basename, join } from 'node:path'
+import { join } from 'node:path'
 import { defineTool } from '@deepseek-ai/dsh-tools'
 import type { Context } from '@deepseek-ai/cordis'
 // Type-only (erased at emit): alpha.3 moved JsonValue out of dsh-session to
@@ -59,7 +59,8 @@ import {
   type ChildComposition,
   type DispatchRequest,
 } from './host-compat.ts'
-import { expandHome, listAgentFiles, parseAgentMarkdown, type AgentFile, type ThinkingLevel } from './agents-dir.ts'
+import { expandHome, listAgentFiles, parseAgentMarkdown, stripQuotes, type AgentFile, type ThinkingLevel } from './agents-dir.ts'
+import { AGY_THINKING_TIERS } from './shared.ts'
 import { composeAgentRuntime } from './profile-resolution.ts'
 import {
   resolveAgentSwitches,
@@ -77,7 +78,7 @@ import {
   readStoredEvents,
   type ResumeMode,
 } from './resume.ts'
-import { buildCappedOutput, shouldArm, type RoundCapController } from './round-cap.ts'
+import { buildCappedOutput, shouldArm, type RoundCapAgent, type RoundCapController, type RoundCapEntry } from './round-cap.ts'
 
 /**
  * The `disabledAgents` config value in either shape it arrives in: the live
@@ -105,24 +106,18 @@ export interface AgentRoundCapSettings {
 
 /** Read the current disabled-agent list out of either input shape. */
 export function currentDisabledAgents(input: DisabledAgentsInput): readonly string[] {
-  if (input === undefined) return []
-  const ref = input as VolatileRef<readonly string[]>
-  if (typeof ref.get === 'function') return ref.get() ?? []
-  return input as readonly string[]
+  return input === undefined ? [] : asVolatileRef(input).get() ?? []
 }
 
 /** Read the whole switch dictionary at execute time so hot swaps apply immediately. */
 export function currentAgentSwitches(input: AgentSwitchesInput): Readonly<Record<string, unknown>> | null | undefined {
-  if (input === undefined || input === null) return undefined
-  const ref = input as VolatileRef<Readonly<Record<string, unknown>> | null | undefined>
-  return typeof ref.get === 'function' ? ref.get() : input as Readonly<Record<string, unknown>>
+  return input === undefined || input === null ? undefined : asVolatileRef(input).get()
 }
 
 /** Normalize the live grace value; the schema default is seven rounds. */
 export function currentRoundCapGrace(input: RoundCapGraceInput): number {
   if (input === undefined || input === null) return 7
-  const ref = input as VolatileRef<number | null | undefined>
-  const value = typeof ref.get === 'function' ? ref.get() : input
+  const value = asVolatileRef(input).get()
   return typeof value === 'number' && Number.isInteger(value) ? Math.max(0, value) : 7
 }
 
@@ -144,15 +139,50 @@ export function isForegroundRoundCapChild(childId: unknown): boolean {
   return childId !== undefined && childId !== null && foregroundRoundCapChildren.has(String(childId))
 }
 
+/** Arm and register a round-cap ledger entry when all ownership predicates hold. */
+export function armRoundCapIfNeeded(input: {
+  controller: RoundCapController | undefined
+  childId: string
+  parentId: string
+  parent: unknown
+  agent?: RoundCapAgent | null
+  cap: number | null | undefined
+  grace: number
+  boundarySeq?: number
+  registryDispatched: boolean
+  isWebMounted: (() => boolean) | undefined
+}): RoundCapEntry | undefined {
+  if (
+    input.controller === undefined
+    || input.cap === null
+    || input.cap === undefined
+    || !shouldArm({
+      registryDispatched: input.registryDispatched,
+      webMounted: input.isWebMounted?.() === true,
+      callerIsTui: isTuiSurfaceAgent(input.parent),
+    })
+  ) return undefined
+  return input.controller.register({
+    childId: input.childId,
+    parentId: input.parentId,
+    agent: input.agent ?? null,
+    cap: input.cap,
+    grace: input.grace,
+    boundarySeq: input.boundarySeq ?? 0,
+  })
+}
+
 /** Resolve the same frozen cap/grace pair for a fresh, resumed, or ask_agent activation. */
 export function roundCapSettingsForAgent(
   agentName: string,
   meta: AgentFile['meta'],
   cfg: Pick<RunAgentConfig, 'agentSwitches' | 'roundCapGrace' | 'resume'>,
 ): AgentRoundCapSettings {
+  // cap depends only on inline agentSwitches.maxRounds and frontmatter.maxRounds,
+  // never on modelProfile — skip composeAgentRuntime's directory walk & JSON read.
   const switches = resolveAgentSwitches(agentName, {
     switches: currentAgentSwitches(cfg.agentSwitches),
-    modelProfile: composeAgentRuntime(agentName, { model: meta.model, thinking: meta.thinking }),
+    modelProfile: undefined,
     frontmatter: meta,
     defaults: { resume: cfg.resume },
   })
@@ -181,74 +211,40 @@ export interface RunAgentConfig {
   agentsDir: string
   provider: string
   toolName: string
-  /**
-   * When `use_agent` continues a prior interrupted run of the same agent:
-   * `auto` (default) resumes whenever one exists, `opt-in` only when the
-   * caller passes `resume: true`, `off` never (an explicit `resume: true`
-   * still overrides the deployment default).
-   */
   resume?: ResumeMode
-  /**
-   * Extra deny names installed on EVERY child, unioned with the mandatory
-   * spawn-tool list (including this plugin's own `toolName`). Children can
-   * never call subagents; this lets a deployment deny additional spawners.
-   */
   leafDenyTools?: readonly string[]
-  /**
-   * The follow-up tool's registered name (`ask_agent` by default), referenced
-   * in the background dispatch's guidance text. Informational only.
-   */
   askToolName?: string
-  /**
-   * Agent names excluded from the roster (`disabledAgents` config key, the
-   * `/registry-config` command's toggle). A pure configuration filter: a disabled
-   * agent's `<name>.md` stays on disk untouched — it just disappears from the
-   * tool description roster, and an execute-time re-check refuses to run it
-   * even when the model names it directly.
-   */
   disabledAgents?: DisabledAgentsInput
-  /** Live per-agent inline overrides; omitted fields follow composed runtime defaults. */
   agentSwitches?: AgentSwitchesInput
-  /** Live grace period paired with each resolved per-activation round cap. */
   roundCapGrace?: RoundCapGraceInput
-  /** T5a host adapter; absent keeps direct/legacy tool tests unchanged. */
   roundCapController?: RoundCapController
-  /** Effect-owned web-mount predicate read at dispatch time. */
   isWebMounted?: () => boolean
-  /**
-   * Experimental built-in `agy` member wiring. Absent means the built-in is
-   * never visible (the default); `enabled` is a volatile live value, so a flip
-   * registers/unregisters the provider without remounting the plugin, while the
-   * resolver cache is filled asynchronously at inject time. The host manager
-   * resolves `cwd`; this seam only decides visibility.
-   */
   agy?: {
     enabled: boolean
     resolveExecutable: (name: string) => string | undefined
   }
-  /**
-   * Default ACP model family for the built-in agy member (`agyModel` config key,
-   * volatile). Empty/undefined means agy's own default; a per-call `agyModel`
-   * argument on `use_agent` overrides this value.
-   */
   agyModel?: string
-  /** Default dispatch mode when an agy call omits `background`; default true. */
   agyBackground?: boolean | VolatileRef<boolean>
-  /** Default agy thinking tier; empty/undefined leaves agy's default unchanged. */
   agyThinking?: string | VolatileRef<string>
-  /** Foreground agy task deadline in milliseconds. */
   agyTimeoutMs?: number | VolatileRef<number>
-  /** Background agy task deadline in milliseconds. */
   agyBackgroundTimeoutMs?: number | VolatileRef<number>
-  /** UI language for the built-in member's localized roster line. */
   language?: Language
 }
 
 /** Per-call tiers accepted by agy; omission leaves the configured/default tier unchanged. */
-const AGY_THINKING_OPTIONS = ['low', 'medium', 'high', 'xhigh'] as const
+const AGY_THINKING_OPTIONS = AGY_THINKING_TIERS
 
 function isInvalidAgyThinking(value: unknown): boolean {
   return typeof value !== 'string' || !(AGY_THINKING_OPTIONS as readonly string[]).includes(value)
+}
+
+/** Check whether a user-owned `<name>.md` file exists (valid or broken) without scanning the dir. */
+export function hasAgentFile(dir: string, name: string): boolean {
+  try {
+    return statSync(join(dir, `${name}.md`)).isFile()
+  } catch {
+    return false
+  }
 }
 
 /** Inputs of the built-in member visibility check (pure, injected seams). */
@@ -268,14 +264,12 @@ export interface AgyRoutingInput {
  */
 export function builtinAgyIgnoringToggle(dir: string, input: AgyRoutingInput): BuiltinAgyDefinition | undefined {
   if (input.enabled !== true) return undefined
-  const { agents, broken } = listAgentFiles(dir)
-  const userNames = new Set(agents.map((agent) => agent.meta.name))
-  for (const file of broken) userNames.add(basename(file.path, '.md'))
+  const shadowed = hasAgentFile(dir, BUILTIN_AGY_ID)
   return resolveBuiltinAgy({
     language: input.language ?? 'zh',
     enabled: true,
     resolveExecutable: input.resolveExecutable,
-    parseUserAgent: (name) => (userNames.has(name) ? { ok: true } : undefined),
+    parseUserAgent: (name) => (name === BUILTIN_AGY_ID && shadowed ? { ok: true } : undefined),
   })
 }
 
@@ -297,43 +291,12 @@ function agyRoutingOf(cfg: RunAgentConfig): AgyRoutingInput {
   }
 }
 
-/**
- * Every known agent-spawning tool name in the dsh base distribution, PLUS this
- * plugin's own configurable `use_agent` tool name (registered separately
- * through `RunAgentConfig.toolName`). Every child gets all of these denied:
- * subagents cannot call subagents. `dsh-tool-workflow` fans work out across
- * many subagents and `dsh-tool-ralph` starts a fresh child every round, so
- * both are agent-spawning even though they are not `subagent`-named.
- * `send_message`/`interrupt_agent`/`list_agents` only address already-running
- * children, so they stay visible.
- */
+/** Built-in `agy` definition and roster formatting for `use_agent`. */
 export const SPAWN_TOOL_NAMES = [
-  // dsh-base patch: dsh-tool-subagent registered with these toolNames.
-  'subagent',
-  'subagent_fork',
-  'subagent_codex',
-  'subagent_claude_code',
-  // dsh-base patch: dsh-tool-workflow (toolName default 'workflow', spawn).
-  'workflow',
-  // dsh-base patch: dsh-tool-ralph (fixed tool name 'ralph', fresh children).
-  'ralph',
+  'subagent', 'subagent_fork', 'subagent_codex', 'subagent_claude_code', 'workflow', 'ralph',
 ] as const
 
-/**
- * The deny list installed on EVERY child, at fresh dispatch and again at
- * resume: the mandatory spawn-tool names unioned with this plugin's own
- * `toolName` and the caller's `leafDenyTools` (so a customized tool name or a
- * deployment-specific spawner is always covered). Duplicates are collapsed.
- *
- * `hostKnown` is the host's currently-registered global tool names (see
- * `resolveHostToolNames`); when provided, the union is intersected with it.
- * The stock spawn-tool names are a static enumeration over a distribution
- * whose composition moves — dsh 0.1.7-rc.1 stopped registering
- * `dsh-tool-ralph` while its `tools.restrict()` became fail-fast on unknown
- * names, so passing a stale name verbatim aborts the whole spawn. The
- * mandatory union is what we WANT denied; the intersection is what the host
- * will accept without a fail-fast restriction error.
- */
+/** Intersect mandatory spawn names + toolName + leafDenyTools with host-registered names. */
 export function leafDenyList(
   toolName: string,
   leafDenyTools?: readonly string[],
@@ -385,7 +348,7 @@ export function spawnToolWarningMessage(missing: readonly string[]): string {
 }
 
 /** Emit a diagnostic through the host logger when present, else console.warn. */
-function emitDiagnostic(ctx: Context, message: string): void {
+export function warnWithLogger(ctx: Context, message: string): void {
   const logger = (ctx as unknown as { logger?: { warn?: (message: string) => void } }).logger
   if (logger != null && typeof logger.warn === 'function') logger.warn(message)
   else console.warn(message)
@@ -400,7 +363,7 @@ function emitDiagnostic(ctx: Context, message: string): void {
 export function warnMissingSpawnTools(ctx: Context, hostKnown?: ReadonlySet<string>): void {
   const missing = missingSpawnTools(hostKnown)
   if (missing.length === 0) return
-  emitDiagnostic(ctx, spawnToolWarningMessage(missing))
+  warnWithLogger(ctx, spawnToolWarningMessage(missing))
 }
 
 /** Inert nesting fields that are explicitly set and therefore deprecated. */
@@ -429,7 +392,7 @@ export function warnDeprecatedDelegation(ctx: Context, input: {
 }): void {
   const fields = deprecatedDelegationFields(input)
   if (fields.length === 0) return
-  emitDiagnostic(ctx, delegationDeprecationMessage(fields))
+  warnWithLogger(ctx, delegationDeprecationMessage(fields))
 }
 
 /** Join text blocks from a canonical block array without trusting values. */
@@ -451,24 +414,18 @@ export function textOf(output: readonly unknown[]): string {
  *    blockquote artifact, e.g. `稳>定性`), 5. collapse whitespace.
  */
 export function sanitizeDescription(raw: string): string {
-  let s = raw ?? ''
-  s = s.replace(/^\\+/, '')
-  s = s.trim()
-  if (s.length >= 2) {
-    const first = s[0]
-    const last = s[s.length - 1]
-    if ((first === '"' && last === '"') || (first === "'" && last === "'")) s = s.slice(1, -1)
-  }
+  let s = stripQuotes((raw ?? '').replace(/^\\+/, '').trim())
   s = s.replace(/\\/g, '')
   s = s.replace(/([\u4e00-\u9fff]|[\u3400-\u4dbf])>([\u4e00-\u9fff]|[\u3400-\u4dbf])/g, '$1$2')
-  s = s.replace(/\s+/g, ' ').trim()
-  return s
+  return s.replace(/\s+/g, ' ').trim()
 }
 
 /** One roster entry for the tool description. */
 interface Roster {
   rosterText: string
+  names: readonly string[]
   nameList: string
+  agyMember: BuiltinAgyDefinition | undefined
 }
 
 /**
@@ -478,29 +435,37 @@ interface Roster {
  */
 function buildRoster(dir: string, cfg: RunAgentConfig): Roster {
   const { agents, broken } = listAgentFiles(dir)
-  const disabledAgents = cfg.disabledAgents
-  const lines = agents
-    .filter((agent) => !isAgentDisabled(agent.meta.name, disabledAgents))
-    .map((agent) => {
-      const label = agent.meta.displayName !== undefined
-        ? `${agent.meta.name} (${agent.meta.displayName})`
-        : agent.meta.name
-      return `- ${label}: ${sanitizeDescription(agent.meta.description ?? '')}`
-    })
-  const names = agents
-    .filter((agent) => !isAgentDisabled(agent.meta.name, disabledAgents))
-    .map((agent) => agent.meta.name)
+  const disabledSet = new Set(currentDisabledAgents(cfg.disabledAgents))
+  const lines: string[] = []
+  const names: string[] = []
+  for (const agent of agents) {
+    if (disabledSet.has(agent.meta.name)) continue
+    const label = agent.meta.displayName !== undefined
+      ? `${agent.meta.name} (${agent.meta.displayName})`
+      : agent.meta.name
+    lines.push(`- ${label}: ${sanitizeDescription(agent.meta.description ?? '')}`)
+    names.push(agent.meta.name)
+  }
   // Built-in external member: only when enabled, resolvable, not toggled off,
   // and no user-owned agy.md shadows it (valid or broken).
-  const agy = visibleBuiltinAgy(dir, agyRoutingOf(cfg))
-  if (agy !== undefined) {
-    lines.push(builtinAgyRosterLine(agy))
-    names.push(agy.name)
+  const routing = agyRoutingOf(cfg)
+  const candidateAgy = routing.enabled === true
+    ? resolveBuiltinAgy({
+        language: routing.language ?? 'zh',
+        enabled: true,
+        resolveExecutable: routing.resolveExecutable,
+        parseUserAgent: (name) => (name === BUILTIN_AGY_ID && (hasAgentFile(dir, BUILTIN_AGY_ID) || broken.some((b) => b.path.endsWith(`/${BUILTIN_AGY_ID}.md`))) ? { ok: true } : undefined),
+      })
+    : undefined
+  const agyMember = candidateAgy !== undefined && !disabledSet.has(BUILTIN_AGY_ID) ? candidateAgy : undefined
+  if (agyMember !== undefined) {
+    lines.push(builtinAgyRosterLine(agyMember))
+    names.push(agyMember.name)
   }
   if (broken.length > 0) {
     lines.push(`- (unparsable agents excluded: ${broken.map((b) => b.path).join(', ')})`)
   }
-  return { rosterText: lines.join('\n'), nameList: names.join(', ') }
+  return { rosterText: lines.join('\n'), names, nameList: names.join(', '), agyMember }
 }
 
 /**
@@ -563,32 +528,15 @@ function switchNoticeBlocks(switches: ResolvedAgentSwitches): ContentBlock[] {
 export interface BuildStartRequestInput {
   agentName: string
   prompt: string
-  /** The delegating agent; only its delegation depth is read. */
   parent: { options: { subagentDepth?: number }; session: { header: { delegationDepth?: number } } }
-  /** The agent file body, passed through verbatim as the child's persona. */
   persona: string
-  /** @deprecated Inert compatibility field: parsed from frontmatter, no longer read (subagents cannot spawn subagents). */
+  /** @deprecated Inert compatibility field (subagents cannot spawn subagents). */
   deep: number
-  /** This plugin's registered tool name (always denied on children). */
   toolName: string
-  /** Optional extra deny names, unioned with the mandatory spawn-tool list. */
   leafDenyTools?: readonly string[]
-  /**
-   * The host's registered global tool names (`resolveHostToolNames`), used to
-   * intersect the deny list — see `leafDenyList`.
-   */
   hostKnownTools?: ReadonlySet<string>
-  /** Optional dsh `provider/model` route from the agent frontmatter. */
   model?: string
-  /** Optional display name used as the running child's display label (falls back to agentName). */
   displayName?: string
-  /**
-   * Optional frontmatter `thinking` level of the agent, projected verbatim
-   * into `SubagentStartRequest.agentOptions.reasoningEffort` — the host's
-   * native carrier (requires the provider's `agentOptions` capability, which
-   * the in-process `spawn` provider declares; the start service rejects
-   * loudly on a provider without it instead of dropping the value).
-   */
   thinking?: ThinkingLevel
 }
 
@@ -602,15 +550,22 @@ export interface BuildStartRequestInput {
  * `deep` is an inert compatibility field: it no longer produces a `maxDepth`
  * or any nested spawn capability — subagents cannot call subagents.
  */
-export function buildStartRequest(input: BuildStartRequestInput): Omit<SubagentStartRequest, 'signal'> & ChildComposition {
-  const { agentName, prompt, parent, persona, toolName, leafDenyTools, hostKnownTools, model, displayName, thinking } = input
-  const modelOptions = model !== undefined ? splitModel(model) : {}
-  // TODO(alpha): expose a frontmatter `maxTokens` → `agentOptions.maxTokens`
-  //   (native since v0.1.2-alpha) alongside model/thinking.
+function buildRouteOptions(
+  model: string | undefined,
+  thinking: string | undefined,
+): { provider?: string; model?: string; reasoningEffort?: ReasoningEffortId } | undefined {
   const routeOptions: { provider?: string; model?: string; reasoningEffort?: ReasoningEffortId } = {
-    ...modelOptions,
+    ...(model !== undefined ? splitModel(model) : {}),
     ...(thinking !== undefined ? { reasoningEffort: thinking as ReasoningEffortId } : {}),
   }
+  return Object.keys(routeOptions).length > 0 ? routeOptions : undefined
+}
+
+export function buildStartRequest(input: BuildStartRequestInput): Omit<SubagentStartRequest, 'signal'> & ChildComposition {
+  const { agentName, prompt, parent, persona, toolName, leafDenyTools, hostKnownTools, model, displayName, thinking } = input
+  // TODO(alpha): expose a frontmatter `maxTokens` → `agentOptions.maxTokens`
+  //   (native since v0.1.2-alpha) alongside model/thinking.
+  const routeOptions = buildRouteOptions(model, thinking)
   // The inline `persona`/`toolFilter` composition is read by the 0.2.0 line's
   // start request; the 0.2.1 line's dispatch strips it back off and reserves
   // it out-of-band (see `activateWithReservedComposition`).
@@ -624,7 +579,7 @@ export function buildStartRequest(input: BuildStartRequestInput): Omit<SubagentS
     toolFilter: {
       deny: [...leafDenyList(toolName, leafDenyTools, hostKnownTools)],
     },
-    ...(Object.keys(routeOptions).length > 0 ? { agentOptions: routeOptions } : {}),
+    ...(routeOptions !== undefined ? { agentOptions: routeOptions } : {}),
   }
   return request
 }
@@ -770,43 +725,31 @@ async function activateWithReservedComposition(
     persona: request.persona,
     ...(request.toolFilter !== undefined ? { toolFilter: request.toolFilter } : {}),
   })
-  const arm = roundCapController !== undefined
-    && roundCap.cap !== null
-    && shouldArm({
-      registryDispatched: true,
-      webMounted: isWebMounted?.() === true,
-      callerIsTui: isTuiSurfaceAgent(parent),
-    })
-  if (arm && roundCapController !== undefined && roundCap.cap !== null) {
-    roundCapController.register({
-      childId,
-      parentId: parent.id,
-      agent: null,
-      cap: roundCap.cap,
-      grace: roundCap.grace,
-      boundarySeq: 0,
-    })
-    if (delivery === 'caller') holdForegroundRoundCap(childId)
-  }
+  const armedEntry = armRoundCapIfNeeded({
+    controller: roundCapController,
+    childId,
+    parentId: parent.id,
+    parent,
+    cap: roundCap.cap,
+    grace: roundCap.grace,
+    registryDispatched: true,
+    isWebMounted,
+  })
+  if (armedEntry !== undefined && delivery === 'caller') holdForegroundRoundCap(childId)
   let activation: SubagentActivation
   try {
-    // 0.2.2-rc.2 flattened `SubagentActivationSpec`: the start-request fields
-    // ride the spec itself; pre-rc.2 lines read the nested `request`. The
-    // dispatch object carries this plugin's `ChildComposition` extras either
-    // way — every host generation ignores what it does not know — and the
-    // reserved `childId` reaches the spec on both shapes. The cast is the
-    // cross-generation wire contract, not a narrowing dodge.
+    // 0.2.2-rc.2 flattened `SubagentActivationSpec`: pre-rc.2 lines read nested `request`.
     const spec = (rc2ChildSurface(ctx)
       ? { provider, label, childId, signal, delivery, ...request }
       : { provider, label, childId, signal, delivery, request }) as SubagentActivationSpec
     activation = await ctx.subagents.startActivation(spec)
   } catch (error) {
-    if (arm && roundCapController !== undefined) roundCapController.unregister(childId)
+    if (armedEntry !== undefined && roundCapController !== undefined) roundCapController.unregister(childId)
     releaseForegroundRoundCap(childId)
     releaseChildComposition(childId)
     throw error
   }
-  if (arm && roundCapController !== undefined) {
+  if (armedEntry !== undefined && roundCapController !== undefined) {
     const child = ctx.agents.get(childId)
     if (child !== undefined) roundCapController.bindAgent(childId, child)
   }
@@ -891,8 +834,7 @@ export function runAgentTool(ctx: Context, cfg: RunAgentConfig) {
   // at build time (refreshRoster rebuilds the definition when the toggle
   // changes). The execute-time check below re-reads the live value, so a
   // hot-swap takes effect immediately even before the description refreshes.
-  const { rosterText, nameList } = buildRoster(dir, cfg)
-  const agyMember = visibleBuiltinAgy(dir, agyRoutingOf(cfg))
+  const { rosterText, names: rosterNames, nameList, agyMember } = buildRoster(dir, cfg)
   // S7: use_agent itself is concurrency-safe, but agy runs are capped and
   // over-cap calls fail immediately — teach the model to dispatch one at a time.
   // A stopped agy run is a user decision, not a transient failure: suppress the
@@ -1114,7 +1056,7 @@ export function runAgentTool(ctx: Context, cfg: RunAgentConfig) {
         }
       }
       // Re-check existence at execute time with a friendly, roster-aware error.
-      const agent = loadAgent(dir, args.agent, nameList === '' ? [] : nameList.split(',').map((n) => n.trim()))
+      const agent = loadAgent(dir, args.agent, [...rosterNames])
       // `deep` (and any `maxDepth` a caller carries) stay inert, but an
       // explicit declaration now earns a one-line deprecation warning.
       warnDeprecatedDelegation(ctx, { deepDeclared: agent.meta.deepDeclared })
@@ -1149,10 +1091,31 @@ export function runAgentTool(ctx: Context, cfg: RunAgentConfig) {
       const efforts = preliminarySwitches.thinking === undefined
         ? undefined
         : await supportedModelEfforts(ctx, preliminarySwitches.model, exec.signal)
-      const switches = resolveAgentSwitches(args.agent, { ...switchInput, efforts })
+      const switches = efforts === undefined
+        ? preliminarySwitches
+        : resolveAgentSwitches(args.agent, { ...switchInput, efforts })
       const runtime = { model: switches.model, thinking: switches.thinking }
-      const roundCap = Object.freeze(roundCapSettingsForAgent(args.agent, agent.meta, cfg))
+      const roundCap: AgentRoundCapSettings = Object.freeze({
+        cap: switches.cap,
+        grace: currentRoundCapGrace(cfg.roundCapGrace),
+      })
       const label = agent.meta.displayName ?? args.agent
+      const buildRequest = () => {
+        const { label: _requestLabel, ...req } = buildStartRequest({
+          agentName: args.agent,
+          prompt: args.prompt,
+          parent,
+          persona: agent.body,
+          deep: agent.meta.deep,
+          toolName: cfg.toolName,
+          leafDenyTools: cfg.leafDenyTools,
+          hostKnownTools,
+          model: runtime.model,
+          displayName: agent.meta.displayName,
+          thinking: runtime.thinking as ThinkingLevel | undefined,
+        })
+        return req
+      }
 
       // Background dispatch: a durable continuable conversation on the same
       // provider (the alpha.4 interaction model). The call resolves at inbox
@@ -1175,19 +1138,7 @@ export function runAgentTool(ctx: Context, cfg: RunAgentConfig) {
         )
       }
       if (wantsBackground) {
-        const { label: _requestLabel, ...request } = buildStartRequest({
-          agentName: args.agent,
-          prompt: args.prompt,
-          parent,
-          persona: agent.body,
-          deep: agent.meta.deep,
-          toolName: cfg.toolName,
-          leafDenyTools: cfg.leafDenyTools,
-          hostKnownTools,
-          model: runtime.model,
-          displayName: agent.meta.displayName,
-          thinking: runtime.thinking as ThinkingLevel | undefined,
-        })
+        const request = buildRequest()
         const { childId } = typeof ctx.subagents.startActivation === 'function'
           ? await activateWithReservedComposition(
               ctx, cfg.provider, label, request, exec.signal, 'parent', parent, roundCap,
@@ -1252,13 +1203,7 @@ export function runAgentTool(ctx: Context, cfg: RunAgentConfig) {
       }
 
       if (decision === 'resume' && candidate !== undefined) {
-        const modelOptions = splitModel(runtime.model ?? '')
-        const resumeOptions = {
-          ...modelOptions,
-          ...(runtime.thinking !== undefined
-            ? { reasoningEffort: runtime.thinking as ReasoningEffortId }
-            : {}),
-        }
+        const resumeOptions = buildRouteOptions(runtime.model, runtime.thinking)
         const armResume = cfg.roundCapController !== undefined
           && roundCap.cap !== null
           && shouldArm({
@@ -1275,19 +1220,23 @@ export function runAgentTool(ctx: Context, cfg: RunAgentConfig) {
             persona: agent.body,
             // Every child (fresh or resumed) loses every spawn tool.
             toolFilter: { deny: [...leafDenyList(cfg.toolName, cfg.leafDenyTools, hostKnownTools)] },
-            agentOptions: Object.keys(resumeOptions).length > 0 ? resumeOptions : undefined,
+            agentOptions: resumeOptions,
             continuationPrompt: buildContinuationPrompt(candidate.classification.endedAs, args.prompt),
             noticeSummary: `resume interrupted "${args.agent}" subagent run`,
             signal: exec.signal,
             onResumed: (child, boundarySeq) => {
-              if (!armResume || cfg.roundCapController === undefined || roundCap.cap === null) return
-              cfg.roundCapController.register({
+              if (!armResume) return
+              armRoundCapIfNeeded({
+                controller: cfg.roundCapController,
                 childId: candidate.childId,
                 parentId: parent.id,
+                parent,
                 agent: child,
                 cap: roundCap.cap,
                 grace: roundCap.grace,
                 boundarySeq,
+                registryDispatched: true,
+                isWebMounted: cfg.isWebMounted,
               })
             },
           })
@@ -1323,19 +1272,7 @@ export function runAgentTool(ctx: Context, cfg: RunAgentConfig) {
       // frontmatter `thinking` effort (native agentOptions.reasoningEffort)
       // are applied by the pure builder (see buildStartRequest). `deep` is an
       // inert compatibility field.
-      const { label: _requestLabel, ...request } = buildStartRequest({
-        agentName: args.agent,
-        prompt: args.prompt,
-        parent,
-        persona: agent.body,
-        deep: agent.meta.deep,
-        toolName: cfg.toolName,
-        leafDenyTools: cfg.leafDenyTools,
-        hostKnownTools,
-        model: runtime.model,
-        displayName: agent.meta.displayName,
-        thinking: runtime.thinking as ThinkingLevel | undefined,
-      })
+      const request = buildRequest()
       const signal = exec.signal
 
       const run = typeof ctx.subagents.startActivation === 'function'

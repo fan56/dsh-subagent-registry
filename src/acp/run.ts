@@ -37,6 +37,7 @@ import {
 import { createAcpConnection } from './ndjson.ts'
 import { formatAgyResultHeader } from './result-header.ts'
 import type { AgyModelOption } from '../preset-contract.ts'
+import { AGY_THINKING_TIERS } from '../shared.ts'
 
 /** How to answer the child's `session/request_permission` prompts. */
 export type AgyPermissionPolicy = 'allow' | 'reject'
@@ -90,7 +91,7 @@ export const DEFAULT_EOF_GRACE_MS = 6_000
 export const DEFAULT_GRACE_MS = 3_000
 const HANDSHAKE_REQUEST_GRACE_MS = 5_000
 const PROMPT_REQUEST_GRACE_MS = 1_000
-const THINKING_LEVELS = ['low', 'medium', 'high', 'xhigh'] as const
+const THINKING_LEVELS = AGY_THINKING_TIERS
 
 /** Transport deadlines derived from the two host-level deadlines. */
 export interface AgyTimeoutPlan {
@@ -138,18 +139,6 @@ export const EMPTY_MODEL_OPTIONS_HINT = 'agy 未返回可选列表（本机 agy 
 
 const toError = (value: unknown): Error => value instanceof Error ? value : new Error(String(value))
 
-/** Extract only safe numbers from an already-classified remote error. */
-function remoteFacts(fact: string | undefined): { rpcCode?: number; rpcMessage?: string } {
-  if (fact === undefined) return {}
-  const code = /jsonrpc code (-?\d+)/.exec(fact)
-  const message = /message: (.*)$/.exec(fact)
-  return {
-    ...(code === null ? {} : { rpcCode: Number(code[1]) }),
-    // The remote message is for classification and logs only — never for a fact.
-    ...(message === null ? {} : { rpcMessage: message[1] }),
-  }
-}
-
 /**
  * Rebuild a diagnostic-safe error: classify with the remote message (so auth /
  * quota text hints still resolve to the right code) but drop that message from
@@ -164,13 +153,13 @@ function diagnosticError(error: unknown, stage: AcpStage): ReturnType<typeof cla
     const errno = (error as NodeJS.ErrnoException).code
     return classifyAcpError({ errno: typeof errno === 'string' ? errno : undefined }, stage)
   }
-  const original = error as ReturnType<typeof classifyAcpError>
-  const { rpcCode, rpcMessage } = remoteFacts(original.fact)
+  const original = error as AcpError
+  const { rpcCode, remoteMessage } = original
   const code = classifyAcpError({
     code: original.code === ACP_CODES.AGENT_ERROR ? undefined : original.code,
     rpcCode,
     // Pass into the classifier for text hints; the resulting fact is rebuilt below.
-    ...(rpcMessage === undefined ? {} : { text: rpcMessage }),
+    ...(remoteMessage === undefined ? {} : { text: remoteMessage }),
   }, stage)
   const safe: string[] = []
   if (rpcCode !== undefined) safe.push(`jsonrpc code ${rpcCode}`)
@@ -230,21 +219,29 @@ function configOption(source: unknown, configId: string): unknown {
   return undefined
 }
 
-/** Read one option's values; accept both bare strings and `{ value, name }` entries. */
-function configOptionValues(source: unknown, configId: string): readonly string[] | undefined {
+/** Parse one option's entries into `{ value, name? }`; accepts bare strings or objects. */
+function parseConfigOptions(source: unknown, configId: string): AgyModelOption[] | undefined {
   const item = configOption(source, configId)
   if (item === null || typeof item !== 'object') return undefined
   const values = Reflect.get(item, 'options')
   if (!Array.isArray(values)) return undefined
-  const parsed: string[] = []
+  const parsed: AgyModelOption[] = []
   for (const value of values) {
-    if (typeof value === 'string' && value !== '') parsed.push(value)
+    if (typeof value === 'string' && value !== '') parsed.push({ value })
     else if (value !== null && typeof value === 'object') {
       const id = Reflect.get(value, 'value') ?? Reflect.get(value, 'id')
-      if (typeof id === 'string' && id !== '') parsed.push(id)
+      if (typeof id === 'string' && id !== '') {
+        const name = Reflect.get(value, 'name')
+        parsed.push({ value: id, ...(typeof name === 'string' && name !== '' ? { name } : {}) })
+      }
     }
   }
   return parsed
+}
+
+/** Read one option's values; accept both bare strings and `{ value, name }` entries. */
+function configOptionValues(source: unknown, configId: string): readonly string[] | undefined {
+  return parseConfigOptions(source, configId)?.map(option => option.value)
 }
 
 // ---------------------------------------------------------------------------
@@ -263,22 +260,8 @@ export function lastSeenModelOptions(): readonly AgyModelOption[] {
 
 /** Record the model options carried by a handshake reply (no-op when absent or empty). */
 function recordModelOptions(source: unknown): void {
-  const item = configOption(source, 'model')
-  if (item === null || typeof item !== 'object') return
-  const values = Reflect.get(item, 'options')
-  if (!Array.isArray(values) || values.length === 0) return
-  const parsed: AgyModelOption[] = []
-  for (const value of values) {
-    if (typeof value === 'string' && value !== '') parsed.push({ value })
-    else if (value !== null && typeof value === 'object') {
-      const id = Reflect.get(value, 'value') ?? Reflect.get(value, 'id')
-      if (typeof id === 'string' && id !== '') {
-        const name = Reflect.get(value, 'name')
-        parsed.push({ value: id, ...(typeof name === 'string' && name !== '' ? { name } : {}) })
-      }
-    }
-  }
-  if (parsed.length > 0) seenModelOptions = parsed
+  const parsed = parseConfigOptions(source, 'model')
+  if (parsed !== undefined && parsed.length > 0) seenModelOptions = parsed
 }
 
 /** Read the effective value for a specific `session/set_config_option` configId. */
@@ -300,25 +283,39 @@ function promptTokens(answer: unknown): number | undefined {
   const usage = Reflect.get(answer, 'usage')
   if (usage === null || typeof usage !== 'object') return undefined
   const totalTokens = Reflect.get(usage, 'totalTokens')
-  if (totalTokens !== undefined) {
-    return typeof totalTokens === 'number' && Number.isSafeInteger(totalTokens) && totalTokens >= 0
-      ? totalTokens : undefined
-  }
-  const total = Reflect.get(usage, 'total')
-  return typeof total === 'number' && Number.isSafeInteger(total) && total >= 0 ? total : undefined
+  const candidate = totalTokens !== undefined ? totalTokens : Reflect.get(usage, 'total')
+  return typeof candidate === 'number' && Number.isSafeInteger(candidate) && candidate >= 0 ? candidate : undefined
 }
 
-/** Keep the LAST 4 KB of stderr (aligned to a code point), for logs only. */
-function appendStderr(tail: { text: string }, chunk: Buffer | Uint8Array): void {
-  const bytes = Buffer.concat([Buffer.from(tail.text, 'utf8'), Buffer.from(chunk)])
-  if (bytes.byteLength <= STDERR_TAIL_BYTES) {
-    tail.text = bytes.toString('utf8')
+/** Retain only the last STDERR_TAIL_BYTES bytes without decoding UTF-8 per chunk. */
+function appendStderr(tail: { buf: Buffer }, chunk: Buffer | Uint8Array): void {
+  const incoming = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk)
+  const combined = incoming.byteLength >= STDERR_TAIL_BYTES
+    ? incoming.subarray(incoming.byteLength - STDERR_TAIL_BYTES)
+    : Buffer.concat([tail.buf, incoming])
+  if (combined.byteLength <= STDERR_TAIL_BYTES) {
+    tail.buf = combined
     return
   }
-  let start = bytes.byteLength - STDERR_TAIL_BYTES
-  // Skip continuation bytes so the retained tail starts on a code point.
-  while (start < bytes.byteLength && (bytes[start] & 0xc0) === 0x80) start++
-  tail.text = bytes.subarray(start).toString('utf8')
+  tail.buf = combined.subarray(combined.byteLength - STDERR_TAIL_BYTES)
+}
+
+function decodeStderrTail(buf: Buffer): string {
+  if (buf.byteLength === 0) return ''
+  let start = 0
+  while (start < buf.byteLength && (buf[start] & 0xc0) === 0x80) start++
+  return buf.subarray(start).toString('utf8')
+}
+
+function createTimeoutRace(ms: number, code: (typeof ACP_CODES)[keyof typeof ACP_CODES], getStage: () => AcpStage): {
+  promise: Promise<never>
+  clear: () => void
+} {
+  let timer: ReturnType<typeof setTimeout> | undefined
+  const promise: Promise<never> = new Promise((_, reject) => {
+    timer = setTimeout(() => reject(classifyAcpError({ code }, getStage())), ms)
+  })
+  return { promise, clear: () => { if (timer !== undefined) clearTimeout(timer) } }
 }
 
 /**
@@ -385,7 +382,7 @@ export async function startAgyRun(
   )
   rejected.catch(() => {})
 
-  const stderr = { text: '' }
+  const stderr = { buf: Buffer.alloc(0) }
   child.stderr?.on('data', (chunk: Buffer) => appendStderr(stderr, chunk))
 
   const fold = new AssistantOutputFold()
@@ -499,7 +496,8 @@ export async function startAgyRun(
     if (flags.promptAt !== undefined) {
       log(`[agy-acp] result → process exit ${Date.now() - flags.promptAt}ms`)
     }
-    if (stderr.text !== '') log(`[agy-acp] stderr tail: ${stderr.text}`)
+    const stderrText = decodeStderrTail(stderr.buf)
+    if (stderrText !== '') log(`[agy-acp] stderr tail: ${stderrText}`)
   })())
 
   const textBlocks = (): readonly ContentBlock[] => fold.collect() ?? []
@@ -523,13 +521,58 @@ export async function startAgyRun(
 
   try {
     stage = 'initialize'
-    let handshakeTimer: ReturnType<typeof setTimeout> | undefined
-    const handshakeTimeout: Promise<never> = new Promise((_, reject) => {
-      handshakeTimer = setTimeout(
-        () => reject(classifyAcpError({ code: ACP_CODES.HANDSHAKE_TIMEOUT }, stage)),
-        spec.handshakeTimeoutMs ?? DEFAULT_HANDSHAKE_TIMEOUT_MS,
-      )
-    })
+    const handshakeRace = createTimeoutRace(
+      spec.handshakeTimeoutMs ?? DEFAULT_HANDSHAKE_TIMEOUT_MS,
+      ACP_CODES.HANDSHAKE_TIMEOUT,
+      () => stage,
+    )
+    const applyConfigOption = async (opts: {
+      id: string
+      configId: 'model' | 'thought_level'
+      label: 'model' | 'thinking'
+      noun: string
+      source: unknown
+      requested: string
+      emptyHint?: string
+      onlyWrapAgentError?: boolean
+      onApplied?: (applied: unknown) => void
+    }): Promise<string> => {
+      const available = configOptionValues(opts.source, opts.configId)
+      const hasOptions = available !== undefined && available.length > 0
+      if (hasOptions && !available.includes(opts.requested)) {
+        throw new AcpConfigError('new-session',
+          `agy ${opts.label} "${truncateUtf8(opts.requested, MODEL_VALUE_MAX_BYTES)}" is not an available ${opts.noun}; ` +
+          `available: ${truncateUtf8(available.join(', '), MODEL_OPTIONS_MAX_BYTES)}`)
+      }
+      let applied: unknown
+      try {
+        applied = await connection.request('session/set_config_option', {
+          sessionId: opts.id, configId: opts.configId, value: opts.requested,
+        }, timeouts.handshakeRequestTimeoutMs)
+        opts.onApplied?.(applied)
+      } catch (error: unknown) {
+        if (opts.onlyWrapAgentError) {
+          if (!(error instanceof AcpError) || error.code !== ACP_CODES.AGENT_ERROR) throw error
+        } else if (hasOptions) {
+          throw error
+        }
+        const original = toError(error) as AcpError
+        const { rpcCode, remoteMessage } = original
+        const suffix = opts.emptyHint !== undefined ? `; ${opts.emptyHint}` : ''
+        throw new AcpConfigError('new-session',
+          `agy set_config_option rejected ${opts.label} "${truncateUtf8(opts.requested, MODEL_VALUE_MAX_BYTES)}"` +
+          `${rpcCode === undefined ? '' : ` (jsonrpc code ${rpcCode})`}${suffix}`,
+          remoteMessage)
+      }
+      const current = configCurrentValue(applied, opts.configId)
+      if (current !== undefined && current !== opts.requested) {
+        const suffix = !hasOptions && opts.emptyHint !== undefined ? `; ${opts.emptyHint}` : ''
+        throw new AcpConfigError('new-session',
+          `agy set_config_option returned currentValue "${truncateUtf8(current, MODEL_VALUE_MAX_BYTES)}" ` +
+          `instead of "${truncateUtf8(opts.requested, MODEL_VALUE_MAX_BYTES)}"${suffix}`)
+      }
+      return current ?? opts.requested
+    }
     try {
       await Promise.race([
         (async (): Promise<void> => {
@@ -546,97 +589,47 @@ export async function startAgyRun(
           if (requestedModel === undefined || requestedModel === '') {
             model = sessionModel(session) ?? model
           } else {
-            const available = configOptionValues(session, 'model')
-            const hasFamilies = available !== undefined && available.length > 0
-            // Validate only against a NON-EMPTY family list. Real `agy acp`
-            // (T39) returns `options: []`; a local whitelist check against an
-            // empty array would reject every value, so let the RPC decide.
-            if (hasFamilies && !available.includes(requestedModel)) {
-              throw new AcpConfigError('new-session',
-                `agy model "${truncateUtf8(requestedModel, MODEL_VALUE_MAX_BYTES)}" is not an available model family; ` +
-                `available: ${truncateUtf8(available.join(', '), MODEL_OPTIONS_MAX_BYTES)}`)
-            }
-            // client → server request (the T6/T35 probe sends the same envelope).
-            try {
-              modelApplied = await connection.request('session/set_config_option', {
-                sessionId: id, configId: 'model', value: requestedModel,
-              }, timeouts.handshakeRequestTimeoutMs)
-              recordModelOptions(modelApplied)
-            } catch (error: unknown) {
-              if (hasFamilies) throw error
-              // Empty/missing options: fail loud with actionable guidance; the
-              // jsonrpc code survives, the remote message stays log-only.
-              const original = toError(error) as ReturnType<typeof classifyAcpError>
-              const { rpcCode, rpcMessage } = remoteFacts(original.fact)
-              throw new AcpConfigError('new-session',
-                `agy set_config_option rejected model "${truncateUtf8(requestedModel, MODEL_VALUE_MAX_BYTES)}"` +
-                `${rpcCode === undefined ? '' : ` (jsonrpc code ${rpcCode})`}; ${EMPTY_MODEL_OPTIONS_HINT}`,
-                rpcMessage)
-            }
-            const current = configCurrentValue(modelApplied, 'model')
-            if (current !== undefined && current !== requestedModel) {
-              throw new AcpConfigError('new-session',
-                `agy set_config_option returned currentValue "${truncateUtf8(current, MODEL_VALUE_MAX_BYTES)}" ` +
-                `instead of "${truncateUtf8(requestedModel, MODEL_VALUE_MAX_BYTES)}"` +
-                (hasFamilies ? '' : `; ${EMPTY_MODEL_OPTIONS_HINT}`))
-            }
-            // Show the value agy reports as effective, falling back to the
-            // requested family when the result carries no currentValue.
-            model = current ?? requestedModel
+            model = await applyConfigOption({
+              id,
+              configId: 'model',
+              label: 'model',
+              noun: 'model family',
+              source: session,
+              requested: requestedModel,
+              emptyHint: EMPTY_MODEL_OPTIONS_HINT,
+              onApplied: (applied) => {
+                modelApplied = applied
+                recordModelOptions(applied)
+              },
+            })
           }
 
           const requestedThinking = requestedThinkingSpec
           if (requestedThinking !== undefined) {
-            // Model changes can alter thought_level options. Prefer the model
-            // response, but fall back to session/new when it omits the entry.
             const hasRequestedModel = requestedModel !== undefined && requestedModel !== ''
             const thinkingSource = hasRequestedModel && configOption(modelApplied, 'thought_level') !== undefined
               ? modelApplied : session
             if (thinkingSource === session && hasRequestedModel) {
               log('[agy-acp] model response omitted thought_level options; using session/new options')
             }
-            const available = configOptionValues(thinkingSource, 'thought_level')
-            const hasOptions = available !== undefined && available.length > 0
-            if (hasOptions && !available.includes(requestedThinking)) {
-              throw new AcpConfigError('new-session',
-                `agy thinking "${truncateUtf8(requestedThinking, MODEL_VALUE_MAX_BYTES)}" is not an available thinking level; ` +
-                `available: ${truncateUtf8(available.join(', '), MODEL_OPTIONS_MAX_BYTES)}`)
-            }
-            let appliedThinking: unknown
-            try {
-              appliedThinking = await connection.request('session/set_config_option', {
-                sessionId: id, configId: 'thought_level', value: requestedThinking,
-              }, timeouts.handshakeRequestTimeoutMs)
-            } catch (error: unknown) {
-              // Only a remote JSON-RPC rejection (classified AGENT_ERROR, the
-              // same precedent as the model branch's `hasFamilies` rethrow) is
-              // a thinking-tier problem worth a config fact. Early exit,
-              // protocol break, auth, transport timeout and cancel keep their
-              // own codes — diagnosticError passes an AcpConfigError through
-              // verbatim, so swallowing them here would misreport a dead child
-              // or a lost login as a bad tier.
-              if (!(error instanceof AcpError) || error.code !== ACP_CODES.AGENT_ERROR) throw error
-              const { rpcCode, rpcMessage } = remoteFacts(error.fact)
-              throw new AcpConfigError('new-session',
-                `agy set_config_option rejected thinking "${truncateUtf8(requestedThinking, MODEL_VALUE_MAX_BYTES)}"` +
-                `${rpcCode === undefined ? '' : ` (jsonrpc code ${rpcCode})`}; 请用 agy models 核对可用档位`,
-                rpcMessage)
-            }
-            const current = configCurrentValue(appliedThinking, 'thought_level')
-            if (current !== undefined && current !== requestedThinking) {
-              throw new AcpConfigError('new-session',
-                `agy set_config_option returned currentValue "${truncateUtf8(current, MODEL_VALUE_MAX_BYTES)}" ` +
-                `instead of "${truncateUtf8(requestedThinking, MODEL_VALUE_MAX_BYTES)}"`)
-            }
-            thinking = current ?? requestedThinking
+            thinking = await applyConfigOption({
+              id,
+              configId: 'thought_level',
+              label: 'thinking',
+              noun: 'thinking level',
+              source: thinkingSource,
+              requested: requestedThinking,
+              emptyHint: '请用 agy models 核对可用档位',
+              onlyWrapAgentError: true,
+            })
           }
         })(),
-        handshakeTimeout,
+        handshakeRace.promise,
         cancelRace,
         rejected,
       ])
     } finally {
-      if (handshakeTimer !== undefined) clearTimeout(handshakeTimer)
+      handshakeRace.clear()
     }
     log(`[agy-acp] session ${sessionId} ready in ${Date.now() - startedAt}ms · cwd ${cwd} · argv ${argv.join(' ')}`)
   } catch (error: unknown) {
@@ -650,13 +643,7 @@ export async function startAgyRun(
     throw withOutcome(diagnosticError(error, stage), outcome)
   }
 
-  let taskTimer: ReturnType<typeof setTimeout> | undefined
-  const taskTimeout: Promise<never> = new Promise((_, reject) => {
-    taskTimer = setTimeout(
-      () => reject(classifyAcpError({ code: ACP_CODES.TIMEOUT }, 'prompt')),
-      timeouts.taskTimeoutMs,
-    )
-  })
+  const taskRace = createTimeoutRace(timeouts.taskTimeoutMs, ACP_CODES.TIMEOUT, () => 'prompt')
 
   const result: Promise<SubagentResult> = settleRunResult({
     attempt: async () => {
@@ -666,7 +653,7 @@ export async function startAgyRun(
             sessionId: sessionId as string,
             prompt: promptBlocks(request.prompt),
           }, timeouts.promptRequestTimeoutMs),
-          taskTimeout,
+          taskRace.promise,
           cancelRace,
           rejected,
         ])
@@ -695,7 +682,7 @@ export async function startAgyRun(
         }
         throw error
       } finally {
-        if (taskTimer !== undefined) clearTimeout(taskTimer)
+        taskRace.clear()
       }
     },
     collectOutput: failureOutput,

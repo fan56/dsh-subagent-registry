@@ -127,25 +127,62 @@ export type StoreLoadResult =
  * executions get structured `no-session` results.
  */
 export function createStoreBinding(session: Session | undefined, collector: StoreCollector): PtcBindingNamespace {
-  function requireSession(): Session | string {
-    if (session === undefined) return 'store: no live session is attached to this execution'
-    return session
+  // Incremental branch replay cache for this codemode run: avoids O(N²) full-log
+  // re-reads and re-stringifying every live key on every store()/load() call.
+  const state = new Map<string, PtcJsonValue>()
+  const keyBytes = new Map<string, number>()
+  let totalBytes = 0
+  let replayedCount = 0
+  let lastEventRef: { type: string; data: unknown } | undefined
+
+  function syncState(resolved: Session): void {
+    const liveSeq = (resolved as { seq?: unknown }).seq
+    if (typeof liveSeq === 'number' && liveSeq === replayedCount) return
+    const events = branchEvents(resolved)
+    if (events.length < replayedCount || (replayedCount > 0 && events[replayedCount - 1] !== lastEventRef)) {
+      state.clear()
+      keyBytes.clear()
+      totalBytes = 0
+      replayedCount = 0
+      lastEventRef = undefined
+    }
+    for (let i = replayedCount; i < events.length; i++) {
+      const event = events[i]
+      if (event.type !== STORE_EVENT_TYPE) continue
+      const data = event.data as { key?: unknown; value?: unknown }
+      if (typeof data.key !== 'string') continue
+      const val = data.value as PtcJsonValue
+      const prevBytes = keyBytes.get(data.key) ?? 0
+      const nextBytes = valueBytes(val)
+      state.set(data.key, val)
+      keyBytes.set(data.key, nextBytes)
+      totalBytes += nextBytes - prevBytes
+    }
+    replayedCount = events.length
+    lastEventRef = replayedCount > 0 ? events[replayedCount - 1] : undefined
+  }
+
+  function resolveKeyArg(args: unknown, op: 'store' | 'load'): { session: Session; key: string; args: Record<string, unknown> } | { error: string; message: string } {
+    if (session === undefined) return { error: 'no-session', message: 'store: no live session is attached to this execution' }
+    if (typeof args !== 'object' || args === null) {
+      return {
+        error: op === 'store' ? 'invalid-value' : 'invalid-key',
+        message: op === 'store' ? 'store expects { key, value }' : 'load expects { key }',
+      }
+    }
+    const record = args as Record<string, unknown>
+    if (!validateKey(record.key)) {
+      return { error: 'invalid-key', message: `${op}: key must be a non-empty string of at most ${STORE_KEY_LIMIT_CHARS} chars` }
+    }
+    return { session, key: record.key, args: record }
   }
 
   const functions: Record<string, (args: unknown) => Promise<PtcJsonValue>> = {
     async store(args): Promise<PtcJsonValue> {
-      const resolved = requireSession()
-      if (typeof resolved === 'string') {
-        return { ok: false, error: 'no-session', message: resolved }
-      }
-      if (typeof args !== 'object' || args === null) {
-        return { ok: false, error: 'invalid-value', message: 'store expects { key, value }' }
-      }
-      const { key, value } = args as { key?: unknown; value?: unknown }
-      if (!validateKey(key)) {
-        return { ok: false, error: 'invalid-key', message: `store: key must be a non-empty string of at most ${STORE_KEY_LIMIT_CHARS} chars` }
-      }
-      const bytes = valueBytes(value as PtcJsonValue)
+      const req = resolveKeyArg(args, 'store')
+      if ('error' in req) return { ok: false, ...req }
+      const value = req.args.value as PtcJsonValue
+      const bytes = valueBytes(value)
       if (bytes > STORE_VALUE_LIMIT_BYTES) {
         return {
           ok: false,
@@ -153,32 +190,34 @@ export function createStoreBinding(session: Session | undefined, collector: Stor
           message: `store: value is ${bytes} bytes, over the ${STORE_VALUE_LIMIT_BYTES}-byte per-value quota — store rides the durable session log, so large payloads belong in files (write via run_code host tools), not in store`,
         }
       }
-      const state = replayStore(branchEvents(resolved))
-      const previous = state.has(key) ? valueBytes(state.get(key) as PtcJsonValue) : 0
-      if (stateBytes(state) - previous + bytes > STORE_TOTAL_LIMIT_BYTES) {
+      syncState(req.session)
+      const previous = keyBytes.get(req.key) ?? 0
+      if (totalBytes - previous + bytes > STORE_TOTAL_LIMIT_BYTES) {
         return {
           ok: false,
           error: 'quota-exceeded',
           message: `store: this branch's state is at the ${STORE_TOTAL_LIMIT_BYTES}-byte total quota — drop old keys or move bulk data into files; the quota exists because store rides the durable session log`,
         }
       }
-      resolved.append(STORE_EVENT_TYPE, { key, value: (value ?? null) as PtcJsonValue })
+      const stored = (value ?? null) as PtcJsonValue
+      const appended = req.session.append(STORE_EVENT_TYPE, { key: req.key, value: stored }) as { type: string; data: unknown } | undefined
+      const liveSeq = (req.session as { seq?: unknown }).seq
+      if (typeof liveSeq === 'number' && liveSeq === replayedCount + 1) {
+        state.set(req.key, stored)
+        keyBytes.set(req.key, bytes)
+        totalBytes += bytes - previous
+        replayedCount += 1
+        lastEventRef = appended
+      }
       collector.storeWrites += 1
       return { ok: true, bytes }
     },
     async load(args): Promise<PtcJsonValue> {
-      const resolved = requireSession()
-      if (typeof resolved === 'string') return { error: 'no-session', message: resolved }
-      if (typeof args !== 'object' || args === null) {
-        return { error: 'invalid-key', message: 'load expects { key }' }
-      }
-      const key = (args as { key?: unknown }).key
-      if (!validateKey(key)) {
-        return { error: 'invalid-key', message: `load: key must be a non-empty string of at most ${STORE_KEY_LIMIT_CHARS} chars` }
-      }
-      const state = replayStore(branchEvents(resolved))
-      if (!state.has(key)) return { found: false }
-      return { found: true, value: state.get(key) as PtcJsonValue }
+      const req = resolveKeyArg(args, 'load')
+      if ('error' in req) return req
+      syncState(req.session)
+      if (!state.has(req.key)) return { found: false }
+      return { found: true, value: state.get(req.key) as PtcJsonValue }
     },
   }
 

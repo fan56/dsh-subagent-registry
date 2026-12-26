@@ -1,6 +1,8 @@
 /** Controller behind the agy panel: reads the host projection face, folds it, and owns stop feedback. */
 import type { Language } from '../preset-contract.ts'
 import { agyStringsFor } from './strings.ts'
+import { ExternalStore } from './helpers.ts'
+import { errorMessage } from '../shared.ts'
 import {
   createSettlementCache, reduceAgyStatus,
   type AgyCatalogRow, type AgyHistoryWindow, type AgySettlement, type AgySettlementCache, type AgyStatusRow,
@@ -64,17 +66,10 @@ const POLL_MS = 3_000
 
 const expansionKey = (sessionId: string, rowId: string): string => `${sessionId}\u0000${rowId}`
 
-function messageOf(error: unknown): string {
-  return error instanceof Error ? error.message : String(error)
-}
-
 /** One instance per plugin activation; React mount/unmount only starts and stops polling. */
-export class AgyController {
-  private snapshot: AgySnapshot
-  private readonly listeners = new Set<() => void>()
+export class AgyController extends ExternalStore<AgySnapshot> {
   private readonly cache: AgySettlementCache = createSettlementCache()
   private readonly expanded = new Set<string>()
-  private disposed = false
   private active = false
   private loading?: Promise<void>
   private loadingSessionId?: string
@@ -86,21 +81,14 @@ export class AgyController {
   private readonly client: AgyClient
 
   constructor(client: AgyClient, language: Language = 'zh') {
-    this.client = client
-    this.snapshot = {
+    super({
       status: 'idle', rows: [], language, sessionId: undefined, historyWindow: undefined, observedAt: 0, busy: {},
       backgroundTimeoutMs: DEFAULT_AGY_BACKGROUND_TIMEOUT_MS, expanded: {},
-    }
+    })
+    this.client = client
   }
   setLanguage = (language: Language): void => {
     if (this.snapshot.language !== language) this.publish({ language })
-  }
-  getSnapshot = (): AgySnapshot => this.snapshot
-  subscribe = (listener: () => void): (() => void) => { this.listeners.add(listener); return () => { this.listeners.delete(listener) } }
-  private publish(patch: Partial<AgySnapshot>): void {
-    if (this.disposed) return
-    this.snapshot = { ...this.snapshot, ...patch }
-    for (const listener of this.listeners) listener()
   }
 
   /** Expansion is per (sessionId, row.id): the same id in another session stays collapsed. */
@@ -115,7 +103,7 @@ export class AgyController {
   }
   /** Settlement body already loaded for a row; expanding never issues a second RPC. */
   settlementBody = (sessionId: string, rowId: string): readonly string[] =>
-    this.cache.list(sessionId).find(settlement => settlement.senderSessionId === rowId)?.body ?? []
+    this.cache.get(sessionId, rowId)?.body ?? []
 
   private stillCurrent(sessionId: string | undefined): boolean {
     return !this.disposed && sessionId !== undefined && sessionId === this.client.currentSessionId()
@@ -148,8 +136,7 @@ export class AgyController {
   }
   dispose(): void {
     this.close()
-    this.disposed = true
-    this.listeners.clear()
+    super.dispose()
   }
   refresh(): void { void this.load(true) }
 
@@ -194,20 +181,29 @@ export class AgyController {
               for (const settlement of found) this.cache.see(sessionId, settlement)
             }
             this.historyWindows.set(sessionId, historyWindow)
-          } catch (cause) { error = agyStringsFor(this.snapshot.language).settlementFailed(messageOf(cause)) }
+          } catch (cause) { error = agyStringsFor(this.snapshot.language).settlementFailed(errorMessage(cause)) }
         }
         if (!this.stillCurrent(sessionId)) return
+        const observedAt = Date.now()
+        // When all rows are terminal, catalog unchanged, error/timeout unchanged,
+        // and the minute bucket for relative timestamps has not rolled over, skip
+        // redundant re-reduction and re-render on the 3s background poll.
+        if (skipPage
+          && error === this.snapshot.error
+          && timeoutMs === this.snapshot.backgroundTimeoutMs
+          && Math.floor(observedAt / 60_000) === Math.floor(this.snapshot.observedAt / 60_000)) {
+          return
+        }
         // `see` de-duplicates by senderSessionId (latest wins); the cache keeps
         // settlements from earlier pages so a terminal row cannot regress (R7).
         const settlements = this.cache.list(sessionId)
-        const observedAt = Date.now()
         const rows = reduceAgyStatus(catalog, settlements, observedAt, timeoutMs, historyWindow)
         this.lastCatalogKey = catalogKey
         this.lastLoadedSessionId = sessionId
         this.publish({ status: 'ready', rows, sessionId, historyWindow, observedAt, error, backgroundTimeoutMs: timeoutMs })
       } catch (cause) {
         if (!this.stillCurrent(sessionId)) return
-        this.publish({ status: 'error', error: messageOf(cause) })
+        this.publish({ status: 'error', error: errorMessage(cause) })
       }
     })()
     this.loading = run
@@ -234,7 +230,7 @@ export class AgyController {
         await this.load(true)
       } else this.publish({ notice: t.stopFailed(id, result.error ?? '') })
     } catch (cause) {
-      if (this.stillCurrent(sessionId)) this.publish({ notice: t.stopFailed(id, messageOf(cause)) })
+      if (this.stillCurrent(sessionId)) this.publish({ notice: t.stopFailed(id, errorMessage(cause)) })
     } finally {
       const busy = { ...this.snapshot.busy }
       delete busy[id]

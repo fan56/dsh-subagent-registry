@@ -1,45 +1,8 @@
 /**
- * The `/registry-config` slash command — the plugin's management wizard over
- * the two configuration surfaces it owns:
- *
- * 1. **The roster toggle** (`disabledAgents`, volatile): a multi-select
- *    question listing every roster agent; the checked set BECOMES the new
- *    `disabledAgents` list (default = nothing checked = all enabled). The
- *    toggle is a pure roster filter — agent `.md` files are never touched.
- *    The volatile write hot-swaps in place, so the trailing
- *    `refreshRoster()` applies it to the tool descriptions immediately.
- * 2. **The opt-in agents** (`ptc-subagent` / `minimal-subagent`): a
- *    multi-select over the templates shipped under
- *    `templates/opt-in-agents/`. Both are Experimental — disabled by default;
- *    the wizard texts mark it. Checking one installs its template into the
- *    agents dir (an existing file is NEVER overwritten; unchecking never
- *    deletes one). Selecting `ptc-subagent` additionally flips
- *    `ptcEnabled: true` (the codemode tool registers on the next plugin
- *    mount); unselecting flips it back to false and parks the installed
- *    `ptc-subagent` in `disabledAgents` (file kept, roster excluded).
- * 3. **The agy switch** (`agyEnabled`, volatile, only when agy is wired):
- *    a separate single-select question with two locale-labeled options
- *    ("on" / "off"). Because an empty selection means "not answered" (T20),
- *    the off path needs its own option; skipping leaves the switch untouched.
- *    Q2 never carries an agy row, so answering it for any other purpose cannot
- *    flip codemode or agy.
- *
- * Persistence goes through `settings.mutate` against the plugin's own entry
- * config (namespace = the entry id `dsh-subagent-registry`), the same
- * describe → mutate(with revision) → one-conflict-retry spell
- * dsh-tui's preference writer uses. `agyEnabled` is a volatile key since the
- * async-panel line (T3), so its write hot-swaps the live value and the T7b
- * hot sync (`onAgySwitchWritten` / the loader volatile-update event) flips the
- * provider without a remount; the truly non-volatile `ptcEnabled` is still
- * refused by that volatile-only form on rc hosts, so its write goes through
- * `ctx.configEditor.edit` instead (full profile row). The texts follow the
- * configured `language` via the packaged `locale/<language>.json`.
- *
- * Degradation: on a headless deployment no answerer accepts the ask (the
- * service rejects with `NO_PROVIDER`) — the handler catches any ask failure
- * and returns a CommandResult error carrying the manual configuration recipe
- * (the `disabledAgents` / `ptcEnabled` keys plus the template copy path), so
- * the command stays usable without an interactive surface.
+ * `/registry-config` wizard: manages `disabledAgents` (volatile roster toggle),
+ * opt-in agent installs (`ptc-subagent` / `minimal-subagent`, linked to `ptcEnabled`),
+ * and optional `agyEnabled` (volatile). Degrades to a manual config recipe when
+ * `userQuestions` is unavailable or rejects.
  *
  * @module subagents-command
  */
@@ -87,6 +50,19 @@ export interface SettingsPathOpLike {
  * stale batch. Static callers are wrapped as `() => ops` by `writeRegistryConfig`.
  */
 export type RegistryConfigPlan = (current: Record<string, unknown>) => readonly SettingsPathOpLike[];
+/** Read the string entries of `current.disabledAgents`, ignoring malformed elements. */
+export declare function readDisabledAgents(current: Record<string, unknown>): string[];
+/**
+ * Produce a `disabledAgents` set op adding/removing the given names while
+ * preserving existing order for surviving entries. Returns undefined when
+ * nothing changed.
+ */
+export declare function disabledAgentsOp(current: Record<string, unknown>, add: readonly string[], remove: readonly string[]): SettingsPathOpLike | undefined;
+/** Read the plugin's committed settings snapshot (`value` + `revision`). */
+export declare function readRegistryConfigSnapshot(ctx: Context): {
+    current: Record<string, unknown>;
+    revision?: number;
+};
 /** The plugin's settings namespace = the profile patch entry id. */
 export declare const SUBAGENTS_SETTINGS_NAMESPACE = "dsh-subagent-registry";
 /** The wizard's string table (one entry per locale/<language>.json key). */
@@ -139,26 +115,9 @@ export interface SubagentsStrings {
     settingsUnavailable: string;
     agyBusyRefuse: string;
 }
-/**
- * Load the string table for one language from the packaged
- * `locale/<language>.json`. Any read/parse/shape failure falls back to the
- * English edition, then to the English constants (zh files keep the same key
- * set, so a missing zh section degrades to English rather than crash).
- */
+/** Load locale strings for `language`, falling back to `en` then `EN_STRINGS`. */
 export declare function loadSubagentsStrings(language: Language): SubagentsStrings;
-/**
- * Persist config into the plugin's entry. Accepts either a plan
- * (`current => ops`) or a static ops array (legacy callers, wrapped as
- * `() => ops`). The plan is re-evaluated against a fresh snapshot on every
- * attempt — including the SETTINGS_CONFLICT retry — so a retry merges into the
- * newest value instead of replaying a stale batch and clobbering a concurrent
- * writer's fields. Volatile-only commits hot-swap the running references
- * without remounting (disabledAgents, and agyEnabled since T3 — its provider
- * flips via the T7b hot sync); a non-volatile change (ptcEnabled) remounts the
- * plugin, which is exactly the codemode register/unregister act.
- * Best-effort: a deployment without the settings service reports the failure.
- * @returns undefined on success, the failure message otherwise.
- */
+/** Persist config via `settings.mutate` (retrying once on SETTINGS_CONFLICT) or `configEditor.edit` for non-volatile keys. */
 export declare function writeRegistryConfig(ctx: Context, planOrOps: RegistryConfigPlan | readonly SettingsPathOpLike[]): Promise<string | undefined>;
 /**
  * Live `ptcEnabled` reader: the settings surface first (it reflects a write
@@ -169,35 +128,13 @@ export declare function makePtcEnabledReader(ctx: Context, applyTimeValue: boole
 /** Everything the command closes over; built once in `apply`. */
 export interface SubagentsCommandDeps {
     ctx: Context;
-    /** The resolved (absolute) agents dir. */
     agentsDir: string;
     language: Language;
-    /** The live `disabledAgents` value (volatile ref or plain array). */
     disabledAgents: DisabledAgentsInput;
-    /** The roster refresh the tool registration exposes. */
     refreshRoster: () => Promise<void>;
-    /** Live codemode-switch reader (settings surface first, apply value fallback). */
     isPtcEnabled: () => boolean;
-    /**
-     * Live agy switch state. Absent = built without agy wiring: both original
-     * question option lists stay byte-for-byte identical to the pre-agy wizard
-     * and no agy question is asked. When wired, a separate Q3 is added with the
-     * on/off + found/not-found marks; Q2 never carries an agy row.
-     */
     agy?: () => AgyCommandState;
-    /**
-     * Live agy_busy verdict for the Q3 disable (agy review 补C): true while any
-     * agy run is in flight (provider active count + the process-level abandoned
-     * counter — the same basis the RPC-side agy branch refuses with). Absent =
-     * built without agy wiring; the disable then skips the busy check.
-     */
     isAgyBusy?: () => boolean;
-    /**
-     * Hot-sync hook for the wizard's own agyEnabled write (T7b): called right
-     * after the volatile write persisted, before the roster refresh. The loader
-     * volatile-update event also fires for this write; the direct call is the
-     * plugin-own-write belt-and-braces of design §3.4.
-     */
     onAgySwitchWritten?: () => void;
 }
 /** The agy state the wizard needs for its option rows and status line. */
@@ -230,19 +167,7 @@ export declare const OPT_IN_QUESTION_ID = "opt-in-agents";
 export declare const AGY_QUESTION_ID = "agy-switch";
 /** The host command name (satisfies the host's `/^[a-z][a-z0-9_-]*$/` rule). */
 export declare const REGISTRY_CONFIG_COMMAND_NAME = "registry-config";
-/**
- * Register the `/registry-config` command on the host command registry. A
- * no-op on a host without the commands service (the dispatch surfaces degrade
- * to the manual config recipe documented in the README).
- *
- * Collision guard: the host keeps commands in per-scope `NamedEntries` tables
- * that THROW on a duplicate name (`command "X" is already registered …`), and
- * its listing API (`list` / `find`) is agent-scoped — it needs a receiving
- * agent this plugin does not have at mount time, so a pre-check is impossible.
- * The registration therefore runs inside a try/catch: a name already taken
- * (e.g. a host/tui twin registration) degrades to a `console.warn` and the
- * plugin keeps mounting — startup never explodes over a command name.
- */
+/** Register `/registry-config` (no-op without commands service; duplicate-name errors degrade to warn). */
 export declare function registerSubagentsCommand(deps: SubagentsCommandDeps): void;
 /** Build the disable-toggle question (roster snapshot + current state marks). */
 export declare function buildDisableQuestion(strings: SubagentsStrings, agents: readonly AgentFile[], currentlyDisabled: readonly string[], builtinAgy?: {

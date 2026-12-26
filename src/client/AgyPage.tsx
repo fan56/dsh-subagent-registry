@@ -63,10 +63,10 @@ function Metrics({ row, header, now, t }: { row: AgyStatusRow; header: ParsedAgy
   ]
   return <>
     <p className={styles.hint}>{t.elapsed}: {elapsed}</p>
-    <dl style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(110px, 1fr))', gap: '12px 20px', margin: '16px 0 0' }}>
+    <dl className={styles.metrics}>
       {metrics.map(([label, metric]) => <div key={label}>
-        <dt style={{ color: 'var(--dsw-alias-label-secondary)', fontSize: 12 }}>{label}</dt>
-        <dd style={{ margin: '3px 0 0', fontSize: 13, overflowWrap: 'anywhere' }} title={pending ? t.shownAfterSettlement : undefined}>{metric}</dd>
+        <dt className={styles.metricLabel}>{label}</dt>
+        <dd className={styles.metricValue} title={pending ? t.shownAfterSettlement : undefined}>{metric}</dd>
       </div>)}
     </dl>
   </>
@@ -114,9 +114,8 @@ export function AgyPage({ controller }: AgyPageProps) {
               className={styles.card}
               data-status={row.outcome}
               aria-labelledby={titleId}
-              style={{ alignItems: 'flex-start', flexWrap: 'wrap' }}
             >
-              <div style={{ flex: '1 1 420px', minWidth: 0 }}>
+              <div className={styles.cardMain}>
                 <div className={styles.identity}>
                   <div className={styles.avatar} aria-hidden="true">{row.label.trim().slice(0, 1).toUpperCase() || '?'}</div>
                   <div className={styles.meta}>
@@ -133,15 +132,10 @@ export function AgyPage({ controller }: AgyPageProps) {
                   </div>
                 </div>
                 <Metrics row={row} header={header} now={now} t={t} />
-                {expanded && <div
-                  id={detailId}
-                  role="region"
-                  aria-label={`${detailLabel} ${row.label}`}
-                  style={{ maxHeight: 'min(50vh, 480px)', overflow: 'auto', marginTop: 16, padding: 12, border: '1px solid var(--dsw-alias-border-l1)', borderRadius: 'var(--dsw-radius-md)', whiteSpace: 'pre-wrap', overflowWrap: 'anywhere' }}
-                >
+                {expanded && <div id={detailId} className={styles.details} role="region" aria-label={`${detailLabel} ${row.label}`}>
                   {body.length > 0
-                    ? body.map((text, index) => <p key={`${index}-${text.slice(0, 24)}`} style={{ margin: index === 0 ? 0 : '8px 0 0' }}>{text}</p>)
-                    : <p style={{ margin: 0 }}>{t.noSettlementDetails}</p>}
+                    ? body.map((text, index) => <p key={`${index}-${text.slice(0, 24)}`} className={index === 0 ? styles.detailFirst : styles.detailLine}>{text}</p>)
+                    : <p className={styles.detailFirst}>{t.noSettlementDetails}</p>}
                 </div>}
               </div>
               <div className={styles.actions} role="group" aria-label={t.title}>

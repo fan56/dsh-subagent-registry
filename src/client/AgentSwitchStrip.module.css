@@ -53,10 +53,10 @@
 .customToggle:disabled { opacity: 0.5; cursor: not-allowed; }
 .overridden { font-size: 11px; line-height: 14px; color: var(--dsw-alias-brand-primary); font-weight: 500; }
 .follow { font-size: 11px; line-height: 14px; color: var(--dsw-alias-label-tertiary); }
-.hint { flex: 1 1 100%; margin: 0; font-size: 11px; line-height: 1.5; color: var(--dsw-alias-label-tertiary); }
-.error { flex: 1 1 100%; margin: 0; font-size: 12px; line-height: 1.5; color: var(--dsw-alias-state-error-primary); }
-.notice { flex: 1 1 100%; margin: 0; font-size: 12px; line-height: 1.5; color: var(--dsw-alias-state-warn-primary); }
-.scope { flex: 1 1 100%; margin: 0; font-size: 11px; line-height: 1.5; color: var(--dsw-alias-label-tertiary); }
+.hint, .error, .notice, .scope { flex: 1 1 100%; margin: 0; line-height: 1.5; }
+.hint, .scope { font-size: 11px; color: var(--dsw-alias-label-tertiary); }
+.error { font-size: 12px; color: var(--dsw-alias-state-error-primary); }
+.notice { font-size: 12px; color: var(--dsw-alias-state-warn-primary); }
 
 @media (max-width: 640px) {
   .field { flex: 1 1 140px; }

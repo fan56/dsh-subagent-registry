@@ -8,8 +8,9 @@
  *
  * @module acp/result-header
  */
+import { AGY_THINKING_TIERS } from '../shared.ts';
 /** Thinking tiers agy confirms plus `default` for the unset case. */
-export type AgyThinkingLevel = 'low' | 'medium' | 'high' | 'xhigh' | 'default';
+export type AgyThinkingLevel = (typeof AGY_THINKING_TIERS)[number] | 'default';
 export declare const AGY_THINKING_LEVELS: readonly AgyThinkingLevel[];
 /** Producer input; the last three fields are optional and independently skippable. */
 export interface AgyResultHeaderInput {

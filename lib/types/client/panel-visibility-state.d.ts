@@ -20,6 +20,8 @@ export interface PanelVisibilityTabFace {
     set(field: string, value: unknown): Promise<boolean>;
     language: Language;
 }
+/** Read a config-form field with explicit user-layer precedence over schema value. */
+export declare function readConfigField(snapshot: ConfigFormSnapshot<PanelVisibilityConfig>, field: keyof PanelVisibilityConfig): unknown;
 /**
  * The one derivation of a switch value: an explicit user-layer value wins, then
  * the schema-resolved value, then false. Recomputed on every render from the

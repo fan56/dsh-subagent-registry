@@ -1,5 +1,6 @@
 /** Controller behind the agy panel: reads the host projection face, folds it, and owns stop feedback. */
 import type { Language } from '../preset-contract.ts';
+import { ExternalStore } from './helpers.ts';
 import { type AgyCatalogRow, type AgyHistoryWindow, type AgySettlement, type AgyStatusRow } from './agy-status.ts';
 /** Fallback when the presets `list` reply has no `agyBackgroundTimeoutMs` field yet (T7a). */
 export declare const DEFAULT_AGY_BACKGROUND_TIMEOUT_MS = 3600000;
@@ -55,12 +56,9 @@ export interface AgyClient {
     subscribe(listener: () => void): () => void;
 }
 /** One instance per plugin activation; React mount/unmount only starts and stops polling. */
-export declare class AgyController {
-    private snapshot;
-    private readonly listeners;
+export declare class AgyController extends ExternalStore<AgySnapshot> {
     private readonly cache;
     private readonly expanded;
-    private disposed;
     private active;
     private loading?;
     private loadingSessionId?;
@@ -72,9 +70,6 @@ export declare class AgyController {
     private readonly client;
     constructor(client: AgyClient, language?: Language);
     setLanguage: (language: Language) => void;
-    getSnapshot: () => AgySnapshot;
-    subscribe: (listener: () => void) => (() => void);
-    private publish;
     /** Expansion is per (sessionId, row.id): the same id in another session stays collapsed. */
     isExpanded: (sessionId: string, rowId: string) => boolean;
     toggleExpanded: (sessionId: string, rowId: string) => void;

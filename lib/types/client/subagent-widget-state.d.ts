@@ -2,6 +2,7 @@
 import type { SubagentCatalogEntry } from '@deepseek-ai/dsh-subagent/client';
 import type { Language } from '../preset-contract.ts';
 import type { AgySettlementPage } from './agy-state.ts';
+import { ExternalStore } from './helpers.ts';
 import { type SubagentSessionFact, type SubagentWidgetRow } from './subagent-widget-status.ts';
 /** A child's own projections, read without opening its conversation. */
 export interface SubagentWidgetProjection {
@@ -33,9 +34,7 @@ export interface SubagentWidgetSnapshot {
     readonly observedAt: number;
     readonly error?: string;
 }
-export declare class SubagentWidgetController {
-    private snapshot;
-    private readonly listeners;
+export declare class SubagentWidgetController extends ExternalStore<SubagentWidgetSnapshot> {
     private readonly settlements;
     /** Latest child projection per row; the session list itself carries no stats. */
     private readonly projections;
@@ -49,7 +48,6 @@ export declare class SubagentWidgetController {
     private readonly now;
     private sessionId?;
     private active;
-    private disposed;
     private loading?;
     private loadingSessionId?;
     private pendingEvent?;
@@ -74,12 +72,9 @@ export declare class SubagentWidgetController {
      */
     private readonly stoppedAt;
     constructor(client: SubagentWidgetClient, language?: Language, now?: () => number);
-    getSnapshot: () => SubagentWidgetSnapshot;
-    subscribe: (listener: () => void) => (() => void);
     setLanguage: (language: Language) => void;
     /** Apply the configured row cap; a live change re-renders the open dock at once. */
     setMaxRows: (rows: unknown) => void;
-    private publish;
     setSession(sessionId: string | undefined): void;
     open(): void;
     close(): void;

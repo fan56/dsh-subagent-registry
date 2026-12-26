@@ -6,34 +6,11 @@
  *
  * @module acp/provider
  */
-import { type ResolvedSubagentStartRequest, type SubagentRun, type SubagentProvider, type SubagentStopReason } from '@deepseek-ai/dsh-subagent';
-import type { SubprocessHandle, SubprocessSpawnSpec } from '@deepseek-ai/dsh-subprocess';
-import { type AgyPermissionPolicy, type AgyRunDeps } from './run.ts';
-export interface AgyAcpProviderOptions {
-    /** Executable and arguments (defaults: `agy`, `['acp']`). */
-    command?: string;
-    args?: readonly string[];
+import { type ResolvedSubagentStartRequest, type SubagentRun, type SubagentProvider } from '@deepseek-ai/dsh-subagent';
+import { type AgyRunDeps, type AgyRunSpec } from './run.ts';
+export interface AgyAcpProviderOptions extends Omit<AgyRunSpec, 'cwd' | 'background'> {
     /** Concurrency cap for agy's database; default 1. Over-cap calls fail, never queue. */
     maxConcurrent?: number;
-    /** `agyPermission`; default `reject`. */
-    permission?: AgyPermissionPolicy;
-    handshakeTimeoutMs?: number;
-    /** `agyTimeoutMs`; foreground task deadline. */
-    agyTimeoutMs?: number;
-    /** `agyBackgroundTimeoutMs`; background task deadline. */
-    agyBackgroundTimeoutMs?: number;
-    /** Legacy task-deadline fallback for callers that have not adopted the split keys. */
-    timeoutMs?: number;
-    eofGraceMs?: number;
-    graceMs?: number;
-    model?: string;
-    /** `agyThinking`; empty/undefined leaves agy's default unchanged. */
-    thinking?: string;
-    env?: NodeJS.ProcessEnv;
-    /** Subprocess seam supplied by the host (`ctx.subprocess.spawn`). */
-    spawn: (spec: SubprocessSpawnSpec) => SubprocessHandle;
-    /** Diagnostic sink for post-publication failures. */
-    onError?: (error: Error, stopReason: SubagentStopReason) => void;
     /** Log sink (tests capture it; production passes `ctx.logger`). */
     log?: AgyRunDeps;
     /**

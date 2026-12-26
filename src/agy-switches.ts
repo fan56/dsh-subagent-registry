@@ -21,16 +21,14 @@ import type {
   Language,
 } from './preset-contract.ts'
 import { builtinAgyEdition } from './builtin-agy.ts'
+import { AGY_THINKING_LEVELS_WITH_DEFAULT, AGY_THINKING_TIERS, codedError, isRecord } from './shared.ts'
+import { disabledAgentsOp, type RegistryConfigPlan, type SettingsPathOpLike } from './subagents-command.ts'
 
 /** One path op for the plugin's own entry-config writer (settings.mutate shape). */
-export interface RegistryConfigOp {
-  op: 'set' | 'unset'
-  path: readonly string[]
-  value?: unknown
-}
+export type RegistryConfigOp = SettingsPathOpLike
 
 /** Plan form of the config write: re-evaluated against the newest snapshot on every conflict retry. */
-export type AgyConfigPlan = (current: Record<string, unknown>) => readonly RegistryConfigOp[]
+export type AgyConfigPlan = RegistryConfigPlan
 
 /** Live volatile values the row and the writer read; injected as one getter. */
 export interface AgyLiveValues {
@@ -92,20 +90,47 @@ export const STATIC_AGY_MODEL_FAMILIES: readonly string[] = [
 ]
 
 /** Suggestion list for the thinking control: the reset choice plus the four tiers. */
-export const STATIC_AGY_THINKING_OPTIONS: readonly string[] = ['default', 'low', 'medium', 'high', 'xhigh']
+export const STATIC_AGY_THINKING_OPTIONS: readonly string[] = AGY_THINKING_LEVELS_WITH_DEFAULT
 
-/** Switch fields the agy member never accepts (`fixed_switch` on write). */
-const AGY_FIXED_KEYS: ReadonlySet<string> = new Set(['dispatch', 'resume', 'maxRounds'])
-
-/** Build an RPC-shaped error: a `code`, an optional `field`, a zh message. */
-function agySwitchError(code: string, message: string, field?: string): Error & { code: string; field?: string } {
-  return Object.assign(new Error(message), { code, ...(field === undefined ? {} : { field }) })
-}
+export const AGY_FIXED_KEYS: ReadonlySet<string> = new Set(['dispatch', 'resume', 'maxRounds'])
 
 const FIXED_FIELD_LABELS: Record<string, string> = {
   dispatch: '运行方式',
   resume: '断点续跑',
   maxRounds: '轮次上限',
+}
+
+/** Validate an agy switch patch; shared by createAgySwitchWriter and presets-rpc. */
+export function validateAgySwitchPatch(
+  patch: unknown,
+  opts: { allowEmptyModel?: boolean; labelFixed?: boolean } = {},
+): asserts patch is AgySwitchPatch {
+  if (!isRecord(patch)) throw codedError('invalid_input', 'patch 必须是对象')
+  for (const key of Object.keys(patch)) {
+    if (AGY_FIXED_KEYS.has(key)) {
+      const label = opts.labelFixed ? FIXED_FIELD_LABELS[key] : key
+      throw codedError('fixed_switch', `agy 的「${label}」由配置固定，不可修改`, key)
+    }
+    if (key !== 'enable' && key !== 'model' && key !== 'thinking') {
+      throw codedError('invalid_input', `不支持的开关字段：${key}`, key)
+    }
+  }
+  if (patch.enable !== undefined && patch.enable !== null && typeof patch.enable !== 'boolean') {
+    throw codedError('invalid_input', 'enable 必须是布尔或 null', 'enable')
+  }
+  if (patch.model !== undefined && patch.model !== null) {
+    if (typeof patch.model !== 'string') throw codedError('invalid_input', 'model 必须是字符串或 null', 'model')
+    if (!opts.allowEmptyModel && patch.model.trim() === '') {
+      throw codedError('invalid_input', 'model 必须是非空字符串', 'model')
+    }
+  }
+  if (patch.thinking !== undefined && patch.thinking !== null) {
+    if (typeof patch.thinking !== 'string') throw codedError('invalid_input', 'thinking 必须是字符串或 null', 'thinking')
+    if (patch.thinking !== '' && patch.thinking !== 'default'
+      && !(AGY_THINKING_TIERS as readonly string[]).includes(patch.thinking)) {
+      throw codedError('invalid_input', 'thinking 必须是 default、low、medium、high、xhigh 或 null', 'thinking')
+    }
+  }
 }
 
 /** The agy availability verdict, evaluated independently of the enable toggle. */
@@ -160,65 +185,19 @@ export function createAgyMemberReader(deps: AgySwitchDeps): () => BuiltinMemberR
   return () => [agyRow(deps)]
 }
 
-/** Merge `agy` out of the disabled list; returns undefined when already absent. */
-function withoutAgy(disabled: readonly string[]): readonly string[] | undefined {
-  if (!disabled.includes('agy')) return undefined
-  return disabled.filter((name) => name !== 'agy')
-}
-
-/** Merge `agy` into the disabled list; returns undefined when already present. */
-function withAgy(disabled: readonly string[]): readonly string[] | undefined {
-  if (disabled.includes('agy')) return undefined
-  return [...disabled, 'agy']
-}
-
-/**
- * Write the agy switches into the volatile config keys. `null` resets a key to
- * its schema default (`agyEnabled` false, `agyModel`/`agyThinking` '').
- * `enable: true` also removes agy from `disabledAgents`; `enable: false` moves
- * it in. Fixed fields (dispatch/resume/maxRounds) are refused with
- * `fixed_switch`; a disable while runs are in flight is refused with
- * `agy_busy` and nothing is persisted. On success the T7b hot-sync hook runs
- * first, then the roster refresh, and the fresh row is returned as the
- * authoritative post-write snapshot.
- */
 export function createAgySwitchWriter(deps: AgySwitchDeps): (patch: AgySwitchPatch) => Promise<BuiltinMemberRow> {
   return async (patch) => {
-    if (patch === null || typeof patch !== 'object' || Array.isArray(patch)) {
-      throw agySwitchError('invalid_input', 'patch 必须是对象')
-    }
-    for (const key of Object.keys(patch)) {
-      if (AGY_FIXED_KEYS.has(key)) {
-        throw agySwitchError('fixed_switch', `agy 的「${FIXED_FIELD_LABELS[key]}」由配置固定，不可修改`, key)
-      }
-      if (key !== 'enable' && key !== 'model' && key !== 'thinking') {
-        throw agySwitchError('invalid_input', `不支持的开关字段：${key}`, key)
-      }
-    }
+    validateAgySwitchPatch(patch, { allowEmptyModel: true, labelFixed: true })
     const record = patch as Record<string, unknown>
-    if (record.enable !== undefined && record.enable !== null && typeof record.enable !== 'boolean') {
-      throw agySwitchError('invalid_input', 'enable 必须是布尔或 null', 'enable')
-    }
-    if (record.model !== undefined && record.model !== null && typeof record.model !== 'string') {
-      throw agySwitchError('invalid_input', 'model 必须是字符串或 null', 'model')
-    }
-    if (record.thinking !== undefined && record.thinking !== null && typeof record.thinking !== 'string') {
-      throw agySwitchError('invalid_input', 'thinking 必须是字符串或 null', 'thinking')
-    }
-    const thinking = record.thinking
-    if (typeof thinking === 'string' && thinking !== '' && thinking !== 'default'
-      && !STATIC_AGY_THINKING_OPTIONS.slice(1).includes(thinking)) {
-      throw agySwitchError('invalid_input', `thinking 必须是 default、low、medium、high、xhigh 或 null`, 'thinking')
-    }
+    const thinking = record.thinking as string | null | undefined
 
     // Busy check BEFORE any persist: refuse a disable while runs are in
     // flight. `enable: null` also maps to off below (the schema-default
     // reset), so it must clear the same refusal — not just an explicit false.
     if ((record.enable === false || record.enable === null) && deps.providerActive() > 0) {
-      throw agySwitchError('agy_busy', 'agy 有任务在运行，先停止再关闭')
+      throw codedError('agy_busy', 'agy 有任务在运行，先停止再关闭')
     }
 
-    const live = deps.readLive()
     const enable = record.enable
     if (enable === undefined && record.model === undefined && thinking === undefined) return agyRow(deps)
     const failure = await deps.persistOps((current) => {
@@ -230,11 +209,8 @@ export function createAgySwitchWriter(deps: AgySwitchDeps): (patch: AgySwitchPat
         // retry cannot overwrite a concurrent writer's disabledAgents (P1-2.4).
         const enabled = enable === true
         ops.push({ op: 'set', path: ['agyEnabled'], value: enabled })
-        const disabled = Array.isArray(current.disabledAgents)
-          ? current.disabledAgents.filter((name): name is string => typeof name === 'string')
-          : live.disabledAgents
-        const nextDisabled = enabled ? withoutAgy(disabled) : withAgy(disabled)
-        if (nextDisabled !== undefined) ops.push({ op: 'set', path: ['disabledAgents'], value: nextDisabled })
+        const op = disabledAgentsOp(current, enabled ? [] : ['agy'], enabled ? ['agy'] : [])
+        if (op !== undefined) ops.push(op)
       }
       if (record.model !== undefined) ops.push({ op: 'set', path: ['agyModel'], value: record.model ?? '' })
       if (thinking !== undefined) {
@@ -242,7 +218,7 @@ export function createAgySwitchWriter(deps: AgySwitchDeps): (patch: AgySwitchPat
       }
       return ops
     })
-    if (failure !== undefined) throw agySwitchError('write_failed', `agy 开关写入失败：${failure}`)
+    if (failure !== undefined) throw codedError('write_failed', `agy 开关写入失败：${failure}`)
     // The wired hook (syncAgyProvider) registers/unregisters the provider and
     // refreshes the roster exactly once. Await it so the reply only returns
     // after the provider has converged; deployments without the hook fall back

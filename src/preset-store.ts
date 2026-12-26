@@ -4,9 +4,12 @@ import { createHash, randomUUID } from 'node:crypto'
 import { join, resolve } from 'node:path'
 import { KEY_LINE, frontmatterBounds, parseAgentMarkdown, parseFrontmatterValues } from './agents-dir.ts'
 import { PRESET_KEYS, type PresetEntry, type PresetFields, type PresetKey, type PresetList, type SavePreset } from './preset-contract.ts'
+import { codedError, createSerialQueue } from './shared.ts'
+
+const utf8Decoder = new TextDecoder('utf-8', { fatal: true })
 
 function fail(code: string, message: string, field?: string): never {
-  throw Object.assign(new Error(message), { code, ...(field === undefined ? {} : { field }) })
+  throw codedError(code, message, field)
 }
 
 function isMissing(error: unknown): boolean {
@@ -111,14 +114,14 @@ function document(source: string) {
   return { raw, bounds, fields, structured }
 }
 
-function entry(id: string, source: string, path: string): PresetEntry {
+function entry(id: string, source: string, path: string, bytes?: Uint8Array): PresetEntry {
   const doc = document(source)
   const parsed = parseAgentMarkdown(source, path)
   let error = parsed.ok ? undefined : parsed.error
   if (parsed.ok && parsed.agent.meta.name !== id) error = `frontmatter name must equal file id "${id}"`
   try { validateId(id) } catch (invalid) { error = (invalid as Error).message }
   const body = doc.bounds === undefined ? source : doc.raw.slice(doc.bounds.close + 1).join('')
-  return { id, version: hash(source), fields: doc.fields, source, body, ...(error === undefined ? {} : { error }), structured: doc.structured && error === undefined }
+  return { id, version: hash(bytes ?? source), fields: doc.fields, source, body, ...(error === undefined ? {} : { error }), structured: doc.structured && error === undefined }
 }
 
 function quote(value: string, previous = ''): string {
@@ -160,14 +163,9 @@ function patchSource(current: PresetEntry, input: SavePreset): string {
 export function createPresetStore(directory: string) {
   const root = resolve(directory)
   // ponytail: serialize only this instance; cross-process writers need an OS lock/CAS facility.
-  let pending = Promise.resolve()
-  function serial<T>(operation: () => Promise<T>): Promise<T> {
-    const result = pending.then(operation)
-    pending = result.then(() => undefined, () => undefined)
-    return result
-  }
+  const serial = createSerialQueue()
 
-  async function readTarget(id: string) {
+  async function openVerified(id: string) {
     const target = join(root, `${id}.md`)
     const stat = await lstat(target)
     if (!stat.isFile() || stat.isSymbolicLink()) fail('unsafe_target', 'Target must be a regular file, not a link or directory', 'id')
@@ -180,15 +178,36 @@ export function createPresetStore(directory: string) {
         fail('unsafe_target', 'Target changed while opening', 'id')
       }
       const bytes = await file.readFile()
-      const source = bytes.toString('utf8')
-      const result = entry(id, source, target)
-      result.version = hash(bytes)
-      if (!Buffer.from(source, 'utf8').equals(bytes)) {
-        result.error = 'Invalid UTF-8; use full source repair'
-        result.structured = false
-      }
-      return { entry: result, stat: opened }
+      return { target, bytes, stat: opened }
     } finally { await file.close() }
+  }
+
+  async function readTarget(id: string) {
+    const { target, bytes, stat } = await openVerified(id)
+    let source: string
+    let invalidUtf8 = false
+    try {
+      source = utf8Decoder.decode(bytes)
+    } catch {
+      invalidUtf8 = true
+      source = bytes.toString('utf8')
+    }
+    const result = entry(id, source, target, bytes)
+    if (invalidUtf8) {
+      result.error = 'Invalid UTF-8; use full source repair'
+      result.structured = false
+    }
+    return { entry: result, stat }
+  }
+
+  async function existingVersion(id: string, version: string) {
+    let current
+    try { current = await openVerified(id) } catch (error) {
+      if (isMissing(error)) fail('conflict', 'The file was removed; reload before saving or deleting', 'version')
+      throw error
+    }
+    if (hash(current.bytes) !== version) fail('conflict', 'The file changed; reload before saving or deleting', 'version')
+    return current
   }
 
   async function existing(id: string, version: string) {
@@ -209,10 +228,8 @@ export function createPresetStore(directory: string) {
           if (isMissing(error)) return { directory: root, entries: [] }
           throw error
         }
-        const entries: PresetEntry[] = []
-        for (const file of files) {
-          if (file.isFile() && file.name.endsWith('.md')) entries.push((await readTarget(file.name.slice(0, -3))).entry)
-        }
+        const mdIds = files.filter(file => file.isFile() && file.name.endsWith('.md')).map(file => file.name.slice(0, -3))
+        const entries = (await Promise.all(mdIds.map(id => readTarget(id)))).map(item => item.entry)
         entries.sort((a, b) => (a.fields.name ?? a.id).localeCompare(b.fields.name ?? b.id))
         return { directory: root, entries }
       })
@@ -256,8 +273,8 @@ export function createPresetStore(directory: string) {
               throw error
             }
           } else {
-            // Check again after the temp write. An external writer can still race this check and rename.
-            await existing(input.id, input.version!)
+            // Check again after the temp write using hash-only verification. An external writer can still race this check and rename.
+            await existingVersion(input.id, input.version!)
             await rename(temporary, target)
           }
           return next
@@ -282,7 +299,7 @@ export function createPresetStore(directory: string) {
       const id = input.id
       const version = input.version as string
       // Like rename, unlink has no portable conditional-version API for external writers.
-      return serial(async () => { await existing(id, version); await unlink(join(root, `${id}.md`)) })
+      return serial(async () => { await existingVersion(id, version); await unlink(join(root, `${id}.md`)) })
     },
   }
 }

@@ -2,8 +2,10 @@
 import type { SubagentCatalogEntry } from '@deepseek-ai/dsh-subagent/client'
 import type { Language } from '../preset-contract.ts'
 import { normalizeWidgetMaxRows } from '../preset-contract.ts'
+import { errorMessage } from '../shared.ts'
 import { AGY_STALE_GRACE_MS, type AgySettlement } from './agy-status.ts'
 import type { AgySettlementPage } from './agy-state.ts'
+import { ExternalStore } from './helpers.ts'
 import {
   SUBAGENT_WIDGET_ENDED_LINGER_MS,
   SUBAGENT_WIDGET_MAX_ROWS,
@@ -51,10 +53,6 @@ const PAGE_MIN_INTERVAL_MS = 3_000
 /** A running child's model/turn/step figures refresh at this cadence, not per tick. */
 const PROJECTION_POLL_MS = 4_000
 
-function messageOf(error: unknown): string {
-  return error instanceof Error ? error.message : String(error)
-}
-
 /** Spread only the fields a projection read actually returned. */
 function definedOnly(projection: SubagentWidgetProjection): Partial<SubagentSessionFact> {
   const patch: { model?: string; effort?: string; turns?: number; steps?: number } = {}
@@ -82,9 +80,7 @@ function sameRows(left: readonly SubagentWidgetRow[], right: readonly SubagentWi
   return true
 }
 
-export class SubagentWidgetController {
-  private snapshot: SubagentWidgetSnapshot
-  private readonly listeners = new Set<() => void>()
+export class SubagentWidgetController extends ExternalStore<SubagentWidgetSnapshot> {
   private readonly settlements = new Map<string, AgySettlement>()
   /** Latest child projection per row; the session list itself carries no stats. */
   private readonly projections = new Map<string, SubagentWidgetProjection>()
@@ -98,7 +94,6 @@ export class SubagentWidgetController {
   private readonly now: () => number
   private sessionId?: string
   private active = false
-  private disposed = false
   private loading?: Promise<void>
   private loadingSessionId?: string
   private pendingEvent?: ReturnType<typeof setTimeout>
@@ -124,15 +119,9 @@ export class SubagentWidgetController {
   private readonly stoppedAt = new Map<string, number>()
 
   constructor(client: SubagentWidgetClient, language: Language = 'zh', now: () => number = () => Date.now()) {
+    super({ rows: [], hiddenCount: 0, totalCount: 0, runningCount: 0, language, observedAt: 0 })
     this.client = client
     this.now = now
-    this.snapshot = { rows: [], hiddenCount: 0, totalCount: 0, runningCount: 0, language, observedAt: 0 }
-  }
-
-  getSnapshot = (): SubagentWidgetSnapshot => this.snapshot
-  subscribe = (listener: () => void): (() => void) => {
-    this.listeners.add(listener)
-    return () => { this.listeners.delete(listener) }
   }
 
   setLanguage = (language: Language): void => {
@@ -147,12 +136,6 @@ export class SubagentWidgetController {
     if (this.lastCatalog === undefined) return
     this.reduce(this.now())
     this.hydrate()
-  }
-
-  private publish(patch: Partial<SubagentWidgetSnapshot>): void {
-    if (this.disposed) return
-    this.snapshot = { ...this.snapshot, ...patch }
-    for (const listener of this.listeners) listener()
   }
 
   setSession(sessionId: string | undefined): void {
@@ -195,8 +178,7 @@ export class SubagentWidgetController {
 
   dispose(): void {
     this.close()
-    this.disposed = true
-    this.listeners.clear()
+    super.dispose()
   }
 
   private scheduleLoad(): void {
@@ -246,11 +228,16 @@ export class SubagentWidgetController {
     return undefined
   }
 
-  private reduce(now: number): void {
+  private reduce(now: number, meta?: { sessionId?: string; error?: string }): void {
     const catalog = this.lastCatalog ?? []
     const reduced = reduceSubagentWidget(catalog, this.lastSessions, [...this.settlements.values()], now, this.timeoutMs(), this.stoppedAt, this.maxRows, this.externalIdleAt())
+    const sessionId = meta !== undefined ? meta.sessionId : this.snapshot.sessionId
+    const error = meta !== undefined ? meta.error : this.snapshot.error
+    const metaChanged = meta !== undefined && (sessionId !== this.snapshot.sessionId || error !== this.snapshot.error)
     const next: SubagentWidgetSnapshot = {
       ...this.snapshot,
+      sessionId,
+      error,
       rows: reduced.rows,
       hiddenCount: reduced.hiddenCount,
       totalCount: reduced.totalCount,
@@ -258,9 +245,9 @@ export class SubagentWidgetController {
       observedAt: now,
     }
     // A running row's elapsed clock moves every second, so it re-publishes on the
-    // tick even when nothing else changed. Settled rows stay silent: their clock
-    // is frozen, and an idle dock must not re-render per second.
-    if (sameRows(this.snapshot.rows, next.rows)) {
+    // tick even when nothing else changed. Settled/empty rows stay silent: their
+    // clock is frozen, and an idle dock must not re-render on ticks or idle loads.
+    if (!metaChanged && sameRows(this.snapshot.rows, next.rows)) {
       if (next.rows.some(row => row.status === 'running')) { this.publish({ observedAt: now }); return }
       this.snapshot = next
       return
@@ -438,7 +425,7 @@ export class SubagentWidgetController {
             // A failed attempt still spends the throttle window: the stop-proof
             // retry would otherwise hammer a failing RPC once per tick.
             this.lastPageAttemptAt = this.now()
-            error = messageOf(cause)
+            error = errorMessage(cause)
           }
         }
         if (this.disposed || sessionId !== this.sessionId) return
@@ -448,11 +435,10 @@ export class SubagentWidgetController {
         // Only a successful page read clears the debt; the update marker is
         // recorded for comparison, never as proof the notice was read.
         this.lastParentUpdatedAt = parentUpdatedAt
-        this.publish({ sessionId, error, observedAt: this.now() })
-        this.reduce(this.now())
+        this.reduce(this.now(), { sessionId, error })
         this.hydrate()
       } catch (cause) {
-        if (!this.disposed && sessionId === this.sessionId) this.publish({ error: messageOf(cause) })
+        if (!this.disposed && sessionId === this.sessionId) this.publish({ error: errorMessage(cause) })
       }
     })()
     this.loading = run

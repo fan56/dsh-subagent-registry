@@ -1,4 +1,5 @@
 import { type Language, type PresetEntry, type PresetFields, type PresetKey, type PresetList, type PresetReply, type SavePreset, type SwitchPatch, type SwitchSetEffective } from '../preset-contract.ts';
+import { ExternalStore } from './helpers.ts';
 import type { ModelCatalog } from '@deepseek-ai/dsh-api-settings-controller/types';
 export type DraftMode = 'create' | 'copy' | 'edit' | 'repair';
 export interface Draft {
@@ -102,10 +103,7 @@ export declare function isSwitchDisabled(key: ClientSwitchKey, input: SwitchRule
 export declare function saveRequest(draft: Draft): SavePreset;
 export declare function isDirty(draft?: Draft): boolean;
 /** One instance per plugin activation: React mounting/unmounting never owns drafts. */
-export declare class PresetsController {
-    private snapshot;
-    private readonly listeners;
-    private disposed;
+export declare class PresetsController extends ExternalStore<PresetsSnapshot> {
     private loading?;
     private catalogLoading?;
     private readonly client;
@@ -114,11 +112,7 @@ export declare class PresetsController {
     /** One tail promise per agent: same-agent writes serialize, other agents run in parallel. */
     private readonly switchQueues;
     constructor(client: PresetsClient);
-    getSnapshot: () => PresetsSnapshot;
-    subscribe: (listener: () => void) => (() => void);
-    dispose(): void;
-    private publish;
-    /** Opening refreshes the roster without replacing an in-progress draft or its revision. */
+    /** Opening refreshes the roster without replacing an in-progress draft or reloading a ready catalog. */
     open(): void;
     load(): Promise<void>;
     private fetchList;
@@ -128,8 +122,6 @@ export declare class PresetsController {
      * table replacement: an agent with an in-flight write keeps its optimistic value.
      */
     private reconcileSwitches;
-    /** Current switch state for one agent; callers should prefer `getSnapshot().switches[agent]`. */
-    switchView(agent: string): AgentSwitchView;
     /**
      * Write one switch patch. `agent` is the panel's map key: a bare agent name
      * addresses the file identity, a `builtin:`-prefixed key addresses the

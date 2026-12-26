@@ -17,9 +17,10 @@ import { PresetsController, type PresetsClient } from './presets-state.ts'
 import { AgyPage } from './AgyPage.tsx'
 import { AGY_LIST_TIMEOUT_FIELD, AgyController, type AgyClient, type AgySettlementPage } from './agy-state.ts'
 import { parseSettlement, type AgySettlement } from './agy-status.ts'
-import { agyStringsFor, LANGUAGES, panelVisibilityStringsFor } from './strings.ts'
+import { agyStringsFor, panelVisibilityStringsFor } from './strings.ts'
+import { resolveLanguage } from './helpers.ts'
 import { PanelVisibilityTab } from './PanelVisibilityTab.tsx'
-import type { PanelVisibilityConfig, PanelVisibilityTabFace } from './panel-visibility-state.ts'
+import { readConfigField, type PanelVisibilityConfig, type PanelVisibilityTabFace } from './panel-visibility-state.ts'
 import { SubagentWidgetDock } from './SubagentWidget.tsx'
 import { SubagentWidgetController, type SubagentWidgetClient, type SubagentWidgetProjection } from './subagent-widget-state.ts'
 
@@ -47,6 +48,9 @@ type ModelCatalogResult = {
 }
 /** Visibility re-read rhythm, aligned with the agy controller's own background poll. */
 const RESYNC_MS = 3_000
+const NOOP_SUBSCRIBE = (): (() => void) => () => {}
+const IDLE_TAB_REQUEST: TabRequest = { tab: 'presets', seq: 0 }
+const GET_IDLE_TAB_REQUEST = (): TabRequest => IDLE_TAB_REQUEST
 // `configForms` is deliberately NOT a top-level dependency: hosts without the
 // optional settings package must still activate both main panels. The settings
 // tab is registered through an optional sub-injection below.
@@ -210,8 +214,11 @@ function modelLabelReader(ctx: Context & { readonly connection: ConnectionHandle
     ctx.remote.models.catalog() as unknown as Promise<ModelCatalogResult>
   let loading: Promise<ReadonlyMap<string, { name: string; effort: (id: string | undefined) => string | undefined }>> | undefined
   const load = () => loading ??= catalog().then(result => {
+    if (!result.ok || result.value === undefined) {
+      loading = undefined
+      return new Map<string, { name: string; effort: (id: string | undefined) => string | undefined }>()
+    }
     const labels = new Map<string, { name: string; effort: (id: string | undefined) => string | undefined }>()
-    if (!result.ok || result.value === undefined) return labels
     for (const group of result.value.groups) {
       for (const entry of group.models) {
         const efforts = new Map((entry.reasoning?.efforts ?? []).map((item: { id: string; name?: string }) => [item.id, item.name]))
@@ -226,7 +233,10 @@ function modelLabelReader(ctx: Context & { readonly connection: ConnectionHandle
       }
     }
     return labels
-  }).catch(() => new Map<string, { name: string; effort: (id: string | undefined) => string | undefined }>())
+  }).catch(() => {
+    loading = undefined
+    return new Map<string, { name: string; effort: (id: string | undefined) => string | undefined }>()
+  })
   return async (provider: string, model: string, effortId: string | undefined): Promise<{ model: string; effort?: string }> => {
     const entry = (await load()).get(`${provider}\u0000${model}`)
     const effort = entry?.effort(effortId)
@@ -318,9 +328,9 @@ export function SubagentPage({ controller, agyController, tabRequest, showPreset
   // A dock click can target this panel while it is already mounted: the request
   // counter (not a boolean) re-fires for repeated clicks on the same tab.
   const requested = useSyncExternalStore(
-    tabRequest?.subscribe ?? (() => () => {}),
-    tabRequest?.getSnapshot ?? (() => ({ tab: 'presets' as TabKey, seq: 0 })),
-    tabRequest?.getSnapshot ?? (() => ({ tab: 'presets' as TabKey, seq: 0 })),
+    tabRequest?.subscribe ?? NOOP_SUBSCRIBE,
+    tabRequest?.getSnapshot ?? GET_IDLE_TAB_REQUEST,
+    tabRequest?.getSnapshot ?? GET_IDLE_TAB_REQUEST,
   )
   const requestedSeq = requested.seq
   useEffect(() => {
@@ -462,13 +472,7 @@ export function apply(ctx: Context & { readonly connection: ConnectionHandle }):
     const subscribe = (listener: () => void): (() => void) => visibilityForm.subscribe(listener)
     const getSnapshot = (): ReturnType<typeof visibilityForm.getSnapshot> => visibilityForm.getSnapshot()
     const set = (field: string, value: unknown): Promise<boolean> => visibilityForm.set(field, value)
-    const configuredLanguage = (): Language => {
-      const snapshot = visibilityForm.getSnapshot()
-      const read = (layer: unknown): unknown => layer !== null && typeof layer === 'object'
-        ? (layer as { language?: unknown }).language : undefined
-      const raw = read(snapshot.user) ?? read(snapshot.value)
-      return raw !== undefined && (LANGUAGES as readonly unknown[]).includes(raw) ? raw as Language : fallbackLanguage
-    }
+    const configuredLanguage = (): Language => resolveLanguage(readConfigField(visibilityForm.getSnapshot(), 'language'), fallbackLanguage)
 
     // Hiding both tabs only unregisters the sidebar entry, never this settings
     // page that lets a person bring them back. rc.1 removed the
@@ -501,34 +505,17 @@ export function apply(ctx: Context & { readonly connection: ConnectionHandle }):
     }, 'subagent-registry: plugin settings tab')
   })
 
-  ctx.effect(() => {
+  const mountStyle = (plugin: string, css: string, onDispose?: () => void) => {
     const style = document.createElement('style')
-    style.dataset.plugin = '@aiwayds/dsh-subagent-registry'
-    style.textContent = __PRESETS_CSS__
+    style.dataset.plugin = plugin
+    style.textContent = css
     document.head.append(style)
-    return () => { style.remove(); controller.dispose() }
-  }, 'subagent-presets: style and controller')
-  ctx.effect(() => {
-    const style = document.createElement('style')
-    style.dataset.plugin = '@aiwayds/dsh-subagent-registry:agy'
-    style.textContent = __AGY_CSS__
-    document.head.append(style)
-    return () => { style.remove(); agyController.dispose() }
-  }, 'subagent-presets: agy style and controller')
-  ctx.effect(() => {
-    const style = document.createElement('style')
-    style.dataset.plugin = '@aiwayds/dsh-subagent-registry:settings'
-    style.textContent = __SETTINGS_CSS__
-    document.head.append(style)
-    return () => { style.remove() }
-  }, 'subagent-registry: settings tab style')
-  ctx.effect(() => {
-    const style = document.createElement('style')
-    style.dataset.plugin = '@aiwayds/dsh-subagent-registry:widget'
-    style.textContent = __WIDGET_CSS__
-    document.head.append(style)
-    return () => { style.remove(); widgetController.dispose() }
-  }, 'subagent-registry: widget style and controller')
+    return () => { style.remove(); onDispose?.() }
+  }
+  ctx.effect(() => mountStyle('@aiwayds/dsh-subagent-registry', __PRESETS_CSS__, () => controller.dispose()), 'subagent-presets: style and controller')
+  ctx.effect(() => mountStyle('@aiwayds/dsh-subagent-registry:agy', __AGY_CSS__, () => agyController.dispose()), 'subagent-presets: agy style and controller')
+  ctx.effect(() => mountStyle('@aiwayds/dsh-subagent-registry:settings', __SETTINGS_CSS__), 'subagent-registry: settings tab style')
+  ctx.effect(() => mountStyle('@aiwayds/dsh-subagent-registry:widget', __WIDGET_CSS__, () => widgetController.dispose()), 'subagent-registry: widget style and controller')
 
   ctx.effect(() => {
     let disposed = false
@@ -596,33 +583,40 @@ export function apply(ctx: Context & { readonly connection: ConnectionHandle }):
       register()
     }
 
+    const sameRuns = (a: Record<string, number> | undefined, b: Record<string, number> | undefined): boolean => {
+      if (a === b) return true
+      if (a === undefined || b === undefined) return false
+      const aKeys = Object.keys(a)
+      const bKeys = Object.keys(b)
+      return aKeys.length === bKeys.length && aKeys.every(key => a[key] === b[key])
+    }
     /** Live timeout/language are refreshed on every read; `sidebar` is the registration fact. */
     const readFacts = (value: SubagentList): PanelVisibility => {
       const supplied = value[AGY_LIST_TIMEOUT_FIELD]
-      agyBackgroundTimeoutMs = typeof supplied === 'number' && Number.isFinite(supplied) ? supplied : undefined
+      const nextTimeoutMs = typeof supplied === 'number' && Number.isFinite(supplied) ? supplied : undefined
       // The dock retires an external row once the host reports its parent
       // session has zero in-flight agy runs. Keep only entries whose value is
       // a non-negative finite number; anything else (old server, junk) leaves
       // the whole dictionary undefined and keeps the deadline logic.
       const suppliedRuns = value.agyActiveRuns
+      let nextRuns: Record<string, number> | undefined
       if (suppliedRuns !== null && typeof suppliedRuns === 'object') {
         const runs: Record<string, number> = {}
         for (const [key, runCount] of Object.entries(suppliedRuns as Record<string, unknown>)) {
           if (typeof runCount === 'number' && Number.isFinite(runCount) && runCount >= 0) runs[key] = runCount
         }
-        agyActiveRunsByParent = runs
-      } else {
-        agyActiveRunsByParent = undefined
+        nextRuns = runs
       }
-      const suppliedLanguage = value.language
-      const language = suppliedLanguage && (LANGUAGES as readonly string[]).includes(suppliedLanguage) ? suppliedLanguage : fallbackLanguage
+      const widgetInputsChanged = nextTimeoutMs !== agyBackgroundTimeoutMs || !sameRuns(nextRuns, agyActiveRunsByParent)
+      agyBackgroundTimeoutMs = nextTimeoutMs
+      agyActiveRunsByParent = nextRuns
+      const language = resolveLanguage(value.language, fallbackLanguage)
       agyController.setLanguage(language)
       widgetController.setLanguage(language)
       widgetController.setMaxRows(value.widgetMaxRows)
-      // The live agy-run hint may have moved without any session event (the
-      // dock's own triggers are event-driven), so every facts read gives the
-      // controller a chance to re-reduce; load() is idempotent and throttled.
-      void widgetController.load(false)
+      // Trigger widget re-reduction only when the host's external-run hint or
+      // timeout actually changed; otherwise avoid waking the dock every 3s.
+      if (widgetInputsChanged) void widgetController.load(false)
       return {
         showPresets: value.sidebar?.presets !== false,
         showAgy: value.sidebar?.agy !== false,
@@ -630,13 +624,17 @@ export function apply(ctx: Context & { readonly connection: ConnectionHandle }):
       }
     }
 
+    let resyncInFlight = false
     const resync = async (): Promise<void> => {
-      if (disposed) return
+      if (disposed || resyncInFlight) return
+      resyncInFlight = true
       try {
         const reply = await client.call<SubagentList>('list', null)
         if (reply.ok && !disposed) sync(readFacts(reply.value))
       } catch {
         // A failed re-read keeps the last known visibility rather than tearing down the entry.
+      } finally {
+        resyncInFlight = false
       }
     }
     // Settings-page writes notify through the config form immediately; the poll

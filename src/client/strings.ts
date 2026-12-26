@@ -1,8 +1,8 @@
-import type { PresetKey } from '../preset-contract.ts'
-import type { Language } from '../preset-contract.ts'
+import type { PresetKey, Language } from '../preset-contract.ts'
+import { LANGUAGES, pickStrings } from './helpers.ts'
 
 export type { Language }
-export const LANGUAGES: readonly Language[] = ['zh', 'en', 'ru', 'es']
+export { LANGUAGES }
 
 export type FieldKey = PresetKey | 'body' | 'source'
 
@@ -133,13 +133,10 @@ export interface Strings {
   switchResumeAuto: string
   switchResumeOptIn: string
   switchNoCap: string
-  switchNotApplicable: string
   switchFixed: string
   switchSaving: string
   switchSaveFailed: (name: string, error: string) => string
   switchUpdatedElsewhere: string
-  switchInvalid: (field: string, reason: string) => string
-  switchAgyBusy: string
   switchResumeBgHint: string
   switchBrokenHint: string
   switchEffortUnsupported: (model: string) => string
@@ -276,13 +273,10 @@ const zh: Strings = {
   switchResumeAuto: '自动',
   switchResumeOptIn: '仅显式 resume',
   switchNoCap: '不限',
-  switchNotApplicable: '不适用',
   switchFixed: '固定',
   switchSaving: '保存中…',
   switchSaveFailed: (name, error) => `保存 ${name} 的开关失败：${error}`,
   switchUpdatedElsewhere: '另一方已更新',
-  switchInvalid: (field, reason) => `${field} 无效：${reason}`,
-  switchAgyBusy: 'agy 有任务在运行，先停止再关闭',
   switchResumeBgHint: '后台运行不支持续跑',
   switchBrokenHint: '文件解析失败，只能切换启用',
   switchEffortUnsupported: model => `${model} 不支持思考档位`,
@@ -295,6 +289,37 @@ const zh: Strings = {
   modelProfileNoteHint: '该值来自工作区 .dsh-profile 钉住的 profile；行内开关仍优先于它，此处编辑的是 .md 回退值。',
   copyProfileNoteTitle: '源 agent 的模型 profile 钉住不随复制',
   copyProfileNoteHint: '以下 profile 值只描述源 agent 的运行状态；副本使用新名字，不会带上源 agent 的 .dsh-profile 钉住。此表单编辑的只是副本 .md 的回退值。',
+}
+
+/** Shared English switch strings for locales whose switch copy awaits translation. */
+const enSwitchDefaults = {
+  switchFollow: 'Follow',
+  switchFollows: (value: string) => `Follow · ${value}`,
+  switchSet: 'Set',
+  switchEnable: 'Enable',
+  switchEnableAria: (name: string, on: boolean) => `${on ? 'Disable' : 'Enable'} ${name}`,
+  switchModel: 'Model',
+  switchThinking: 'Thinking',
+  switchDispatch: 'Dispatch mode',
+  switchResume: 'Resume',
+  switchRounds: 'Round cap',
+  switchForeground: 'Foreground',
+  switchBackground: 'Background',
+  switchResumeOn: 'On',
+  switchResumeOff: 'Off',
+  switchResumeAuto: 'Auto',
+  switchResumeOptIn: 'Explicit resume only',
+  switchNoCap: 'Uncapped',
+  switchFixed: 'Fixed',
+  switchSaving: 'Saving…',
+  switchSaveFailed: (name: string, error: string) => `Failed to save switches for ${name}: ${error}`,
+  switchUpdatedElsewhere: 'Updated elsewhere',
+  switchResumeBgHint: 'Resume is not supported in background mode',
+  switchBrokenHint: 'File parse failed; only the enable switch can be changed',
+  switchEffortUnsupported: (model: string) => `${model} does not support thinking levels`,
+  switchEffectiveHint: 'Effective values are computed relative to the service process working directory',
+  switchOverrideTitle: 'Inline switches are overriding this form',
+  switchOverrideHint: (follow: string) => `Inline switches on the card win at runtime; this form edits the .md fallback values. To make changes here effective, save them first, then set the matching inline switch back to "${follow}" on the card in the list view.`,
 }
 
 // Russian wording reused verbatim from the approved i18n/ru branch.
@@ -403,34 +428,8 @@ const ru: Strings = {
   confirmTarget: id => `Цель: ${id}.md`,
   deletedNotice: id => `Удалён ${id}.md`,
   savedNotice: id => `Сохранён ${id}.md`,
-  // Switch keys: English placeholders pending translation (per user decision).
-  switchFollow: 'Follow',
-  switchFollows: value => `Follow · ${value}`,
-  switchSet: 'Set',
-  switchEnable: 'Enable',
-  switchEnableAria: (name, on) => `${on ? 'Disable' : 'Enable'} ${name}`,
-  switchModel: 'Model',
-  switchThinking: 'Thinking',
-  switchDispatch: 'Dispatch mode',
-  switchResume: 'Resume',
-  switchRounds: 'Round cap',
-  switchForeground: 'Foreground',
-  switchBackground: 'Background',
-  switchResumeOn: 'On',
-  switchResumeOff: 'Off',
-  switchResumeAuto: 'Auto',
-  switchResumeOptIn: 'Explicit resume only',
-  switchNoCap: 'Uncapped',
-  switchNotApplicable: 'Not applicable',
-  switchFixed: 'Fixed',
-  switchSaving: 'Saving…',
-  switchSaveFailed: (name, error) => `Failed to save switches for ${name}: ${error}`,
-  switchUpdatedElsewhere: 'Updated elsewhere',
-  switchInvalid: (field, reason) => `Invalid ${field}: ${reason}`,
-  switchAgyBusy: 'agy still has a running task; stop it before disabling.',
-  switchResumeBgHint: 'Resume is not supported in background mode',
-  switchBrokenHint: 'File parse failed; only the enable switch can be changed',
-  switchEffortUnsupported: model => `${model} does not support thinking levels`,
+  // Switch keys: English placeholders pending translation (except the three Cyrillic keys below).
+  ...enSwitchDefaults,
   switchEffectiveHint: 'Эффективные значения вычисляются относительно рабочего каталога сервисного процесса',
   switchOverrideTitle: 'Встроенные переключатели карточки переопределяют эту форму',
   switchOverrideHint: follow => `Во время выполнения приоритет у встроенных переключателей на карточке; эта форма редактирует резервные значения .md. Чтобы изменения здесь вступили в силу, сначала сохраните их, затем верните соответствующий переключатель на карточке в списке в состояние «${follow}».`,
@@ -547,36 +546,7 @@ const en: Strings = {
   confirmTarget: id => `Target: ${id}.md`,
   deletedNotice: id => `Deleted ${id}.md`,
   savedNotice: id => `Saved ${id}.md`,
-  switchFollow: 'Follow',
-  switchFollows: value => `Follow · ${value}`,
-  switchSet: 'Set',
-  switchEnable: 'Enable',
-  switchEnableAria: (name, on) => `${on ? 'Disable' : 'Enable'} ${name}`,
-  switchModel: 'Model',
-  switchThinking: 'Thinking',
-  switchDispatch: 'Dispatch mode',
-  switchResume: 'Resume',
-  switchRounds: 'Round cap',
-  switchForeground: 'Foreground',
-  switchBackground: 'Background',
-  switchResumeOn: 'On',
-  switchResumeOff: 'Off',
-  switchResumeAuto: 'Auto',
-  switchResumeOptIn: 'Explicit resume only',
-  switchNoCap: 'Uncapped',
-  switchNotApplicable: 'Not applicable',
-  switchFixed: 'Fixed',
-  switchSaving: 'Saving…',
-  switchSaveFailed: (name, error) => `Failed to save switches for ${name}: ${error}`,
-  switchUpdatedElsewhere: 'Updated elsewhere',
-  switchInvalid: (field, reason) => `Invalid ${field}: ${reason}`,
-  switchAgyBusy: 'agy still has a running task; stop it before disabling.',
-  switchResumeBgHint: 'Resume is not supported in background mode',
-  switchBrokenHint: 'File parse failed; only the enable switch can be changed',
-  switchEffortUnsupported: model => `${model} does not support thinking levels`,
-  switchEffectiveHint: 'Effective values are computed relative to the service process working directory',
-  switchOverrideTitle: 'Inline switches are overriding this form',
-  switchOverrideHint: follow => `Inline switches on the card win at runtime; this form edits the .md fallback values. To make changes here effective, save them first, then set the matching inline switch back to "${follow}" on the card in the list view.`,
+  ...enSwitchDefaults,
   copyOverrideNoteTitle: 'Inline switches on the source agent are not copied',
   copyOverrideNoteHint: "The inline switches below apply only to the source agent; the copy's .md carries only the fallback values from this form. To apply the same overrides, set them on the copy's card after saving.",
   modelProfileNoteTitle: 'A model profile override is active',
@@ -691,36 +661,7 @@ const es: Strings = {
   deletedNotice: id => `Se ha eliminado ${id}.md`,
   savedNotice: id => `Se ha guardado ${id}.md`,
   // Switch keys: English placeholders pending translation (per user decision).
-  switchFollow: 'Follow',
-  switchFollows: value => `Follow · ${value}`,
-  switchSet: 'Set',
-  switchEnable: 'Enable',
-  switchEnableAria: (name, on) => `${on ? 'Disable' : 'Enable'} ${name}`,
-  switchModel: 'Model',
-  switchThinking: 'Thinking',
-  switchDispatch: 'Dispatch mode',
-  switchResume: 'Resume',
-  switchRounds: 'Round cap',
-  switchForeground: 'Foreground',
-  switchBackground: 'Background',
-  switchResumeOn: 'On',
-  switchResumeOff: 'Off',
-  switchResumeAuto: 'Auto',
-  switchResumeOptIn: 'Explicit resume only',
-  switchNoCap: 'Uncapped',
-  switchNotApplicable: 'Not applicable',
-  switchFixed: 'Fixed',
-  switchSaving: 'Saving…',
-  switchSaveFailed: (name, error) => `Failed to save switches for ${name}: ${error}`,
-  switchUpdatedElsewhere: 'Updated elsewhere',
-  switchInvalid: (field, reason) => `Invalid ${field}: ${reason}`,
-  switchAgyBusy: 'agy still has a running task; stop it before disabling.',
-  switchResumeBgHint: 'Resume is not supported in background mode',
-  switchBrokenHint: 'File parse failed; only the enable switch can be changed',
-  switchEffortUnsupported: model => `${model} does not support thinking levels`,
-  switchEffectiveHint: 'Effective values are computed relative to the service process working directory',
-  switchOverrideTitle: 'Inline switches are overriding this form',
-  switchOverrideHint: follow => `Inline switches on the card win at runtime; this form edits the .md fallback values. To make changes here effective, save them first, then set the matching inline switch back to "${follow}" on the card in the list view.`,
+  ...enSwitchDefaults,
   copyOverrideNoteTitle: 'Los interruptores del agente origen no se copian',
   copyOverrideNoteHint: 'Los interruptores indicados a continuación se aplican solo al agente origen; el .md de la copia lleva únicamente los valores de respaldo de este formulario. Para aplicar las mismas anulaciones, configúralas en la tarjeta de la copia después de guardar.',
   modelProfileNoteTitle: 'Hay una anulación de perfil de modelo activa',
@@ -733,7 +674,7 @@ const tables: Record<Language, Strings> = { zh, en, ru, es }
 
 /** Unknown or missing languages fall back to the Chinese defaults. */
 export function stringsFor(lang: Language | undefined): Strings {
-  return lang && (LANGUAGES as readonly string[]).includes(lang) ? tables[lang] : tables.zh
+  return pickStrings(tables, lang)
 }
 
 /** Per-language UI strings for the external-task tab and its panel. */
@@ -845,14 +786,12 @@ const agyEn: AgyStrings = {
   settlementFailed: error => `Could not read settlement notices: ${error}`,
 }
 
-/** New ru/es entries intentionally use English placeholders until translated. */
-const agyRu: AgyStrings = { ...agyEn }
-const agyEs: AgyStrings = { ...agyEn }
-const agyTables: Record<Language, AgyStrings> = { zh: agyZh, en: agyEn, ru: agyRu, es: agyEs }
+/** New ru/es entries intentionally reuse English placeholders until translated. */
+const agyTables: Record<Language, AgyStrings> = { zh: agyZh, en: agyEn, ru: agyEn, es: agyEn }
 
 /** Unknown or missing languages fall back to Chinese; ru/es use their English placeholder tables. */
 export function agyStringsFor(lang: Language | undefined): AgyStrings {
-  return lang && (LANGUAGES as readonly string[]).includes(lang) ? agyTables[lang] : agyZh
+  return pickStrings(agyTables, lang)
 }
 
 /** Copy of the Plugins-settings tab that toggles the two panel tabs. */
@@ -892,14 +831,12 @@ const panelVisibilityEn: PanelVisibilityStrings = {
   writeFailed: 'Write failed; the switch was restored to its configured value. Please retry.',
 }
 
-/** New ru/es entries intentionally use English placeholders until translated. */
-const panelVisibilityRu: PanelVisibilityStrings = { ...panelVisibilityEn }
-const panelVisibilityEs: PanelVisibilityStrings = { ...panelVisibilityEn }
+/** New ru/es entries intentionally reuse English placeholders until translated. */
 const panelVisibilityTables: Record<Language, PanelVisibilityStrings> = {
-  zh: panelVisibilityZh, en: panelVisibilityEn, ru: panelVisibilityRu, es: panelVisibilityEs,
+  zh: panelVisibilityZh, en: panelVisibilityEn, ru: panelVisibilityEn, es: panelVisibilityEn,
 }
 
 /** Unknown or missing languages fall back to Chinese; ru/es use their English placeholder tables. */
 export function panelVisibilityStringsFor(lang: Language | undefined): PanelVisibilityStrings {
-  return lang && (LANGUAGES as readonly string[]).includes(lang) ? panelVisibilityTables[lang] : panelVisibilityZh
+  return pickStrings(panelVisibilityTables, lang)
 }

@@ -30,6 +30,17 @@ export interface PanelVisibilityTabFace {
   language: Language
 }
 
+/** Read a config-form field with explicit user-layer precedence over schema value. */
+export function readConfigField(
+  snapshot: ConfigFormSnapshot<PanelVisibilityConfig>,
+  field: keyof PanelVisibilityConfig,
+): unknown {
+  const read = (layer: unknown): unknown => layer !== null && typeof layer === 'object'
+    ? (layer as PanelVisibilityConfig)[field]
+    : undefined
+  return read(snapshot.user) ?? read(snapshot.value)
+}
+
 /**
  * The one derivation of a switch value: an explicit user-layer value wins, then
  * the schema-resolved value, then false. Recomputed on every render from the
@@ -62,9 +73,6 @@ export const WIDGET_MAX_ROWS_OPTIONS: readonly number[] = Array.from(
  * throwing, so a hand-edited config never breaks the settings page.
  */
 export function maxRowsOf(snapshot: ConfigFormSnapshot<PanelVisibilityConfig>): number {
-  const read = (layer: unknown): unknown => layer !== null && typeof layer === 'object'
-    ? (layer as PanelVisibilityConfig)[WIDGET_MAX_ROWS_FIELD]
-    : undefined
-  const raw = read(snapshot.user) ?? read(snapshot.value)
+  const raw = readConfigField(snapshot, WIDGET_MAX_ROWS_FIELD)
   return raw === undefined ? SUBAGENT_WIDGET_MAX_ROWS_DEFAULT : normalizeWidgetMaxRows(raw)
 }

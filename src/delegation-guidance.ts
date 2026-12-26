@@ -31,36 +31,41 @@ export function registerDelegationGuidance(ctx: Context, dispatch: ToolDefinitio
     // set only by conditional registrations not admitted this step — the
     // section-presence gating below already absorbs that (a native delegation
     // section only exists when its tool was actually presented).
-    const schemas = visibleSchemas(ctx.tools, context.scope)
-    const visible = new Set(schemas.map(tool => tool.name))
-    // rc.1 exposes a restriction-aware registered() seam: a denied inherited
-    // tool reads as absent there, while names().known still lists every
-    // registration and getAll() only shows what a root puts on the wire. Use
-    // registered() as the authority whenever it exists (both native and PTC
-    // roots resolve registrations through it); fall back to the visible ∪ known
-    // registry view only on older hosts that expose no registered() seam.
     const tools = ctx.tools as unknown as {
       names?: (scope?: object) => { known?: readonly string[] }
       registered?: (name: string, scope?: object) => unknown
     }
-    const ptcKnown = new Set(tools.names?.(context.scope)?.known ?? [])
     const hasRegistered = typeof tools.registered === 'function'
-    const present = (name: string): boolean => hasRegistered
-      ? tools.registered!(name, context.scope) !== undefined
-      : visible.has(name) || ptcKnown.has(name)
+    let visible: Set<string> | undefined
+    let ptcKnown: Set<string> | undefined
+    const ensureLegacyViews = () => {
+      if (visible === undefined) {
+        visible = new Set(visibleSchemas(ctx.tools, context.scope).map(tool => tool.name))
+        ptcKnown = new Set(tools.names?.(context.scope)?.known ?? [])
+      }
+    }
+    const present = (name: string): boolean => {
+      if (hasRegistered) return tools.registered!(name, context.scope) !== undefined
+      ensureLegacyViews()
+      return visible!.has(name) || ptcKnown!.has(name)
+    }
     const isDispatch = hasRegistered
       ? tools.registered!(dispatch.name, context.scope) === dispatch
       : ctx.tools.get(dispatch.name, context.scope) === dispatch
     if (!present(dispatch.name) || !isDispatch) return assembly
 
-    const originals = assembly.sections.filter(section =>
-      hostDelegationNames(section.text).some(name => section.name === `tool:${name}`),
-    )
-    const nativeNames = [...new Set(originals.flatMap(section =>
-      hostDelegationNames(section.text).filter(name => present(name)),
-    ))]
+    const originals = new Set<typeof assembly.sections[number]>()
+    const nativeSet = new Set<string>()
+    for (const section of assembly.sections) {
+      const names = hostDelegationNames(section.text)
+      if (!names.some(name => section.name === `tool:${name}`)) continue
+      originals.add(section)
+      for (const name of names) {
+        if (present(name)) nativeSet.add(name)
+      }
+    }
     const text = [
-      `When delegating, use a matching role from the \`${dispatch.name}\` roster with a self-contained prompt.${nativeNames.includes('subagent_fork') ? ' Use `subagent_fork` only when inheriting the current conversation is necessary.' : ''}`,
+      `When delegating, use a matching role from the \`${dispatch.name}\` roster with a self-contained prompt.${nativeSet.has('subagent_fork') ? ' Use `subagent_fork` only when inheriting the current conversation is necessary.' : ''}`,
       'Start independent custom-agent calls together; use `background=true` and continue useful work. Wait in the foreground only when your next step depends on the result. Do not batch agy with other calls: dispatch only one agy task at a time.',
       ...(present(askToolName) ? [
         `Use \`${askToolName}\` to follow up with a background custom agent and wait for its reply; external agy tasks cannot be followed up.`,
@@ -70,7 +75,7 @@ export function registerDelegationGuidance(ctx: Context, dispatch: ToolDefinitio
     // Preserve every tool schema, runtime context and unrelated prompt section.
     let replaced = false
     const sections = assembly.sections.map(section => {
-      if (!originals.includes(section)) return section
+      if (!originals.has(section)) return section
       const replacement = { ...section, text: replaced ? '' : text }
       replaced = true
       return replacement

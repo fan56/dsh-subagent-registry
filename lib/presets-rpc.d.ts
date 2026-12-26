@@ -1,6 +1,6 @@
 import type { Context } from '@deepseek-ai/cordis';
 import { type AgySwitchPatch, type BuiltinMemberRow, type Language } from './preset-contract.ts';
-import type { RegistryConfigPlan } from './subagents-command.ts';
+import { type RegistryConfigPlan } from './subagents-command.ts';
 /** Root-ctx config seams for file agents (the handler runs on a web sub-ctx). */
 export interface SwitchSetDeps {
     /** `writeRegistryConfig(ctx, plan)` bound to the plugin root ctx. */

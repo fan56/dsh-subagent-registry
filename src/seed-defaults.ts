@@ -57,12 +57,13 @@ export function seedBundledAgents(
   for (const entry of readdirSync(sourceDir, { withFileTypes: true })) {
     if (!entry.isFile() || !entry.name.endsWith('.md')) continue
     const sourcePath = join(sourceDir, entry.name)
-    const parsed = parseAgentMarkdown(readFileSync(sourcePath, 'utf8'), sourcePath)
+    const bytes = readFileSync(sourcePath)
+    const parsed = parseAgentMarkdown(bytes.toString('utf8'), sourcePath)
     if (!parsed.ok) {
       errors.push({ file: entry.name, error: parsed.error })
       continue
     }
-    writeFileSync(join(targetDir, `${parsed.agent.meta.name}.md`), readFileSync(sourcePath))
+    writeFileSync(join(targetDir, `${parsed.agent.meta.name}.md`), bytes)
     seeded++
   }
   return { seeded, errors }

@@ -165,10 +165,12 @@ export class AcpError extends Error {
   readonly stage: AcpStage
   readonly fact?: string
   readonly nextStep: string
+  /** JSON-RPC error code when originating from a remote error response. */
+  readonly rpcCode?: number
   /** Flattened/bounded remote JSON-RPC `message` for logs only — never a diagnostic. */
   readonly remoteMessage?: string
 
-  constructor(code: AcpCode, stage: AcpStage, fact?: string, nextStep?: string, remoteMessage?: string) {
+  constructor(code: AcpCode, stage: AcpStage, fact?: string, nextStep?: string, remoteMessage?: string, rpcCode?: number) {
     super(ACP_COPY[code].title)
     this.name = 'AcpError'
     this.code = code
@@ -176,6 +178,7 @@ export class AcpError extends Error {
     if (fact !== undefined && fact !== '') this.fact = fact
     this.nextStep = nextStep ?? ACP_COPY[code].nextStep
     if (remoteMessage !== undefined && remoteMessage !== '') this.remoteMessage = remoteMessage
+    if (rpcCode !== undefined) this.rpcCode = rpcCode
   }
 }
 
@@ -195,15 +198,13 @@ export class AcpConfigError extends AcpError {
  * a long remote message cannot leave a broken sequence in a diagnostic.
  */
 export function truncateUtf8(text: string, maxBytes: number): string {
-  let bytes = 0
-  let result = ''
-  for (const char of text) {
-    const size = Buffer.byteLength(char, 'utf8')
-    if (bytes + size > maxBytes) break
-    result += char
-    bytes += size
-  }
-  return result
+  if (maxBytes <= 0) return ''
+  if (Buffer.byteLength(text, 'utf8') <= maxBytes) return text
+  const buf = Buffer.from(text, 'utf8')
+  let end = maxBytes
+  // Walk back past any incomplete multi-byte sequence at the cut boundary.
+  while (end > 0 && (buf[end] & 0xc0) === 0x80) end--
+  return buf.subarray(0, end).toString('utf8')
 }
 
 /** Safe, non-sensitive fact from a process outcome — never stderr. */
@@ -235,7 +236,7 @@ export function classifyAcpError(failure: AcpFailure, stage: AcpStage = 'process
   if (code === ACP_CODES.AGENT_ERROR && remoteMessage !== undefined && remoteMessage !== '') {
     facts.push(`message: ${remoteMessage}`)
   }
-  return new AcpError(code, stage, facts.join('; '), undefined, remoteMessage)
+  return new AcpError(code, stage, facts.join('; '), undefined, remoteMessage, failure.rpcCode)
 }
 
 /** Pre-release exit: the full text becomes the `use_agent` error. */

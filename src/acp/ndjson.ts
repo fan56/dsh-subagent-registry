@@ -18,6 +18,7 @@
 import { createInterface } from 'node:readline'
 import type { Readable, Writable } from 'node:stream'
 import { ACP_CODES, classifyAcpError, type AcpError, type AcpStage } from './errors.ts'
+import { errorMessage, isRecord } from '../shared.ts'
 
 /** JSON-RPC request id (the probe and agy use monotonically increasing ints). */
 export type JsonRpcId = number | string
@@ -85,17 +86,23 @@ export function createAcpConnection(options: AcpConnectionOptions): AcpConnectio
 
   const abortCode = (): AcpError => classifyAcpError({ code: ACP_CODES.ABORTED }, stage)
 
-  /** Fatal, fail-loud protocol break: classify once and settle every waiter. */
-  const breakProtocol = (): void => {
-    if (fatal !== undefined || closed) return
-    fatal = classifyAcpError({ protocol: true }, stage)
-    options.onError?.(fatal)
+  const settlePending = (error: Error): void => {
     for (const p of pending.values()) {
       clearTimeout(p.timer)
-      p.reject(fatal)
+      p.reject(error)
     }
     pending.clear()
   }
+
+  /** Fatal, fail-loud transport/protocol break: classify once and settle every waiter. */
+  const failTransport = (signal: { protocol: true } | { earlyExit: true }): void => {
+    if (fatal !== undefined || closed) return
+    fatal = classifyAcpError(signal, stage)
+    options.onError?.(fatal)
+    settlePending(fatal)
+  }
+
+  const breakProtocol = (): void => failTransport({ protocol: true })
 
   /** Best-effort line write; returns the error instead of throwing. */
   const write = (message: unknown): Error | undefined => {
@@ -109,7 +116,7 @@ export function createAcpConnection(options: AcpConnectionOptions): AcpConnectio
   }
 
   const onLine = (line: string): void => {
-    if (closed || fatal !== undefined || line.trim() === '') return
+    if (closed || fatal !== undefined || line.length === 0 || (line.charCodeAt(0) <= 32 && line.trim() === '')) return
     let parsed: unknown
     try {
       parsed = JSON.parse(line)
@@ -117,11 +124,11 @@ export function createAcpConnection(options: AcpConnectionOptions): AcpConnectio
       breakProtocol()
       return
     }
-    if (parsed === null || typeof parsed !== 'object' || Array.isArray(parsed)) {
+    if (!isRecord(parsed)) {
       breakProtocol()
       return
     }
-    const obj = parsed as Record<string, unknown>
+    const obj = parsed
     const id = obj.id
     const hasId = typeof id === 'number' || typeof id === 'string'
     const hasResult = Object.hasOwn(obj, 'result')
@@ -158,7 +165,7 @@ export function createAcpConnection(options: AcpConnectionOptions): AcpConnectio
           write({
             jsonrpc: '2.0',
             id,
-            error: { code: INTERNAL_ERROR, message: error instanceof Error ? error.message : String(error) },
+            error: { code: INTERNAL_ERROR, message: errorMessage(error) },
           })
         })
       return
@@ -174,16 +181,7 @@ export function createAcpConnection(options: AcpConnectionOptions): AcpConnectio
   }
 
   /** stdout EOF before a reply: process is gone, settle waiters as an early exit. */
-  const onEnd = (): void => {
-    if (closed || fatal !== undefined) return
-    fatal = classifyAcpError({ earlyExit: true }, stage)
-    options.onError?.(fatal)
-    for (const p of pending.values()) {
-      clearTimeout(p.timer)
-      p.reject(fatal)
-    }
-    pending.clear()
-  }
+  const onEnd = (): void => failTransport({ earlyExit: true })
 
   const rl = createInterface({ input: options.stdout, crlfDelay: Infinity })
   rl.on('line', onLine)
@@ -225,11 +223,7 @@ export function createAcpConnection(options: AcpConnectionOptions): AcpConnectio
       if (closed) return
       closed = true
       rl.close()
-      for (const p of pending.values()) {
-        clearTimeout(p.timer)
-        p.reject(abortCode())
-      }
-      pending.clear()
+      settlePending(abortCode())
     },
   }
 }

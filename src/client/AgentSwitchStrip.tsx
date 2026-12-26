@@ -1,6 +1,8 @@
-import { useState, type ReactNode } from 'react'
+import { useState, type KeyboardEvent, type ReactNode } from 'react'
 import type { ModelCatalog } from '@deepseek-ai/dsh-api-settings-controller/types'
 import type { BuiltinMemberRow, Language, SwitchPatch } from '../preset-contract.ts'
+import { THINKING_LEVELS } from '../shared.ts'
+import { indexCatalog, renderCatalogOptgroups } from './helpers.ts'
 import { switchDisableRules, type AgentSwitchView, type ClientSwitchKey } from './presets-state.ts'
 import { stringsFor } from './strings.ts'
 import styles from './AgentSwitchStrip.module.css'
@@ -22,8 +24,12 @@ export interface AgentSwitchStripProps {
   language?: Language
 }
 
-/** Reasoning levels accepted for file agents (agents-dir.ts THINKING_LEVELS). */
-const FILE_THINKING_LEVELS: readonly string[] = ['off', 'low', 'medium', 'high', 'xhigh', 'max']
+function draftKeyDown(commit: () => void, cancel: () => void) {
+  return (event: KeyboardEvent<HTMLInputElement>) => {
+    if (event.key === 'Enter') { event.preventDefault(); commit() }
+    else if (event.key === 'Escape') { event.preventDefault(); cancel() }
+  }
+}
 
 export function AgentSwitchStrip({
   row, view, catalog, catalogStatus, builtin, onChange, pending, language,
@@ -39,16 +45,13 @@ export function AgentSwitchStrip({
   const count = pending ?? view.pending.length
   const saving = view.saving || count > 0
   const fixed = builtin?.fixed as Readonly<Partial<Record<ClientSwitchKey, true>>> | undefined
+  const catalogIndex = indexCatalog(catalog)
   const effectiveModel = view.effective?.model
-  let effectiveModelSupportsEfforts: boolean | undefined
-  if (builtin) {
-    effectiveModelSupportsEfforts = builtin.thinkingOptions ? builtin.thinkingOptions.length > 0 : true
-  } else if (effectiveModel) {
-    for (const group of catalog?.groups ?? []) {
-      const match = group.models.find(model => `${group.id}/${model.id}` === effectiveModel)
-      if (match) { effectiveModelSupportsEfforts = (match.reasoning?.efforts?.length ?? 0) > 0; break }
-    }
-  }
+  const effectiveModelSupportsEfforts: boolean | undefined = builtin
+    ? (builtin.thinkingOptions ? builtin.thinkingOptions.length > 0 : true)
+    : effectiveModel && catalogIndex.has(effectiveModel)
+      ? (catalogIndex.get(effectiveModel)!.reasoning?.efforts?.length ?? 0) > 0
+      : undefined
   const rules = switchDisableRules({
     brokenFile: row.broken,
     // A built-in row draws its model list from `builtin`; the dsh catalog is irrelevant.
@@ -107,7 +110,6 @@ export function AgentSwitchStrip({
   }
   const aria = (label: string) => `${name} · ${label}`
 
-  const catalogModelValues: readonly string[] = (catalog?.groups ?? []).flatMap(group => group.models.map(model => `${group.id}/${model.id}`))
   const builtinModelValues: readonly string[] = (builtin?.modelOptions ?? []).map(option => option.value)
   const modelValue = stringValue('model')
   const commitModel = (): void => {
@@ -116,29 +118,36 @@ export function AgentSwitchStrip({
     if (modelDraft === modelValue) return
     onChange({ model: modelDraft === '' ? null : modelDraft })
   }
-  const modelSelect = (
+  const selectControl = (
+    key: ClientSwitchKey,
+    label: string,
+    value: string,
+    onSelect: (next: string) => void,
+    children: ReactNode,
+  ) => (
     <select
-      data-switch-key="model"
-      aria-label={aria(t.switchModel)}
+      data-switch-key={key}
+      aria-label={aria(label)}
       aria-busy={saving}
-      disabled={disabled('model')}
+      disabled={disabled(key)}
       className={styles.control}
-      value={modelValue}
-      onChange={event => { const value = event.target.value; onChange({ model: value === '' ? null : value }) }}
+      value={value}
+      onChange={event => onSelect(event.target.value)}
     >
       <option value="">{t.switchFollow}</option>
-      {builtin?.modelOptions?.length
-        ? builtin.modelOptions.map(option => (
-          <option key={option.value} value={option.value}>{option.name ? `${option.name} (${option.value})` : option.value}</option>
-        ))
-        : (catalog?.groups ?? []).map(group => (
-          <optgroup key={group.id} label={group.name}>
-            {group.models.map(model => <option key={`${group.id}/${model.id}`} value={`${group.id}/${model.id}`}>{model.name} ({group.id}/{model.id})</option>)}
-          </optgroup>
-        ))}
-      {modelValue !== '' && !builtinModelValues.includes(modelValue) && !catalogModelValues.includes(modelValue) && <option value={modelValue}>{modelValue}</option>}
+      {children}
     </select>
   )
+  const modelSelect = selectControl('model', t.switchModel, modelValue, value => {
+    onChange({ model: value === '' ? null : value })
+  }, <>
+    {builtin?.modelOptions?.length
+      ? builtin.modelOptions.map(option => (
+        <option key={option.value} value={option.value}>{option.name ? `${option.name} (${option.value})` : option.value}</option>
+      ))
+      : renderCatalogOptgroups(catalog?.groups ?? [])}
+    {modelValue !== '' && !builtinModelValues.includes(modelValue) && !catalogIndex.has(modelValue) && <option value={modelValue}>{modelValue}</option>}
+  </>)
   // A built-in member's suggestions are advisory, never a whitelist (A2): the
   // custom-input toggle stays available even when the server suggests models.
   const modelControl = builtin && customModel
@@ -152,13 +161,10 @@ export function AgentSwitchStrip({
       value={modelDraft ?? modelValue}
       onChange={event => setModelDraft(event.target.value)}
       onBlur={commitModel}
-      onKeyDown={event => {
-        if (event.key === 'Enter') { event.preventDefault(); commitModel() }
-        else if (event.key === 'Escape') { event.preventDefault(); setModelDraft(undefined) }
-      }}
+      onKeyDown={draftKeyDown(commitModel, () => setModelDraft(undefined))}
     />
     : modelSelect
-  const thinkingValues: readonly string[] = rules.thinkingFollowOnly ? [] : (builtin?.thinkingOptions ?? FILE_THINKING_LEVELS)
+  const thinkingValues: readonly string[] = rules.thinkingFollowOnly ? [] : (builtin?.thinkingOptions ?? THINKING_LEVELS)
   const thinkingValue = stringValue('thinking')
   const dispatchValue = stringValue('dispatch')
   const resumeValue = stringValue('resume')
@@ -199,51 +205,24 @@ export function AgentSwitchStrip({
           {customModel ? t.selectFromList : t.customInputButton}
         </button>
       )}
-      {field('thinking', t.switchThinking, (
-        <select
-          data-switch-key="thinking"
-          aria-label={aria(t.switchThinking)}
-          aria-busy={saving}
-          disabled={disabled('thinking')}
-          className={styles.control}
-          value={thinkingValue}
-          onChange={event => { const value = event.target.value; onChange({ thinking: value === '' ? null : value }) }}
-        >
-          <option value="">{t.switchFollow}</option>
-          {thinkingValues.map(value => <option key={value} value={value}>{value}</option>)}
-          {thinkingValue !== '' && !thinkingValues.includes(thinkingValue) && <option value={thinkingValue}>{thinkingValue}</option>}
-        </select>
-      ))}
-      {field('dispatch', t.switchDispatch, (
-        <select
-          data-switch-key="dispatch"
-          aria-label={aria(t.switchDispatch)}
-          aria-busy={saving}
-          disabled={disabled('dispatch')}
-          className={styles.control}
-          value={dispatchValue}
-          onChange={event => { const value = event.target.value; onChange({ dispatch: value === '' ? null : value as 'foreground' | 'background' }) }}
-        >
-          <option value="">{t.switchFollow}</option>
-          <option value="foreground">{t.switchForeground}</option>
-          <option value="background">{t.switchBackground}</option>
-        </select>
-      ))}
-      {field('resume', t.switchResume, (
-        <select
-          data-switch-key="resume"
-          aria-label={aria(t.switchResume)}
-          aria-busy={saving}
-          disabled={disabled('resume')}
-          className={styles.control}
-          value={resumeValue}
-          onChange={event => { const value = event.target.value; onChange({ resume: value === '' ? null : value as 'on' | 'off' }) }}
-        >
-          <option value="">{t.switchFollow}</option>
-          <option value="on">{t.switchResumeOn}</option>
-          <option value="off">{t.switchResumeOff}</option>
-        </select>
-      ))}
+      {field('thinking', t.switchThinking, selectControl('thinking', t.switchThinking, thinkingValue, value => {
+        onChange({ thinking: value === '' ? null : value })
+      }, <>
+        {thinkingValues.map(value => <option key={value} value={value}>{value}</option>)}
+        {thinkingValue !== '' && !thinkingValues.includes(thinkingValue) && <option value={thinkingValue}>{thinkingValue}</option>}
+      </>))}
+      {field('dispatch', t.switchDispatch, selectControl('dispatch', t.switchDispatch, dispatchValue, value => {
+        onChange({ dispatch: value === '' ? null : value as 'foreground' | 'background' })
+      }, <>
+        <option value="foreground">{t.switchForeground}</option>
+        <option value="background">{t.switchBackground}</option>
+      </>))}
+      {field('resume', t.switchResume, selectControl('resume', t.switchResume, resumeValue, value => {
+        onChange({ resume: value === '' ? null : value as 'on' | 'off' })
+      }, <>
+        <option value="on">{t.switchResumeOn}</option>
+        <option value="off">{t.switchResumeOff}</option>
+      </>))}
       {field('maxRounds', t.switchRounds, (
         <input
           type="number"
@@ -257,10 +236,7 @@ export function AgentSwitchStrip({
           value={roundsDraft ?? roundsValue}
           onChange={event => setRoundsDraft(event.target.value)}
           onBlur={commitRounds}
-          onKeyDown={event => {
-            if (event.key === 'Enter') { event.preventDefault(); commitRounds() }
-            else if (event.key === 'Escape') { event.preventDefault(); setRoundsDraft(undefined) }
-          }}
+          onKeyDown={draftKeyDown(commitRounds, () => setRoundsDraft(undefined))}
         />
       ))}
       {hints.length > 0 && <p className={styles.hint} role="status">{hints.join(' · ')}</p>}
