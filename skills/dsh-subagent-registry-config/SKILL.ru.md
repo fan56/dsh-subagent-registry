@@ -1,6 +1,6 @@
 ---
 name: dsh-subagent-registry-config
-description: "Руководство по плагину @aiwayds/dsh-subagent-registry: суб-агенты, use_agent/ask_agent, /registry-config, каталог agents, agent .md, resume, настройка: frontmatter ~/.dsh/agents/*.md, ключи entry config (disabledAgents/ptcEnabled/jev*), opt-in агенты (ptc-subagent/minimal-subagent; экспериментальные, по умолчанию выключены), ask_user_question, диагностика. Триггеры: суб-агент, agent, /registry-config, отключить, disabledAgents, ptc, codemode, resume, отладка, не вызывается, язык."
+description: "Руководство по плагину @aiwayds/dsh-subagent-registry: суб-агенты, use_agent/ask_agent, /registry-config, каталог agents, agent .md, resume, настройка: frontmatter ~/.dsh/agents/*.md, ключи entry config (disabledAgents/ptcEnabled/jev*), opt-in агенты (ptc-subagent/minimal-subagent; опциональные, по умолчанию выключены), ask_user_question, диагностика. Триггеры: суб-агент, agent, /registry-config, отключить, disabledAgents, ptc, codemode, resume, отладка, не вызывается, язык."
 ---
 
 # Руководство по dsh-subagent-registry (пользовательские суб-агенты / use_agent)
@@ -87,8 +87,8 @@ persona system prompt по описанию пользователя, **испо
 У плагина нет пространства имён settings — конфигурация вешается на **блок patch,
 который его монтирует** (секция `config:` элемента `insert` в cordis.patch.yml
 бандла, то есть entry config). Девять регистрационных ключей плюс шесть jev-ключей (ptc-возможность, см. ниже)
-плюс десять agy-ключей (экспериментальные, по умолчанию выключены) плюс три ключа
-инлайн-переключателей — всего 28 ключей, как в схеме `src/index.ts`:
+плюс десять agy-ключей (опциональные, по умолчанию выключены) плюс три ключа
+инлайн-переключателей — всего 29 ключей, как в схеме `src/index.ts`:
 
 ```yaml
 - insert:
@@ -110,7 +110,7 @@ persona system prompt по описанию пользователя, **испо
         # jevTimeoutMs: 3000       # лимит времени на classify; один signal, без повторов
         # jevSecretFile: ''        # список литералов исходящего секрета (по одному в строке)
         # storageDir: ''           # каталог лога использования; пусто = <dsh home>/storages/ptc-subagent
-        # --- экспериментальный агент agy (по умолчанию выключен, см. раздел про agy ниже) ---
+        # --- опциональный агент agy (по умолчанию выключен, см. раздел про agy ниже) ---
         # agyEnabled: false        # главный выключатель (volatile, применяется сразу): true = регистрация ACP-провайдера; 'agy' в use_agent, не в ask_agent
         # agyPermission: reject    # 'allow' | 'reject': как отвечать на ACP-запросы разрешений agy; 'reject' = не отвечать за пользователя
         # agyTimeoutMs: 600000     # лимит времени на задачу на переднем плане (мс); для фоновых задач — agyBackgroundTimeoutMs
@@ -136,14 +136,14 @@ persona system prompt по описанию пользователя, **испо
 | `resume` | `auto` | Режим продолжения, см. следующий раздел. |
 | `language` | `zh` | Язык интерфейса/гида/предустановленных шаблонов агентов: `zh` / `en` / `ru` / `es`; после изменения перезапустите dsh, см. следующий раздел. |
 | `disabledAgents` | `[]` (volatile) | Переключатель ростера: перечисленные имена исчезают из ростеров `use_agent`/`ask_agent`; путь выполнения перечитывает живое значение и отклоняет жёстко названного агента. **Семантика отключения живёт в этом ключе конфигурации, а не во frontmatter** — файлы агентов не изменяются. Volatile-запись применяется на лету (вместе с обновлением ростера); команда `/registry-config` пишет её за вас. |
-| `ptcEnabled` | `false` | Воротало цепочки codemode: false не регистрирует ничего дополнительного; true регистрирует инструмент `codemode` в standing scope при следующем монтировании плагина (перезапуск dsh). Шесть jev-ключей volatile и читаются на каждый вызов. |
+| `ptcEnabled` | `false` (volatile) | Переключатель цепочки codemode: применяется на лету (регистрирует/снимает инструмент `codemode` без перезапуска dsh). Шесть jev-ключей volatile и читаются на каждый вызов. |
 | `jevEnabled` | `false` (volatile) | jev master switch; false = zero jev calls. |
 | `jevBackend` | `zen` (volatile) | `zen` / `native` / `openrouter`. |
 | `jevModel` | `''` (volatile) | Pinned model id; empty = backend default at call time. |
 | `jevTimeoutMs` | `3000` (volatile) | Per-classify deadline (ms). |
 | `jevSecretFile` | `''` (volatile) | Outbound secret-gate literal list (one per line). |
 | `storageDir` | `''` (volatile) | Usage sink directory; empty = `<dsh home>/storages/ptc-subagent`. |
-| `agyEnabled` | `false` (volatile) | Experimental agy master switch; flips apply immediately. |
+| `agyEnabled` | `false` (volatile) | Built-in agy master switch; flips apply immediately. |
 | `agyBackground` | `true` (volatile) | Default dispatch mode when an agy call omits `background`. |
 | `agyThinking` | `''` (volatile) | Default thinking tier; empty = agy's own, overridable per call. |
 | `agyBackgroundTimeoutMs` | `3600000` (volatile) | Background agy task deadline (ms, 60 min). |
@@ -171,19 +171,16 @@ persona system prompt по описанию пользователя, **испо
 2. **Opt-in установка**: отметьте опциональных агентов для установки —
    `ptc-subagent` (специалист по пакетным решениям; связан с `ptcEnabled`) и
    `minimal-subagent` (терминальный исполнитель; без связи с конфигурацией).
-   ⚠️ Оба — **экспериментальные (Experimental), по умолчанию выключены**:
-   возможности перенесены и объединены, но продуктовая поверхность остаётся
-   экспериментальной; включение — только явной отметкой или ключом конфигурации.
+   Оба — **опциональные, по умолчанию выключены**: включение — только явной
+   отметкой или ключом конфигурации.
    Установка копирует `templates/opt-in-agents/<язык>/<имя>.md` из пакета в
    каталог агентов (существующий файл не перезаписывается; снятие отметки
    никогда не удаляет скопированный файл). Выбор `ptc-subagent` переводит
    `ptcEnabled: true`; снятие — обратно (записывает false и помещает
    ptc-subagent в `disabledAgents`, файл сохраняется).
 
-Сроки: `disabledAgents` — volatile, запись применяется на лету, и команда
-обновляет ростер в конце; изменение `ptcEnabled` вступает в силу при следующем
-монтировании плагина (перезапуск dsh), которое регистрирует/снимает инструмент
-codemode. На headless-развёртывании (нет поверхности вопросов — ask отклоняется
+Сроки: `disabledAgents` и `ptcEnabled` — volatile, записи применяются на лету
+(команда обновляет ростер и регистрирует/снимает инструмент codemode сразу). На headless-развёртывании (нет поверхности вопросов — ask отклоняется
 с NO_PROVIDER) команда деградирует к сообщению об ошибке с ручным рецептом
 (ключи `disabledAgents` / `ptcEnabled` и путь копирования шаблона).
 
@@ -224,9 +221,9 @@ include-дерево и только при отсутствии записи с
 принадлежности суб-агента — web profile (лестница лимита раундов этого плагина,
 настраивается инлайн-переключателями) и TUI (жёсткий стоп-механизм tui-pi).
 
-## Экспериментально: agy через тариф Gemini (по умолчанию выключено)
+## Опционально: agy через тариф Gemini (по умолчанию выключено)
 
-> ⚠️ **Экспериментально — по умолчанию выключено**: этот раздел применим только при
+> **Опционально — по умолчанию выключено**: этот раздел применим только при
 > `agyEnabled: true`; при значении по умолчанию поведение существующих пользователей
 > не меняется.
 
@@ -238,8 +235,8 @@ agy **не попадает** в учёт dsh. `agy` появляется тол
 `~/.dsh/agents/agy.md`, в ростре будет этот обычный файл агента, а не встроенный agy.
 
 Как включить/выключить: введите `/registry-config` в сессии — мастер задаст
-дополнительный вопрос **переключателя agy**: отметка «agy (Gemini ·
-экспериментально)» записывает `agyEnabled: true`, снятие отметки пишет `false`,
+дополнительный вопрос **переключателя agy**: выбор «Включить agy»
+записывает `agyEnabled: true`, «Отключить agy» пишет `false`,
 пропуск вопроса ничего не меняет; `agyEnabled` — volatile-ключ, переключение
 **применяется сразу** (без перемонтирования/перезапуска). В вопросе opt-in строки agy нет — ответ
 на него не затрагивает agy и codemode. После включения агента можно отключить через
@@ -413,7 +410,7 @@ grep dsh-subagent-registry ~/.dsh/profiles/<profile>/cordis.patch.yml
 3. **Предустановленные агенты пропали/изменены** → при первом запуске три агента
    workhorse / oldfox / rubber-duck внедряются только если каталог пуст («посев
    тройки»); ptc-subagent / minimal-subagent — это **два opt-in**
-   (экспериментальные, по умолчанию выключены), устанавливаются
+   (опциональные, по умолчанию выключены), устанавливаются
    только командой `/registry-config` или ручным копированием, никогда не засеваются
    автоматически. Существующие файлы никогда не перезаписываются, удалил —
    значит удалил. Удаление плагина тоже не трогает файлы в `~/.dsh/agents/`.

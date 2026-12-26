@@ -24,10 +24,10 @@
 - **开箱即用三个人物** — 首次启动自动植入 `workhorse`（干活主力）/ `oldfox`（顾问把关）/ `rubber-duck`（看图画图），都是普通 markdown，随便改。
 - **顶层委派，无嵌套** — 子代理被剥掉一切启动工具，只能完成自己的任务；想并行就派多个顶层子代理。
 - **Web 管理面板** — 侧栏「子智能体」页：新增/编辑/删除 agent 文件、行内开关（模型/思考档位/运行方式/续跑/轮次上限，写完即生效）、外部任务 tab；对话输入框上方还有一条常驻子代理状态条。
-- **/registry-config 一条命令管名册** — 向导式停用/启用任意 agent（只过滤名册，永不碰 md 文件）、安装 opt-in agent、开/关实验能力。
+- **/registry-config 一条命令管名册** — 向导式停用/启用任意 agent（只过滤名册，永不碰 md 文件）、安装 opt-in agent、开/关可选能力。
 - **站在官方 subagent 机制之上** — 走 dsh 官方 `spawn` provider，子代理就是货真价实的 dsh subagent（完整会话、持久化、可续跑）；官方栈的新能力自动继承，主对话仍可用原生 `subagent` 工具。
 - **内置技能** — 随包注册 `dsh-subagent-registry-config` 技能（中/英/俄/西四语言），对话涉及子代理或本插件配置时自动加载，主模型可直接代写 agent 文件、调整配置。
-- **实验能力默认全关** — codemode（PTC）工具链与经 agy（Antigravity CLI / ACP）使用 Gemini 套餐额度都属实验性产品面：`ptcEnabled` / `agyEnabled` 默认 `false`，不勾选不开通，默认行为零变化。
+- **可选能力默认全关** — codemode（PTC）工具链与经 agy（Antigravity CLI / ACP）使用 Gemini 套餐额度都是按需开启的可选能力：`ptcEnabled` / `agyEnabled` 默认 `false`（均为 volatile，改完即生效，无需重启），不勾选不开通，默认行为零变化。
 
 ## 演示
 

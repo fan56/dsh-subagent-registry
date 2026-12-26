@@ -135,10 +135,10 @@ const SKILL_INVOCATION = { modelInvocable: true, userInvocable: true } as const
  * within the 500-char routing budget.
  */
 const SKILL_DESCRIPTIONS: Record<Language, string> = {
-  zh: 'dsh 子代理注册表插件（@aiwayds/dsh-subagent-registry）使用与配置指南。凡涉及自定义子代理、use_agent/ask_agent、/registry-config 命令、agents 目录、agent .md 编写、子代理续跑，或要调整本插件配置时先读本指南：~/.dsh/agents/*.md frontmatter 全键、entry config 全键（agentsDir…language/disabledAgents/ptcEnabled/jev*）、opt-in agent 安装（ptc-subagent/minimal-subagent，试验性，默认关闭）、ask_user_question 代写向导、中断续跑、接入与使用体检。触发词：子代理、agent、use_agent、ask_agent、/registry-config、停用、disabledAgents、ptc、codemode、续跑、resume、体检、调试、没调用、语言。',
-  en: 'Guide to the dsh subagent registry plugin. Covers custom subagents, use_agent/ask_agent, /registry-config, the agents dir, agent .md, resume, plugin config: ~/.dsh/agents/*.md frontmatter keys, entry config keys (agentsDir…/language/disabledAgents/ptcEnabled/jev*), opt-in installs (ptc-subagent/minimal-subagent; experimental, default off), ask_user_question wizard, diagnostics. Triggers: subagent, agent, /registry-config, disable, disabledAgents, ptc, codemode, resume, debug, язык.',
-  ru: 'Руководство по плагину @aiwayds/dsh-subagent-registry: суб-агенты, use_agent/ask_agent, /registry-config, каталог agents, agent .md, resume, настройка: frontmatter ~/.dsh/agents/*.md, ключи entry config (disabledAgents/ptcEnabled/jev*), opt-in агенты (ptc-subagent/minimal-subagent; экспериментальные, по умолчанию выключены), ask_user_question, диагностика. Триггеры: суб-агент, agent, /registry-config, отключить, disabledAgents, ptc, codemode, resume, отладка, не вызывается, язык.',
-  es: 'Guía de subagentes de dsh: use_agent/ask_agent, /registry-config, directorio agents, agent .md, reanudación; config: frontmatter de ~/.dsh/agents/*.md, entry config (agentsDir…/language/disabledAgents/ptcEnabled/jev*), agentes opcionales (ptc-subagent/minimal-subagent; experimentales, desactivados por defecto), asistente ask_user_question, diagnóstico. Activadores: subagente, agent, /registry-config, desactivar, disabledAgents, ptc, codemode, reanudar, depurar, no se invoca, idioma.',
+  zh: 'dsh 子代理注册表插件（@aiwayds/dsh-subagent-registry）使用与配置指南。凡涉及自定义子代理、use_agent/ask_agent、/registry-config 命令、agents 目录、agent .md 编写、子代理续跑，或要调整本插件配置时先读本指南：~/.dsh/agents/*.md frontmatter 全键、entry config 全键（agentsDir…language/disabledAgents/ptcEnabled/jev*）、opt-in agent 安装（ptc-subagent/minimal-subagent，默认关闭）、ask_user_question 代写向导、中断续跑、接入与使用体检。触发词：子代理、agent、use_agent、ask_agent、/registry-config、停用、disabledAgents、ptc、codemode、续跑、resume、体检、调试、没调用、语言。',
+  en: 'Guide to the dsh subagent registry plugin. Covers custom subagents, use_agent/ask_agent, /registry-config, the agents dir, agent .md, resume, plugin config: ~/.dsh/agents/*.md frontmatter keys, entry config keys (agentsDir…/language/disabledAgents/ptcEnabled/jev*), opt-in installs (ptc-subagent/minimal-subagent; optional, default off), ask_user_question wizard, diagnostics. Triggers: subagent, agent, /registry-config, disable, disabledAgents, ptc, codemode, resume, debug, язык.',
+  ru: 'Руководство по плагину @aiwayds/dsh-subagent-registry: суб-агенты, use_agent/ask_agent, /registry-config, каталог agents, agent .md, resume, настройка: frontmatter ~/.dsh/agents/*.md, ключи entry config (disabledAgents/ptcEnabled/jev*), opt-in агенты (ptc-subagent/minimal-subagent; опциональные, по умолчанию выключены), ask_user_question, диагностика. Триггеры: суб-агент, agent, /registry-config, отключить, disabledAgents, ptc, codemode, resume, отладка, не вызывается, язык.',
+  es: 'Guía de subagentes de dsh: use_agent/ask_agent, /registry-config, directorio agents, agent .md, reanudación; config: frontmatter de ~/.dsh/agents/*.md, entry config (agentsDir…/language/disabledAgents/ptcEnabled/jev*), agentes opcionales (ptc-subagent/minimal-subagent; desactivados por defecto), asistente ask_user_question, diagnóstico. Activadores: subagente, agent, /registry-config, desactivar, disabledAgents, ptc, codemode, reanudar, depurar, no se invoca, idioma.',
 }
 
 /**
@@ -210,7 +210,8 @@ export function stripFrontmatter(raw: string): string {
 export const inject = ['tools', 'subagents', 'agents', 'skills', 'systemPrompt']
 
 /**
- * Plugin config (29 keys). Only `ptcEnabled` is non-volatile (remount registers/unregisters codemode).
+ * Plugin config (29 keys). Runtime feature switches (including `ptcEnabled` and
+ * `agyEnabled`) are volatile and apply live without remounting.
  */
 const AgentSwitch = z.object({
   model: z.string().description('Non-empty provider/model route; strict validation occurs in switch-set RPC.'),
@@ -236,7 +237,7 @@ export const Config: z = z.object({
   agentSwitches: z.dict(AgentSwitch).default({}).description('Per-agent switch overrides; omitted fields inherit.').volatile(),
   roundCapGrace: z.natural().min(0).default(7).description('Round-cap grace period; 0 reports without forcing a stop.').volatile(),
   hidePresetsEntry: z.boolean().default(false).description('Hide the Subagents tab; host-owned entries are unaffected.').volatile(),
-  ptcEnabled: z.boolean().default(false),
+  ptcEnabled: z.boolean().default(false).volatile().description('Enable the codemode (PTC) toolchain.'),
   jevEnabled: z.boolean().default(false).volatile(),
   jevBackend: z.union([z.const('zen'), z.const('native'), z.const('openrouter')]).default('zen').volatile(),
   jevModel: z.string().default('').volatile(),
@@ -264,14 +265,13 @@ interface AgySubprocessLike {
 }
 
 /**
- * Whether a `loader/volatile-update` payload names the agyEnabled key. The
- * loader dispatches the changed config paths; the shape has varied across
- * host builds (flat dot-path strings, arrays of key segments), so match
- * tolerantly: any string element or nested path segment naming the key.
+ * Whether a `loader/volatile-update` payload names `key`. The loader dispatches
+ * changed config paths in varying shapes (flat dot-path strings or nested key
+ * segment arrays), so match tolerantly.
  */
-function volatilePayloadTouchesAgyEnabled(payload: unknown): boolean {
-  if (typeof payload === 'string') return payload.includes('agyEnabled')
-  if (Array.isArray(payload)) return payload.some((item) => volatilePayloadTouchesAgyEnabled(item))
+function volatilePayloadTouches(payload: unknown, key: string): boolean {
+  if (typeof payload === 'string') return payload.includes(key)
+  if (Array.isArray(payload)) return payload.some((item) => volatilePayloadTouches(item, key))
   return false
 }
 
@@ -542,29 +542,83 @@ export function apply(ctx: Context, config: RunAgentConfig): void {
   } catch {
     // Seeding is an install convenience, never a hard dependency.
   }
-  // Opt-in PTC toolchain (migrated from @aiwayds/dsh-ptc-subagent): the
+  // Optional PTC toolchain (migrated from @aiwayds/dsh-ptc-subagent): the
   // `codemode` tool registers ONLY when `ptcEnabled` is true — the default
-  // install mounts nothing extra. When enabled, the standing scope matches
-  // the standalone plugin: the tool registers on the global tool registry,
-  // visible to the main agent AND every dispatched subagent. `ptcRuntime` is
-  // read at call time (the runner throws a friendly misconfiguration error
-  // when absent) instead of a static inject — an inject here would make the
-  // whole plugin unmountable on hosts without the PTC runtime line even with
-  // ptcEnabled false. The six jev keys ride the volatile refs, so a
-  // settings-page edit applies to the next classify without remounting.
-  if ((runConfig as { ptcEnabled?: boolean }).ptcEnabled === true) {
-    const jevConfig = ptcConfigOf(runConfig as unknown as Record<string, unknown>)
-    const usage = createUsageLog(resolveUsageDir(jevConfig.storageDir.get()))
-    const deps: CodemodeDeps = {
-      ctx,
-      jev: {
-        config: jevConfig,
-        log: usage,
-        env: process.env,
-      },
+  // install mounts nothing extra. `ptcEnabled` is volatile, so flips hot-
+  // register or unregister the tool without restarting dsh. The effect is
+  // armed lazily on first enable so a default-off mount registers no extra
+  // effect. `ptcRuntime` is read at call time (the runner throws a friendly
+  // misconfiguration error when absent) instead of a static inject.
+  let codemodeTool: ReturnType<typeof createCodemodeTool> | undefined
+  let codemodeEffectArmed = false
+  let codemodeDispose: (() => unknown) | undefined
+  let codemodeRegistered = false
+  let codemodeUnloadRequested = false
+  let codemodeSyncRunning = false
+  let codemodeSyncRerun = false
+  let codemodeSyncTail: Promise<void> = Promise.resolve()
+  const getCodemodeTool = () => {
+    if (codemodeTool === undefined) {
+      const jevConfig = ptcConfigOf(runConfig as unknown as Record<string, unknown>)
+      const usage = createUsageLog(resolveUsageDir(jevConfig.storageDir.get()))
+      const deps: CodemodeDeps = {
+        ctx,
+        jev: {
+          config: jevConfig,
+          log: usage,
+          env: process.env,
+        },
+      }
+      codemodeTool = createCodemodeTool(deps)
     }
-    ctx.effect(() => ctx.tools.register(createCodemodeTool(deps)), 'dsh-subagent-registry:codemode')
+    return codemodeTool
   }
+  const unregisterCodemodeTool = async (): Promise<void> => {
+    if (!codemodeRegistered) return
+    codemodeRegistered = false
+    const dispose = codemodeDispose
+    codemodeDispose = undefined
+    if (typeof dispose === 'function') await dispose()
+  }
+  const armCodemodeEffect = (): void => {
+    if (codemodeEffectArmed) return
+    codemodeEffectArmed = true
+    ctx.effect(() => async () => {
+      codemodeUnloadRequested = true
+      await unregisterCodemodeTool()
+    }, 'dsh-subagent-registry:codemode')
+  }
+  const applyCodemodeSync = async (): Promise<void> => {
+    if (codemodeUnloadRequested) return
+    if (readVolatile<boolean>('ptcEnabled') === true) {
+      if (!codemodeRegistered) {
+        armCodemodeEffect()
+        codemodeDispose = ctx.tools.register(getCodemodeTool()) as (() => unknown) | undefined
+        codemodeRegistered = true
+      }
+    } else {
+      await unregisterCodemodeTool()
+    }
+  }
+  const syncCodemodeTool = (): Promise<void> => {
+    if (codemodeSyncRunning) {
+      codemodeSyncRerun = true
+      return codemodeSyncTail
+    }
+    codemodeSyncRunning = true
+    codemodeSyncTail = (async () => {
+      try {
+        do {
+          codemodeSyncRerun = false
+          await applyCodemodeSync()
+        } while (codemodeSyncRerun)
+      } finally {
+        codemodeSyncRunning = false
+      }
+    })()
+    return codemodeSyncTail
+  }
+  void syncCodemodeTool().catch(() => {})
   // Register the dispatch + follow-up tools as soon as the configured subagent provider
   // (e.g. `spawn`) is available. Cordis activates mutually independent
   // plugins in parallel, so the provider backend plugin's `apply` may run
@@ -618,19 +672,17 @@ export function apply(ctx: Context, config: RunAgentConfig): void {
       },
     )
   })
-  // The /registry-config management command (roster toggle + opt-in installs + the
-  // codemode switch). Guarded on the host's commands service: a host without
-  // it keeps the manual config recipe as the only surface. The command shares
-  // the roster refresh seam with the web panel — the trailing refresh applies
-  // a volatile disabledAgents write to the tool descriptions immediately,
-  // while a ptcEnabled flip takes effect through the loader's remount.
+  // The /registry-config management command (roster toggle + opt-in installs +
+  // volatile codemode/agy switches). Guarded on the host's commands service: a
+  // host without it keeps the manual config recipe as the only surface.
   registerSubagentsCommand({
     ctx,
     agentsDir: dir,
     language,
     disabledAgents: runConfig.disabledAgents,
     refreshRoster: () => refreshRoster(),
-    isPtcEnabled: makePtcEnabledReader(ctx, (runConfig as { ptcEnabled?: boolean }).ptcEnabled === true),
+    isPtcEnabled: makePtcEnabledReader(ctx, () => readVolatile<boolean>('ptcEnabled') === true),
+    onPtcSwitchWritten: () => { void syncCodemodeTool().catch(() => {}) },
     // The wizard writes agyEnabled as a volatile key (settings.mutate); this
     // hook is its belt-and-braces hot sync (design §3.4: the plugin's own
     // write calls the sync directly, the loader event is idempotent).
@@ -806,10 +858,13 @@ export function apply(ctx: Context, config: RunAgentConfig): void {
     ).catch(() => {})
   })
   // The loader emits `loader/volatile-update` on this plugin's fiber ctx only.
-  // Plugin-owned writes also invoke syncAgyProvider directly for resilience.
+  // Keep a single listener on ctx dispatching both volatile feature switches.
   ctx.on('loader/volatile-update' as Parameters<Context['on']>[0], (payload: unknown) => {
-    if (!volatilePayloadTouchesAgyEnabled(payload)) return
-    return syncAgyProvider().catch(() => {})
+    const tasks: Promise<void>[] = []
+    if (volatilePayloadTouches(payload, 'agyEnabled')) tasks.push(syncAgyProvider().catch(() => {}))
+    if (volatilePayloadTouches(payload, 'ptcEnabled')) tasks.push(syncCodemodeTool().catch(() => {}))
+    if (tasks.length === 0) return
+    return tasks.length === 1 ? tasks[0] : Promise.all(tasks).then(() => {})
   })
   // Initial convergence: apply constructs the provider once; registration
   // happens ONLY through syncAgyProvider — enabled registers here, disabled

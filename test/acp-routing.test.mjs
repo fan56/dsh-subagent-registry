@@ -122,7 +122,7 @@ function fakeActivation({ result, onDispose } = {}) {
   }))
   assert.match(tool.description, /ONE AT A TIME/, 'S7: dispatch serially')
   assert.match(tool.description, /ACP_BUSY/, 'S7: name the immediate over-cap failure')
-  assert.match(tool.description, /- agy \(Gemini plan · Experimental\)/, 'built-in roster line present')
+  assert.match(tool.description, /- agy \(Gemini plan\)/, 'built-in roster line present')
   assert.match(tool.description, /defaults to background dispatch/, 'default background is documented')
   assert.match(tool.description, /settlement notice/, 'background result delivery is documented')
   // The web stop-tab hint now lives in agyStatusLine (terminal fix batch), not
@@ -142,7 +142,7 @@ function fakeActivation({ result, onDispose } = {}) {
   const started = await tool.execute({ agent: 'agy', prompt: 'do the task' }, exec())
   assert.equal(started.kind, 'agent-start', 'omitted background returns an id by default')
   assert.equal(started.subagentId, 'child-1')
-  assert.equal(started.label, 'Gemini plan · Experimental')
+  assert.equal(started.label, 'Gemini plan')
   const startText = started.output.map((block) => block.text ?? '').join('')
   assert.match(startText, /ask_agent and send_message do not apply/, 'external follow-ups are refused')
   assert.match(startText, /settlement notice with the result/, 'host settlement returns the result')

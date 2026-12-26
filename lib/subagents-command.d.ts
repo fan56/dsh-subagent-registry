@@ -121,10 +121,9 @@ export declare function loadSubagentsStrings(language: Language): SubagentsStrin
 export declare function writeRegistryConfig(ctx: Context, planOrOps: RegistryConfigPlan | readonly SettingsPathOpLike[]): Promise<string | undefined>;
 /**
  * Live `ptcEnabled` reader: the settings surface first (it reflects a write
- * even in the window before the loader remounts), the apply-time value as
- * the fallback.
+ * immediately), the live apply-time value or getter as the fallback.
  */
-export declare function makePtcEnabledReader(ctx: Context, applyTimeValue: boolean): () => boolean;
+export declare function makePtcEnabledReader(ctx: Context, fallback: boolean | (() => boolean)): () => boolean;
 /** Everything the command closes over; built once in `apply`. */
 export interface SubagentsCommandDeps {
     ctx: Context;
@@ -133,6 +132,7 @@ export interface SubagentsCommandDeps {
     disabledAgents: DisabledAgentsInput;
     refreshRoster: () => Promise<void>;
     isPtcEnabled: () => boolean;
+    onPtcSwitchWritten?: () => void;
     agy?: () => AgyCommandState;
     isAgyBusy?: () => boolean;
     onAgySwitchWritten?: () => void;

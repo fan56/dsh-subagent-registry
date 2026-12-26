@@ -145,8 +145,16 @@ interface ConfigEditorLike {
   ): Promise<void>
 }
 
-/** Non-volatile switches the settings form refuses to write (host rc.2+). */
-const NON_VOLATILE_SWITCHES = new Set(['ptcEnabled'])
+/** Non-volatile config keys the settings form refuses to write (host rc.2+). */
+const NON_VOLATILE_SWITCHES = new Set([
+  'agentsDir',
+  'provider',
+  'toolName',
+  'askToolName',
+  'leafDenyTools',
+  'resume',
+  'language',
+])
 
 /** The plugin's settings namespace = the profile patch entry id. */
 export const SUBAGENTS_SETTINGS_NAMESPACE = 'dsh-subagent-registry'
@@ -216,24 +224,24 @@ const EN_STRINGS: SubagentsStrings = {
   commandDescription: 'Manage subagents: toggle roster agents on/off, install opt-in agents (ptc-subagent / minimal-subagent), flip the codemode (PTC) toolchain switch.',
   askUnavailable: 'No ask surface is available (the userQuestions service is not mounted). Edit the dsh-subagent-registry entry config manually (profile cordis.patch.yml or the settings page).',
   askFailed: 'The wizard could not complete ({error}). Configure manually, see below.',
-  manualHint: 'Manual configuration: set disabledAgents (array of agent names hidden from the roster; agent files are never touched) and ptcEnabled (true/false — the codemode toolchain switch, applied on the next plugin mount) on the dsh-subagent-registry entry config (profile cordis.patch.yml or the settings page). Opt-in agents install by copying templates/opt-in-agents/<language>/<name>.md from the package into ~/.dsh/agents/ (existing files are never overwritten).',
+  manualHint: 'Manual configuration: set disabledAgents (array of agent names hidden from the roster; agent files are never touched) and ptcEnabled (true/false — the codemode toolchain switch, applied live) on the dsh-subagent-registry entry config (profile cordis.patch.yml or the settings page). Opt-in agents install by copying templates/opt-in-agents/<language>/<name>.md from the package into ~/.dsh/agents/ (existing files are never overwritten).',
   qDisableHeader: 'Disable agents',
   qDisableQuestion: 'Check the agents to disable (unchecked = enabled).',
   qDisableDetail: 'Disabling only hides an agent from the use_agent roster and refuses calls by name; the agent file is never modified. Currently disabled names must STAY checked to remain disabled.',
   markDisabled: 'currently disabled — keep checked to stay disabled, uncheck to re-enable',
   markEnabled: 'currently enabled — check to disable',
   qOptInHeader: 'Opt-in agents',
-  qOptInQuestion: 'Check the opt-in agents to install / keep enabled (both Experimental — disabled by default).',
-  qOptInDetail: 'Experimental — disabled by default. Installing copies the template into the agents dir (an existing file is never overwritten; unchecking never deletes a copied file).',
+  qOptInQuestion: 'Check the opt-in agents to install / keep enabled (optional, disabled by default).',
+  qOptInDetail: 'Optional — disabled by default. Installing copies the template into the agents dir (an existing file is never overwritten; unchecking never deletes a copied file).',
   qAgyHeader: 'agy switch',
-  qAgyQuestion: 'Choose "Enable agy (Experimental)" or "Disable agy". Skip this question to leave the switch unchanged.',
+  qAgyQuestion: 'Choose "Enable agy" or "Disable agy". Skip this question to leave the switch unchanged.',
   qAgyDetail: 'Current: {agyState} · {agyCommand}. Background is the default (agyBackground); pass background=false to wait for the result. Use agyThinking (low, medium, high, xhigh) for a per-call tier; omission uses the configured/default agy tier. External tasks cannot be followed up; results arrive as settlement notices. Concurrency is capped by agyMaxConcurrent (default 1); an extra call fails fast with ACP_BUSY. Permission prompts are decided by the local agy\'s own settings — the registry does not answer for you.',
-  qAgyEnableLabel: 'Enable agy (Experimental)',
+  qAgyEnableLabel: 'Enable agy',
   qAgyDisableLabel: 'Disable agy',
   qAgyEnableDesc: 'Billed to the Gemini plan · background by default · agyThinking selects the tier · concurrency capped by agyMaxConcurrent',
   qAgyDisableDesc: 'Removed from the use_agent roster; nothing is dispatched to agy',
-  ptcBlurb: 'Experimental. Batch decision-work specialist; links ptcEnabled (the codemode toolchain).',
-  minimalBlurb: 'Experimental. Minimal terminal-only executor (leaf); no config linkage.',
+  ptcBlurb: 'Optional. Batch decision-work specialist; links ptcEnabled (the codemode toolchain).',
+  minimalBlurb: 'Optional. Minimal terminal-only executor (leaf); no config linkage.',
   stateInstalled: 'installed',
   stateMissing: 'not installed',
   ptcOnNow: 'codemode enabled',
@@ -245,16 +253,16 @@ const EN_STRINGS: SubagentsStrings = {
   installedLine: 'Installed: {ids}',
   presentLine: 'Already present (not overwritten): {ids}',
   installFailedLine: 'Install failed: {id} ({error})',
-  ptcEnabledLine: 'ptcEnabled → true: the codemode tool registers on the next plugin mount (dsh restart).',
-  ptcDisabledLine: 'ptcEnabled → false: the codemode tool will not register (applied on the next mount); an installed ptc-subagent.md is kept but excluded from the roster.',
-  agyBlurb: 'Experimental. agy (Google Antigravity CLI) via ACP, billed to the Google AI plan; background by default — dispatch one task at a time.',
+  ptcEnabledLine: 'ptcEnabled → true: registers the codemode tool immediately.',
+  ptcDisabledLine: 'ptcEnabled → false: unregisters the codemode tool immediately; an installed ptc-subagent.md is kept but excluded from the roster.',
+  agyBlurb: 'Optional. agy (Google Antigravity CLI) via ACP, billed to the Google AI plan; background by default — dispatch one task at a time.',
   agyOnNow: 'agy enabled',
   agyOffNow: 'agy disabled',
   agyFound: 'command found',
   agyNotFound: 'command not found: {reason}',
   agyEnabledLine: 'agyEnabled → true: enables the registry-acp provider and adds "agy" to the roster.',
   agyDisabledLine: 'agyEnabled → false: disables the registry-acp provider and removes "agy" from the roster.',
-  agyStatusLine: 'Experimental: agy dispatches through Google Antigravity CLI over ACP, billed to the Google AI plan (not the dsh model quota). It reads/writes files and runs commands in the current working directory, and the hooks in that directory WILL RUN; permission prompts are auto-answered per agyPermission (default reject). Background is the default (agyBackground): use_agent returns a subagent id after the handshake, and the host posts the result back as a settlement notice; pass background=false to wait for the result. Use agyThinking (low, medium, high, xhigh) for a per-call tier; omission uses the configured/default agy tier. External tasks cannot be followed up. Stop them from the web "Subagents" page\'s "External tasks" tab; other faces wait for settlement or timeout. Dispatch one agy task at a time, and do not send it to modify a directory where the main agent is working.',
+  agyStatusLine: 'Optional: agy dispatches through Google Antigravity CLI over ACP, billed to the Google AI plan (not the dsh model quota). It reads/writes files and runs commands in the current working directory, and the hooks in that directory WILL RUN; permission prompts are auto-answered per agyPermission (default reject). Background is the default (agyBackground): use_agent returns a subagent id after the handshake, and the host posts the result back as a settlement notice; pass background=false to wait for the result. Use agyThinking (low, medium, high, xhigh) for a per-call tier; omission uses the configured/default agy tier. External tasks cannot be followed up. Stop them from the web "Subagents" page\'s "External tasks" tab; other faces wait for settlement or timeout. Dispatch one agy task at a time, and do not send it to modify a directory where the main agent is working.',
   rosterRefreshed: 'Tool roster refreshed.',
   rosterRefreshFailed: 'Roster refresh failed: {error} — it applies when the management page is reopened or on the next dispatch.',
   persistFailed: 'Config write failed: {error}',
@@ -374,13 +382,13 @@ export async function writeRegistryConfig(
 
 /**
  * Live `ptcEnabled` reader: the settings surface first (it reflects a write
- * even in the window before the loader remounts), the apply-time value as
- * the fallback.
+ * immediately), the live apply-time value or getter as the fallback.
  */
-export function makePtcEnabledReader(ctx: Context, applyTimeValue: boolean): () => boolean {
+export function makePtcEnabledReader(ctx: Context, fallback: boolean | (() => boolean)): () => boolean {
   return () => {
     const value = readRegistryConfigSnapshot(ctx).current as { ptcEnabled?: unknown }
-    return typeof value.ptcEnabled === 'boolean' ? value.ptcEnabled : applyTimeValue
+    if (typeof value.ptcEnabled === 'boolean') return value.ptcEnabled
+    return typeof fallback === 'function' ? fallback() : fallback
   }
 }
 
@@ -396,6 +404,7 @@ export interface SubagentsCommandDeps {
   disabledAgents: DisabledAgentsInput
   refreshRoster: () => Promise<void>
   isPtcEnabled: () => boolean
+  onPtcSwitchWritten?: () => void
   agy?: () => AgyCommandState
   isAgyBusy?: () => boolean
   onAgySwitchWritten?: () => void
@@ -725,9 +734,9 @@ export async function handleSubagentsCommand(
         text: `${format(strings.persistFailed, { error: persistMessage })}\n\n${strings.manualHint}`,
       }
     }
-    // The wizard's own agyEnabled write persisted: trigger the T7b hot sync
-    // directly (design §3.4 plugin-own-write rule). The loader volatile-update
-    // event for this write is idempotent against it.
+    // Trigger hot syncs directly on plugin-owned writes; loader volatile-update
+    // events remain idempotent against them.
+    if (ptcChanged) deps.onPtcSwitchWritten?.()
     if (agyChanged) deps.onAgySwitchWritten?.()
   }
 

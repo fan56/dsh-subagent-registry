@@ -1,6 +1,6 @@
 ---
 name: dsh-subagent-registry-config
-description: "dsh 子代理注册表插件（@aiwayds/dsh-subagent-registry）使用与配置指南。凡涉及自定义子代理、use_agent/ask_agent、/registry-config 命令、agents 目录、agent .md 编写、子代理续跑，或要调整本插件配置时先读本指南：~/.dsh/agents/*.md frontmatter 全键、entry config 全键（agentsDir…language/disabledAgents/ptcEnabled/jev*）、opt-in agent 安装（ptc-subagent/minimal-subagent，试验性，默认关闭）、ask_user_question 代写向导、中断续跑、接入与使用体检。触发词：子代理、agent、use_agent、ask_agent、/registry-config、停用、disabledAgents、ptc、codemode、续跑、resume、体检、调试、没调用、语言。"
+description: "dsh 子代理注册表插件（@aiwayds/dsh-subagent-registry）使用与配置指南。凡涉及自定义子代理、use_agent/ask_agent、/registry-config 命令、agents 目录、agent .md 编写、子代理续跑，或要调整本插件配置时先读本指南：~/.dsh/agents/*.md frontmatter 全键、entry config 全键（agentsDir…language/disabledAgents/ptcEnabled/jev*）、opt-in agent 安装（ptc-subagent/minimal-subagent，默认关闭）、ask_user_question 代写向导、中断续跑、接入与使用体检。触发词：子代理、agent、use_agent、ask_agent、/registry-config、停用、disabledAgents、ptc、codemode、续跑、resume、体检、调试、没调用、语言。"
 ---
 
 # dsh-subagent-registry 使用指南（自定义子代理 / use_agent）
@@ -70,8 +70,8 @@ system prompt，**逐字使用**，不要二次改写），并告知生效时机
 ## 插件自身配置（entry config）
 
 本插件没有 settings 命名空间，配置挂在**加载它的 patch 挂载块**上（bundle 的
-cordis.patch.yml `insert` 项的 `config:` 段，即 entry config）。九个注册键 + 六个 jev 键（ptc 能力，见下节）+ 十个 agy 键（实验性、默认关闭）+
-三个行内开关键，共 28 键（以 `src/index.ts` 的 schema 为准）：
+cordis.patch.yml `insert` 项的 `config:` 段，即 entry config）。九个注册键 + 六个 jev 键（ptc 能力，见下节）+ 十个 agy 键（可选、默认关闭）+
+三个行内开关键，共 29 键（以 `src/index.ts` 的 schema 为准）：
 
 ```yaml
 - insert:
@@ -93,7 +93,7 @@ cordis.patch.yml `insert` 项的 `config:` 段，即 entry config）。九个注
         # jevTimeoutMs: 3000       # 单次 classify 超时；一个 signal，不重试
         # jevSecretFile: ''        # 出站密钥闸的明文清单（一行一个）
         # storageDir: ''           # 用量落盘目录；空 = <dsh home>/storages/ptc-subagent
-        # --- 实验性 agy 成员（默认关闭，见后文「实验性：经 agy 使用 Gemini 套餐」）---
+        # --- 可选 agy 成员（默认关闭，见后文「可选：经 agy 使用 Gemini 套餐」）---
         # agyEnabled: false        # 总开关（volatile，改即生效）：true = 注册 ACP provider，「agy」进 use_agent 名册，不在 ask_agent
         # agyPermission: reject    # 'allow' | 'reject'：如何应答 agy 的 ACP 权限请求；reject = 不代替用户回答
         # agyTimeoutMs: 600000     # 前台任务总时限（ms）；后台任务用 agyBackgroundTimeoutMs
@@ -119,14 +119,14 @@ cordis.patch.yml `insert` 项的 `config:` 段，即 entry config）。九个注
 | `resume` | `auto` | 续跑档位：`auto` / `opt-in` / `off`。 |
 | `language` | `zh` | 界面/指南/模板语言：`zh` / `en` / `ru` / `es`；改后重启 dsh。 |
 | `disabledAgents` | `[]` (volatile) | 名册开关：隐藏并按名拒绝调用，永不改动 agent 文件。 |
-| `ptcEnabled` | `false` | codemode 工具链门控；true 在下次挂载生效（非 volatile）。 |
+| `ptcEnabled` | `false` (volatile) | codemode 工具链门控；翻转即热注册/注销，无需重启 dsh。 |
 | `jevEnabled` | `false` (volatile) | jev 总开关；false = 零 jev 调用。 |
 | `jevBackend` | `zen` (volatile) | `zen` / `native` / `openrouter`。 |
 | `jevModel` | `''` (volatile) | 钉死的模型 id；空 = 调用时取后端默认。 |
 | `jevTimeoutMs` | `3000` (volatile) | 单次 classify 超时（ms）。 |
 | `jevSecretFile` | `''` (volatile) | 出站密钥闸明文清单（一行一个）。 |
 | `storageDir` | `''` (volatile) | 用量落盘目录；空 = `<dsh home>/storages/ptc-subagent`。 |
-| `agyEnabled` | `false` (volatile) | 实验性 agy 总开关；翻转即改即生效。 |
+| `agyEnabled` | `false` (volatile) | 内置 agy 总开关；翻转即改即生效。 |
 | `agyBackground` | `true` (volatile) | 调 agy 省略 `background` 时的默认派发方式。 |
 | `agyThinking` | `''` (volatile) | 默认思考档位；空 = 用 agy 默认，可被按次参数覆盖。 |
 | `agyBackgroundTimeoutMs` | `3600000` (volatile) | 后台 agy 任务时限（ms，60 分钟）。 |
@@ -151,16 +151,14 @@ cordis.patch.yml `insert` 项的 `config:` 段，即 entry config）。九个注
    agent 文件**。
 2. **opt-in 安装**：勾选要安装的可选 agent——`ptc-subagent`（批量判定专员，
    联动 `ptcEnabled`）与 `minimal-subagent`（极简终端执行器，无配置联动）。
-   ⚠️ 两者均为 **Experimental（试验性功能），默认关闭**——能力已并入但产品面
-   仍处试验阶段，只在显式勾选或写配置键后才启用。安装 = 把包内
+   两者默认关闭，只在显式勾选或写配置键后才启用。安装 = 把包内
    `templates/opt-in-agents/<语言>/<名字>.md` 拷入 agents 目录
    （已存在不覆盖；取消勾选**不删除**已拷文件）。选 `ptc-subagent` 联动
    `ptcEnabled: true`；取消选联动反向（写 false + 把 ptc-subagent 停用进
    `disabledAgents`，文件保留）。
 
-生效时机：`disabledAgents` 是 volatile 键，写完即热生效（命令收尾自动刷新
-名册）；`ptcEnabled` 的变更要等插件下次挂载（重启 dsh）时注册/注销 codemode
-工具。无头部署（无 ask 面板，ask 报 NO_PROVIDER）时命令降级为一条错误文案，
+生效时机：`disabledAgents` 与 `ptcEnabled` 都是 volatile 键，写完即热生效（命令
+收尾自动刷新名册，codemode 工具立即注册/注销）。无头部署（无 ask 面板，ask 报 NO_PROVIDER）时命令降级为一条错误文案，
 指引用手改配置键（`disabledAgents` / `ptcEnabled` + 手工拷模板）。
 
 ## ptc 能力（opt-in：codemode 工具）
@@ -190,10 +188,9 @@ profile patch 写 `subagent: { maxActiveSubagents: N, maxDepth: M }`，或运行
 frontmatter 键，官方没有轮数预算能力；消费方有两个执行方，按子代理归属：
 web profile（本插件轮次梯，行内开关可设）与 TUI（tui-pi 硬停梯）。
 
-## 实验性：经 agy 使用 Gemini 套餐（默认关闭）
+## 可选：经 agy 使用 Gemini 套餐（默认关闭）
 
-> ⚠️ **Experimental — disabled by default（实验性功能，默认关闭）**：只有
-> `agyEnabled: true` 时本节才适用；默认关闭时对现有用户零行为变化。
+> **可选功能，默认关闭**：只有 `agyEnabled: true` 时本节才适用；默认关闭时对现有用户零行为变化。
 
 `agy` = Antigravity CLI。开关打开后，registry 用自带 ACP 客户端直连本机
 `agy acp`，走 **Google Gemini AI Pro 套餐额度**——不依赖 profile、不占 DeepSeek
@@ -202,7 +199,7 @@ web profile（本插件轮次梯，行内开关可设）与 TUI（tui-pi 硬停�
 名册里列出的是你自己的普通 dsh 成员文件，而非内置 agy。
 
 怎么开关：会话里输入 `/registry-config`，向导会多问一条 **agy 开关**问题：在其中选
-「开启 agy（实验性）」写入 `agyEnabled: true`，选「关闭 agy」写回 `false`，跳过
+「开启 agy」写入 `agyEnabled: true`，选「关闭 agy」写回 `false`，跳过
 该题则不改动；`agyEnabled` 是 volatile 键，翻转**即改即生效**（无需重挂/重启）。
 opt-in 安装问题里没有 agy
 行，回答它不会碰 agy 或 codemode。打开后可在同一条开关里再选「关闭 agy」关掉；
@@ -331,7 +328,7 @@ grep dsh-subagent-registry ~/.dsh/profiles/<profile>/cordis.patch.yml
    frontmatter 是否合法且 name 与文件名一致（见上一条）。Web 管理页打开或刷新会同步名册；纯 CLI/TUI 下次挂载更新名册，新文件均可立即按名调用。
 3. **预置 agent 丢了/被改** → 首次启动只在目录为空时植入 workhorse / oldfox /
    rubber-duck 三个预置 agent（"三件套种子"）；ptc-subagent / minimal-subagent
-   是**两个 opt-in**（Experimental 试验性功能，默认关闭），只经 `/registry-config`
+   是**两个 opt-in**（默认关闭），只经 `/registry-config`
    命令或手工拷贝安装，绝不自动播种。已有
    文件永远不会被覆盖，删掉就是删掉。卸载插件也不会动 `~/.dsh/agents/` 里的
    文件。名册里少人先查是不是被 `/registry-config`（`disabledAgents`）停用了——停用

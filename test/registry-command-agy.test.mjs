@@ -23,7 +23,7 @@ import {
 const EN = loadSubagentsStrings('en')
 const AGY_LABELS = agyQuestionLabels(EN)
 const INVOCATION = { agent: { id: 'root-1' }, rawInput: '', signal: new AbortController().signal }
-const DEFINITION = { name: 'agy', displayName: 'Gemini plan · Experimental' }
+const DEFINITION = { name: 'agy', displayName: 'Gemini plan' }
 
 function agentsDir(withPtc = false) {
   const dir = mkdtempSync(join(tmpdir(), 'registry-command-agy-'))
@@ -163,7 +163,8 @@ const GOLDEN_Q2 = [
     const ops = ctx.recorded.mutations[0].ops
     assert.ok(ops.some((op) => op.path[0] === 'agyEnabled' && op.value === true), 'picking enable writes true')
     assert.match(result.text, /agyEnabled → true/)
-    assert.match(result.text, /Experimental/, 'enabling run shows the status line')
+    assert.match(result.text, /Google Antigravity CLI/, 'enabling run shows the status line')
+    assert.doesNotMatch(result.text, /Experimental/i, 'status line no longer carries Experimental label')
     assert.match(result.text, /hooks/i)
     assert.match(result.text, /permission/i)
     assert.doesNotMatch(result.text, /~9s/, 'the ~9s wait claim is gone (background default)')
@@ -398,12 +399,23 @@ const GOLDEN_Q2 = [
     const nestedCtx = fakeCtx([])
     const nested = withConfigEditor(nestedCtx)
     const message = await writeRegistryConfig(nestedCtx, [
-      { op: 'set', path: ['ptcEnabled'], value: true },
+      { op: 'set', path: ['resume'], value: 'off' },
       { op: 'set', path: ['config', 'nested'], value: 1 },
     ])
     assert.match(message, /Unsupported config path \(config\.nested\)/, 'nested path is reported, not skipped')
     assert.equal(nested.recorded.edits.length, 0, 'no partial edit is applied')
-    console.log('PASS config editor: volatile agy write via mutate + nested path error')
+    console.log('PASS config editor: volatile agy write via mutate + non-volatile nested path error')
+
+    // ptcEnabled is now volatile: settings.mutate persists it and onPtcSwitchWritten fires.
+    let ptcSyncs = 0
+    const ptcCtx = withConfigEditor(fakeCtx([{ id: OPT_IN_QUESTION_ID, selected: ['ptc-subagent'] }]), { ptcEnabled: false, agyEnabled: false })
+    const ptcRes = await handleSubagentsCommand(deps(ptcCtx, dir, OFF, { onPtcSwitchWritten: () => { ptcSyncs++ } }), INVOCATION)
+    assert.equal(ptcRes.kind, 'success')
+    assert.equal(ptcCtx.recorded.mutations.length, 1, 'volatile ptcEnabled write goes through settings.mutate')
+    assert.equal(ptcCtx.recorded.edits.length, 0, 'ptcEnabled does not use configEditor')
+    assert.equal(ptcSyncs, 1, 'onPtcSwitchWritten fired after ptcEnabled persist')
+    assert.doesNotMatch(ptcRes.text, /next plugin mount|dsh restart/i, 'ptcEnabled copy drops restart wording')
+    console.log('PASS volatile ptcEnabled write: settings.mutate + onPtcSwitchWritten + no restart copy')
   } finally {
     rmSync(dir, { recursive: true, force: true })
   }

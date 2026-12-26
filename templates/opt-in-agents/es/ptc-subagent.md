@@ -1,7 +1,7 @@
 ---
 name: ptc-subagent
 display_name: PTC Subagent
-description: Experimental (desactivado por defecto). Especialista en trabajo de decisión por lotes. Lánzalo cuando el agente principal se encuentre con un lote de clasificación, puntuación con rúbricas, veredictos de sí/no o agregación estructurada sobre un conjunto de elementos; este agente ejecuta el lote como programas de codemode (backend de decisión jev + store con ámbito de sesión) en su propia sesión y devuelve solo el agregado.
+description: Opcional (desactivado por defecto). Especialista en trabajo de decisión por lotes. Lánzalo cuando el agente principal se encuentre con un lote de clasificación, puntuación con rúbricas, veredictos de sí/no o agregación estructurada sobre un conjunto de elementos; este agente ejecuta el lote como programas de codemode (backend de decisión jev + store con ámbito de sesión) en su propia sesión y devuelve solo el agregado.
 thinking: high
 ---
 

@@ -4,6 +4,23 @@ All notable changes to this project will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.29.0] - 2026-12-26
+
+### Changed
+- **Graduate `ptc` (`ptc-subagent` + `codemode`), `minimal-subagent`, and
+  built-in `agy` from Experimental to official opt-in features.** `ptcEnabled`
+  and `agyEnabled` remain `false` by default and the default three-agent seed
+  (`workhorse`, `oldfox`, `rubber-duck`) is unchanged.
+- **Make `ptcEnabled` a volatile hot-toggleable switch.** Flipping `ptcEnabled`
+  via `loader/volatile-update` or `/registry-config` now registers and
+  unregisters `codemode` immediately without restarting `dsh`, lazily arming
+  the `dsh-subagent-registry:codemode` effect on first enable.
+- **Complete `es` / `ru` translations for `agy` and remove `Experimental`
+  labels.** Translated the remaining English `agy` wizard/status strings in
+  `locale/es.json` and `locale/ru.json`, dropped the `Experimental` / `实验性`
+  suffix from `builtin-agy` display names (`Gemini 套餐` / `Gemini plan`), and
+  aligned all templates, skills, docs, and `cordis.patch.yml` comments.
+
 ## [0.28.5] - 2026-12-26
 
 ### Changed
