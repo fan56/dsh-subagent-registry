@@ -65,14 +65,14 @@ dsh plugin --profile <name> remove @aiwayds/dsh-subagent-registry
 | `roundCapGrace` | `7` | 是 | 轮次上限的收尾宽限轮数：到上限先提醒一次，再宽限这么多轮，之后强停并交回带标记的部分输出；`0` = 只提醒、永不强停 |
 | `hidePresetsEntry` | `false` | 是 | 隐藏侧栏「子智能体」tab（宿主自带入口不受影响）；与 `hideAgyEntry` 都为 true 时侧栏入口不注册。实时生效 |
 | `widgetMaxRows` | `3` | 是 | 对话内状态条最多显示几个子代理（1–10），超出折叠成 `+N` |
-| `ptcEnabled` | `false` | 否 | codemode（PTC）工具注册门控：true 要等插件下次挂载（重启 dsh）生效。Experimental，默认关闭 |
+| `ptcEnabled` | `false` | 是 | codemode（PTC）工具注册门控：volatile，改完即注册/注销，无需重启 dsh。可选功能，默认关闭 |
 | `jevEnabled` | `false` | 是 | jev 判定后端开关；false = 零 jev 调用 |
 | `jevBackend` | `zen` | 是 | jev 后端：`zen` / `native` / `openrouter` |
 | `jevModel` | `''` | 是 | jev 模型；空 = 后端默认 |
 | `jevTimeoutMs` | `3000` | 是 | jev 调用时限（毫秒，>=1） |
 | `jevSecretFile` | `''` | 是 | jev 凭证文件路径 |
 | `storageDir` | `''` | 是 | ptc 存储目录；空 = `<dsh home>/storages/ptc-subagent` |
-| `agyEnabled` | `false` | 是 | 实验性 agy 成员总开关：true 注册 ACP provider，「agy」进入 `use_agent` 名册。0.26.0 起翻转即改即生效（该写入口影响全体 profile 的同一键） |
+| `agyEnabled` | `false` | 是 | 内置 agy 成员总开关：true 注册 ACP provider，「agy」进入 `use_agent` 名册。0.26.0 起翻转即改即生效（该写入口影响全体 profile 的同一键） |
 | `agyBackground` | `true` | 是 | `use_agent` 调 agy 省略 `background` 参数时的默认派发方式：true = 后台（握手后立即返回任务 id）；false = 前台（0.25.x 旧行为） |
 | `agyThinking` | `''` | 是 | agy 默认思考档位：空 = 不设置（agy 自己的档位）；可选 `low`/`medium`/`high`/`xhigh`。可被按次 `agyThinking` 覆盖；校验失败必报错，不静默回落 |
 | `agyBackgroundTimeoutMs` | `3600000` | 是 | 后台任务总时限（毫秒，60 分钟），超时按失败结算并返回部分输出。只管后台；前台用 `agyTimeoutMs` |
@@ -114,7 +114,7 @@ dsh plugin --profile <name> remove @aiwayds/dsh-subagent-registry
 | **oldfox**（老法师） | `volc-ark-plan/glm-5.3` | `high` | 顾问不干活：分析、trouble shooting、review 挑刺，只把关不动手 |
 | **rubber-duck**（小黄鸭） | `digitalvolvo/kimi-k2.7-code` | `max` | 多模态视觉 agent：看截图/图表/手写字，画 plotext/mermaid/matplotlib 图 |
 
-两个 **opt-in agent**（默认不装，Experimental）：`ptc-subagent`（批量判定专员，联动 codemode 工具链）与 `minimal-subagent`（极简终端执行器，叶子）。仅经 `/registry-config` 显式勾选（或手工拷贝包内 `templates/opt-in-agents/<语言>/<名字>.md` 并写配置键）后启用；已有文件不覆盖，取消勾选不删除。种子只撒三件套，opt-in 永不自动安装。
+两个 **opt-in agent**（默认不装，可选功能）：`ptc-subagent`（批量判定专员，联动 codemode 工具链）与 `minimal-subagent`（极简终端执行器，叶子）。仅经 `/registry-config` 显式勾选（或手工拷贝包内 `templates/opt-in-agents/<语言>/<名字>.md` 并写配置键）后启用；已有文件不覆盖，取消勾选不删除。种子只撒三件套，opt-in 永不自动安装。
 
 ## 行内开关（Agent switches）
 
@@ -160,7 +160,7 @@ dsh plugin --profile <name> remove @aiwayds/dsh-subagent-registry
 会话输入 `/registry-config` 打开管理向导（ask_user_question 两道多选题；agy 有接线时另加一道「开启 agy / 关闭 agy」单选）：
 
 1. **停用开关**：勾选要停用的 agent（勾选集合 = 新的 `disabledAgents`；留空 = 不改动，不能用来清空名单；已停用的名字要保持勾选才继续停用，选项描述标注当前状态）。作用域覆盖名册全部 agent，**永不碰任何 md 文件**。
-2. **opt-in 安装**：勾选 `ptc-subagent` / `minimal-subagent` 安装（Experimental）。拷模板、已有不覆盖、取消勾选不删除；选 ptc 联动 `ptcEnabled: true` + 拷 md；本题另有勾选但未勾 ptc 时联动反向（写 false + 把 ptc-subagent 停用进 `disabledAgents`，已拷 md 保留）。
+2. **opt-in 安装**：勾选 `ptc-subagent` / `minimal-subagent` 安装（可选，默认关闭）。拷模板、已有不覆盖、取消勾选不删除；选 ptc 联动 `ptcEnabled: true` + 拷 md；本题另有勾选但未勾 ptc 时联动反向（写 false + 把 ptc-subagent 停用进 `disabledAgents`，已拷 md 保留）。
 
 注意：**一题不选（空选择）不算回答**——不清空停用名单、不关闭 codemode / agy；要清空名单或关掉 codemode 只能手改配置键。
 
@@ -168,7 +168,7 @@ dsh plugin --profile <name> remove @aiwayds/dsh-subagent-registry
 
 ## ptc 能力（opt-in：codemode 工具）
 
-> ⚠️ **Experimental，默认关闭**：`ptcEnabled: false`（默认）不注册任何工具；`jevEnabled: false` 零 jev 调用。
+> **可选功能，默认关闭**：`ptcEnabled: false`（默认）不注册任何工具；`jevEnabled: false` 零 jev 调用。
 
 0.18.0 起并入原 `@aiwayds/dsh-ptc-subagent` 全部代码：`codemode` 工具是插件自有的 PTC runner——异步 TypeScript 程序体跑在公开 `ctx.ptcRuntime` seam 上，带一对为批量工作造的绑定：
 
@@ -179,9 +179,9 @@ dsh plugin --profile <name> remove @aiwayds/dsh-subagent-registry
 
 bundle patch 只保留两条带守卫的 preset 行（`preset-native` / `preset-codemode`，在选择 `@deepseek-ai/dsh-web-app` 的 profile 上自动禁用）；两条服务行（`agent-preset-registry` / `subagent-model-selection-settings`）改为插件启动时在 include 树上运行时挂载、仅在没有同 id 条目时创建——已挂 agent-preset 层的 profile 无需手动去重（issue #9，见 [TROUBLESHOOTING-PRESET-ROWS.md](./TROUBLESHOOTING-PRESET-ROWS.md)）。从独立 ptc 仓升级：配置键同名同义（entry id 换成 `dsh-subagent-registry`），usage.jsonl 路径不变，历史记录直接延续。
 
-## 实验性：经 agy 使用 Gemini 套餐（默认关闭）
+## 可选：经 agy 使用 Gemini 套餐（默认关闭）
 
-> ⚠️ **Experimental**：本节行为仅在 `agyEnabled: true` 时生效；默认关闭时对现有用户零行为变化。
+> **可选功能，默认关闭**：本节行为仅在 `agyEnabled: true` 时生效；默认关闭时对现有用户零行为变化。
 
 **它是什么。** `agy` = Antigravity CLI。开关打开后，registry 用自带 ACP 客户端直连本机 `agy acp`，走 **Google Gemini AI Pro 套餐额度**——不依赖 profile、不占 DeepSeek 额度，用量不进 dsh 用量统计。「agy」出现在 `use_agent` 名册，**不在 `ask_agent` 名册**（外部 agy 任务不能追问，结果由结算通知送回）。agy 以外部任务形式进入宿主目录：0.26.0 起默认后台派发，握手完成后立即返回任务 id，任务结束后父会话收到结算通知（含输出与结果头）。若本机 `~/.dsh/agents/agy.md` 存在，名册列出的是你这个普通 dsh 成员文件，而不是内置 agy。
 

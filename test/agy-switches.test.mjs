@@ -69,7 +69,7 @@ function makeDeps(overrides = {}) {
   assert.equal(rows.length, 1)
   const row = rows[0]
   assert.equal(row.id, 'agy')
-  assert.equal(row.displayName, 'Gemini 套餐 · 实验性')
+  assert.equal(row.displayName, 'Gemini 套餐')
   assert.equal(row.enabled, true)
   assert.deepEqual(row.switches, {}, 'fixed dispatch is not echoed as a user-set switch')
   assert.deepEqual(row.effective, { dispatch: 'background', resume: 'auto' })

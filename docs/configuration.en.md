@@ -66,14 +66,14 @@ The config hangs on the patch mount block that loads the plugin (the `config:` s
 | `roundCapGrace` | `7` | yes | Wrap-up grace rounds after the round cap: one reminder fires at the cap, the child gets this many more rounds, then it is force-stopped with its marked partial output returned; `0` = remind only, never force-stop |
 | `hidePresetsEntry` | `false` | yes | Hides the Subagents tab in the sidebar (host-owned entries unaffected); when both this and `hideAgyEntry` are true the sidebar entry is not registered. Applies live |
 | `widgetMaxRows` | `3` | yes | Maximum subagent rows the in-conversation dock shows (1–10); the rest collapse into `+N` |
-| `ptcEnabled` | `false` | no | Gate for the codemode (PTC) tool registration: true takes effect on the next plugin mount (dsh restart). Experimental, off by default |
+| `ptcEnabled` | `false` | yes | Gate for the codemode (PTC) tool registration: volatile, registers/unregisters live without restarting dsh. Optional, off by default |
 | `jevEnabled` | `false` | yes | jev decision backend switch; false = zero jev calls |
 | `jevBackend` | `zen` | yes | jev backend: `zen` / `native` / `openrouter` |
 | `jevModel` | `''` | yes | jev model; empty = backend default |
 | `jevTimeoutMs` | `3000` | yes | jev call deadline (ms, >=1) |
 | `jevSecretFile` | `''` | yes | jev credential file path |
 | `storageDir` | `''` | yes | ptc storage directory; empty = `<dsh home>/storages/ptc-subagent` |
-| `agyEnabled` | `false` | yes | The experimental agy member master switch: true registers the ACP provider and puts `agy` in the `use_agent` roster. Since 0.26.0 the flip applies immediately (this write path affects the same config key for all profiles) |
+| `agyEnabled` | `false` | yes | Master switch for the built-in `agy` member: true registers the ACP provider and puts `agy` in the `use_agent` roster. Since 0.26.0 the flip applies immediately (this write path affects the same config key for all profiles) |
 | `agyBackground` | `true` | yes | Default dispatch mode when an agy `use_agent` call omits `background`: true = background (returns a task id right after the handshake); false = foreground (the 0.25.x behavior) |
 | `agyThinking` | `''` | yes | Default agy thinking tier: empty = not set (agy decides); one of `low`/`medium`/`high`/`xhigh`. Overridden by a per-call `agyThinking`; validation failures error out, no silent fallback |
 | `agyBackgroundTimeoutMs` | `3600000` | yes | Background task deadline (ms, 60 min); a timeout settles as a failure with partial output. Background only; foreground uses `agyTimeoutMs` |
@@ -115,7 +115,7 @@ Seeded into `~/.dsh/agents/` on first start (only while the directory holds no p
 | **oldfox** (老法师) | `volc-ark-plan/glm-5.3` | `high` | The advisor who doesn't build: analysis, trouble shooting, review, audits — checks, never implements |
 | **rubber-duck** (小黄鸭) | `digitalvolvo/kimi-k2.7-code` | `max` | Multimodal visual agent: reads screenshots / charts / handwriting, draws plotext / mermaid / matplotlib figures |
 
-Two **opt-in agents** (not installed by default, Experimental): `ptc-subagent` (the batch decision-work specialist, linked to the codemode toolchain) and `minimal-subagent` (the terminal-only executor, a leaf). Enabled only via an explicit `/registry-config` check (or copying `templates/opt-in-agents/<language>/<name>.md` from the package by hand and writing the config keys); existing files are never overwritten, unchecking never deletes. The seed is the trio only — opt-ins are never installed automatically.
+Two **opt-in agents** (not installed by default, optional): `ptc-subagent` (the batch decision-work specialist, linked to the codemode toolchain) and `minimal-subagent` (the terminal-only executor, a leaf). Enabled only via an explicit `/registry-config` check (or copying `templates/opt-in-agents/<language>/<name>.md` from the package by hand and writing the config keys); existing files are never overwritten, unchecking never deletes. The seed is the trio only — opt-ins are never installed automatically.
 
 ## Inline agent switches
 
@@ -161,7 +161,7 @@ A compact dock pinned above the composer (the same dock area as the todo panel, 
 Type `/registry-config` in the session to open the management wizard (two multi-select questions through ask_user_question, plus one "turn agy on / off" single-select when the external-tasks wiring is present):
 
 1. **The disable toggle**: check the agents to disable (the checked set becomes the new `disabledAgents`; leaving it blank = unchanged, it cannot clear the list; currently disabled names must stay checked to remain disabled — option descriptions mark the current state). The scope covers every roster agent, and **no md file is ever touched**.
-2. **Opt-in installs**: check `ptc-subagent` / `minimal-subagent` to install (Experimental). Template copy; existing files never overwritten; unchecking never deletes. Selecting ptc links `ptcEnabled: true` and copies the md; checking another row but leaving ptc unchecked links the reverse (writes false and parks ptc-subagent in `disabledAgents`, the copied md is kept).
+2. **Opt-in installs**: check `ptc-subagent` / `minimal-subagent` to install (optional, off by default). Template copy; existing files never overwritten; unchecking never deletes. Selecting ptc links `ptcEnabled: true` and copies the md; checking another row but leaving ptc unchecked links the reverse (writes false and parks ptc-subagent in `disabledAgents`, the copied md is kept).
 
 Note: **leaving a question blank is not an answer** — it neither clears the disable list nor turns codemode / agy off; clearing the list or disabling codemode requires a manual config edit.
 
@@ -169,7 +169,7 @@ Timing: `disabledAgents` is volatile — the command refreshes the roster at the
 
 ## The ptc capability (opt-in: the codemode tool)
 
-> ⚠️ **Experimental — disabled by default**: `ptcEnabled: false` (the default) registers no tool; `jevEnabled: false` makes zero jev calls.
+> **Optional — disabled by default**: `ptcEnabled: false` (the default) registers no tool; `jevEnabled: false` makes zero jev calls.
 
 Since 0.18.0 this package carries the entire former `@aiwayds/dsh-ptc-subagent`: the `codemode` tool is a plugin-owned PTC runner — async TypeScript program bodies over the public `ctx.ptcRuntime` seam, with a binding pair purpose-built for batch work:
 
@@ -180,9 +180,9 @@ A failed run returns through the host's own `CODE_RUN_FAILED` contract (failure 
 
 The bundle patch carries only the two guarded preset rows (`preset-native` / `preset-codemode`, disabled on profiles that select `@deepseek-ai/dsh-web-app`); the two service rows (`agent-preset-registry` / `subagent-model-selection-settings`) mount at runtime on the include tree, only where no same-id entry exists, so a profile that already mounts an agent-preset layer needs no manual de-duplication (issue #9, see [TROUBLESHOOTING-PRESET-ROWS.md](./TROUBLESHOOTING-PRESET-ROWS.md)). Upgrading from the standalone ptc repo: keys keep their names and meanings (the entry id becomes `dsh-subagent-registry`), the usage.jsonl path is unchanged, and existing records carry over.
 
-## Experimental: Gemini plan quota through `agy` (disabled by default)
+## Optional: Gemini plan quota through `agy` (disabled by default)
 
-> ⚠️ **Experimental**: this section applies only when `agyEnabled: true`; with the default off, nothing changes for existing users.
+> **Optional — disabled by default**: this section applies only when `agyEnabled: true`; with the default off, nothing changes for existing users.
 
 **What it is.** `agy` is the Antigravity CLI. With the switch on, the registry uses its own bundled ACP client to talk directly to the local `agy acp` and runs on your **Google Gemini AI Pro plan quota** — no profile dependency, no DeepSeek quota, and agy usage does not enter dsh's usage accounting. `agy` appears in the `use_agent` roster, **not in `ask_agent`** (an external agy task cannot be followed up — its result arrives with the settlement notification). agy enters the host catalog as an external task: since 0.26.0 dispatch defaults to background, the call returns a task id right after the handshake, and when the task ends the parent session receives one settlement notification (with the output and the result header). If a local `~/.dsh/agents/agy.md` exists, the roster lists that ordinary dsh member file instead of the built-in agy.
 

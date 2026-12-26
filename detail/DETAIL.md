@@ -13,7 +13,7 @@ Register custom agents from `~/.dsh/agents/*.md` as callable dsh subagents — o
 - **Top-level delegation only, no nesting** — children are stripped of every spawn tool and only complete their own task.
 - **Web manager panel** — the sidebar "Subagents" page: manage agent files, flip inline switches (model / thinking / dispatch / resume / round cap, live values), an External tasks tab; plus a per-session subagent dock above the composer.
 - **Built on the official subagent machinery** — every child starts through dsh's stock `spawn` provider: a real dsh subagent with a full session, persistence and resume.
-- **Experimental abilities ship off** — the codemode (PTC) toolchain and using Gemini plan quota through `agy` are off by default; nothing turns on without an explicit opt-in.
+- **Optional abilities ship off** — the codemode (PTC) toolchain and using Gemini plan quota through `agy` are off by default (both volatile, applied live); nothing turns on without an explicit opt-in.
 
 ## Demo
 

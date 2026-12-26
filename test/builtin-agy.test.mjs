@@ -80,16 +80,16 @@ function input(overrides = {}) {
 
 {
   const zh = resolveBuiltinAgy(input({ language: 'zh' }))
-  assert.equal(zh.displayName, 'Gemini 套餐 · 实验性')
-  assert.ok(zh.description.includes('实验性'), 'zh description marks it experimental')
+  assert.equal(zh.displayName, 'Gemini 套餐')
+  assert.ok(!zh.description.includes('实验性'), 'zh description drops experimental label')
   assert.match(zh.description, /agyModel、agyThinking/, 'zh description names model and thinking config')
   assert.doesNotMatch(zh.description, /只支持前台/, 'zh description no longer claims foreground-only')
   assert.match(zh.body, /外部专员/, 'zh persona')
 
   for (const language of ['en', 'ru', 'es']) {
     const edition = resolveBuiltinAgy(input({ language }))
-    assert.equal(edition.displayName, 'Gemini plan · Experimental', `${language} falls back to en`)
-    assert.ok(edition.description.includes('Experimental'), `${language} description marks it experimental`)
+    assert.equal(edition.displayName, 'Gemini plan', `${language} falls back to en`)
+    assert.ok(!edition.description.includes('Experimental'), `${language} description drops experimental label`)
     assert.match(edition.description, /agyModel and agyThinking/, `${language} description names model and thinking config`)
     assert.doesNotMatch(edition.description, /foreground one-shot dispatch only/, `${language} description no longer claims foreground-only`)
     assert.equal(edition, builtinAgyEdition(language))
@@ -102,7 +102,7 @@ function input(overrides = {}) {
 
 {
   const line = builtinAgyRosterLine(resolveBuiltinAgy(input({ language: 'zh' })))
-  assert.ok(line.startsWith('- agy (Gemini 套餐 · 实验性): '), 'roster label shape')
+  assert.ok(line.startsWith('- agy (Gemini 套餐): '), 'roster label shape')
   assert.ok(line.includes('Google Antigravity CLI'), 'description follows the label')
-  console.log('PASS roster line: - agy (Gemini 套餐 · 实验性): …')
+  console.log('PASS roster line: - agy (Gemini 套餐): …')
 }

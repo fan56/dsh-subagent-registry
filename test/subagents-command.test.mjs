@@ -448,28 +448,46 @@ const INVOCATION = { agent: { id: 'root-1' }, rawInput: '', signal: new AbortCon
 // --- agy wizard copy: packaged four-language tables describe async dispatch --
 
 {
+  const expectations = {
+    zh: {
+      settlement: /结算通知/,
+      stopTab: /外部任务/,
+      detail: [/默认后台派活/, /外部任务不能追问/],
+    },
+    en: {
+      settlement: /settlement notice/,
+      stopTab: /External tasks/,
+      detail: [/Background is the default/, /External tasks cannot be followed up/],
+    },
+    es: {
+      settlement: /aviso de cierre/,
+      stopTab: /Tareas externas/,
+      detail: [/en segundo plano/, /no admiten seguimiento/],
+    },
+    ru: {
+      settlement: /уведомлением о завершении/,
+      stopTab: /Внешние задачи/,
+      detail: [/в фоне/, /нельзя отправлять уточнения/],
+    },
+  }
   for (const language of ['zh', 'en', 'ru', 'es']) {
     const strings = loadSubagentsStrings(language)
     const question = buildAgyQuestion(strings, { enabled: true, resolved: true })
     const copy = [strings.qAgyDetail, strings.qAgyEnableDesc, strings.agyBlurb, strings.agyEnabledLine, strings.agyDisabledLine, strings.agyStatusLine].join('\n')
-    assert.doesNotMatch(copy, /Foreground one-shot only|foreground only|no background\/resume|next plugin mount|dsh restart/, `${language} drops stale foreground/remount copy`)
+    assert.doesNotMatch(copy, /Foreground one-shot only|foreground only|no background\/resume|next plugin mount|dsh restart/i, `${language} drops stale foreground/remount copy`)
+    assert.doesNotMatch(copy, /Experimental|实验性|试验性|эксперимент/i, `${language} drops Experimental wording`)
+    assert.doesNotMatch(`${strings.manualHint}\n${strings.ptcEnabledLine}\n${strings.ptcDisabledLine}`, /next plugin mount|dsh restart|下次挂载|重启 dsh|siguiente montaje|reiniciar dsh|следующем монтировании|перезапуск dsh/i, `${language} drops ptc restart wording`)
     assert.match(copy, /agyThinking/, `${language} names the thinking parameter`)
     assert.match(strings.qAgyEnableDesc, /agyThinking/, `${language} enable option names the thinking parameter`)
     assert.match(strings.agyStatusLine, /agyBackground/, `${language} status names the live background default`)
     assert.match(strings.agyStatusLine, /background=false/, `${language} status explains foreground opt-in`)
-    assert.match(strings.agyStatusLine, /settlement notice|结算通知/, `${language} status explains result delivery`)
-    // The stop tab is localized: only the Chinese locale keeps 「外部任务」;
-    // en/ru/es use the localized "External tasks" name.
-    assert.match(strings.agyStatusLine, language === 'zh' ? /外部任务/ : /External tasks/, `${language} status names the web stop tab`)
-    if (language === 'zh') {
-      assert.match(question.detail, /默认后台派活/)
-      assert.match(question.detail, /外部任务不能追问/)
-    } else {
-      assert.match(question.detail, /Background is the default/)
-      assert.match(question.detail, /External tasks cannot be followed up/)
+    assert.match(strings.agyStatusLine, expectations[language].settlement, `${language} status explains result delivery`)
+    assert.match(strings.agyStatusLine, expectations[language].stopTab, `${language} status names the localized web stop tab`)
+    for (const pattern of expectations[language].detail) {
+      assert.match(question.detail, pattern, `${language} detail matches localized wording`)
     }
   }
-  console.log('PASS agy wizard copy: four locales describe background default, thinking and settlement')
+  console.log('PASS agy wizard copy: four locales localized, describe background default, thinking, settlement, and no experimental/restart wording')
 }
 
 console.log('\nAll subagents-command assertions passed.')

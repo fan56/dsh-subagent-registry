@@ -24,16 +24,16 @@
 - **Three personas out of the box** — `workhorse` (the executor), `oldfox` (the advisor who never implements) and `rubber-duck` (reads screenshots and draws figures) are seeded on first start; all three are ordinary markdown files.
 - **Top-level delegation only, no nesting** — children are stripped of every spawn tool and only complete their own task; dispatch several top-level subagents in parallel instead.
 - **Web manager panel** — the sidebar "Subagents" page: create/edit/delete agent files, inline switches (model / thinking / dispatch mode / resume / round cap — live values, no restart), an External tasks tab; plus a persistent per-session subagent dock above the composer.
-- **/registry-config, one command for the roster** — wizard-based enable/disable for any agent (a pure roster filter that never touches md files), opt-in agent installs, and the experimental-ability switches.
+- **/registry-config, one command for the roster** — wizard-based enable/disable for any agent (a pure roster filter that never touches md files), opt-in agent installs, and the optional-feature switches.
 - **Built on the official subagent machinery** — every child starts through dsh's stock `spawn` provider, so each one is a real dsh subagent (full session, persistence, continuable); new host capabilities are inherited automatically and the main conversation keeps the native `subagent` tool.
 - **Bundled skill** — ships a `dsh-subagent-registry-config` skill (English / Chinese / Russian / Spanish) that loads automatically when the conversation touches subagents or this plugin's config, so the model can write agent files for you.
-- **Experimental abilities ship off** — the codemode (PTC) toolchain and using Gemini plan quota through `agy` (Antigravity CLI / ACP) are experimental surfaces: `ptcEnabled` / `agyEnabled` default to `false`, nothing turns on without an explicit opt-in, and defaults change nothing for existing users.
+- **Optional abilities ship off** — the codemode (PTC) toolchain and using Gemini plan quota through `agy` (Antigravity CLI / ACP) are optional opt-in features: `ptcEnabled` / `agyEnabled` default to `false` (both volatile and applied live without restart), nothing turns on without an explicit opt-in, and defaults change nothing for existing users.
 
 ## Demo
 
 https://github.com/user-attachments/assets/e2c62ac6-4dac-4d7b-babd-e7e06c9a8166
 
-*Walkthrough of the experimental `agy` (Google Antigravity over ACP) subagent integration: external tasks panel, subagent presets & model selection, and delegation from the main session (Chinese narration with English subtitles).*
+*Walkthrough of the `agy` (Google Antigravity over ACP) subagent integration: external tasks panel, subagent presets & model selection, and delegation from the main session (Chinese narration with English subtitles).*
 
 ## Install
 

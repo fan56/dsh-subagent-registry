@@ -60,8 +60,8 @@
       #   jevTimeoutMs: 3000           # per-classify deadline, one signal, no retry
       #   jevSecretFile: ''            # outbound secret-gate literal list (one per line)
       #   storageDir: ''               # usage-sink dir; '' = <dsh home>/storages/ptc-subagent
-      # Experimental agy (Antigravity CLI) member — disabled by default; in the extra agy
-      # switch question of /registry-config choose "Enable agy (Experimental)" or
+      # Optional agy (Antigravity CLI) member — disabled by default; in the extra agy
+      # switch question of /registry-config choose "Enable agy" or
       # "Disable agy" (skipping leaves it unchanged); enabling adds 'agy' to the use_agent
       # roster only (not ask_agent); the opt-in install question never touches agy or codemode.
       # Manual fallback when the wizard is unavailable: set agyEnabled: true in this config:

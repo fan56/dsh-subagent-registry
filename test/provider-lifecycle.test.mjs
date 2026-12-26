@@ -204,6 +204,8 @@ const AGY_EVENT = 'loader/volatile-update'
   assert.equal(defaults.agyHandshakeTimeoutMs.get(), 20000)
   assert.equal(defaults.agyMaxConcurrent.get(), 1)
   assert.equal(defaults.hideAgyEntry.get(), false)
+  assert.equal(typeof defaults.ptcEnabled.get, 'function', 'ptcEnabled switch is volatile')
+  assert.equal(defaults.ptcEnabled.get(), false, 'ptcEnabled defaults false')
   assert.equal(typeof defaults.agyEnabled.get, 'function', 'master switch is volatile')
   console.log('PASS Config: 28 keys; agy/panel and switch keys are volatile with the specified defaults')
 }

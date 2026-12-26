@@ -1,6 +1,6 @@
 /**
  * The built-in `agy` roster member — defined with the package, never written
- * to the agents dir. It is Experimental (hidden unless `agyEnabled`) and only
+ * to the agents dir. It is opt-in (hidden unless `agyEnabled`) and only
  * appears when the command resolves and no user-owned `agy.md` shadows it.
  *
  * All lookups are injected so roster building stays synchronous and testable:
@@ -25,7 +25,7 @@ export interface BuiltinAgyDefinition {
 /** Seams injected by the caller, plus the two config inputs that gate the member. */
 export interface BuiltinAgyInput {
     language: Language;
-    /** Experimental master switch (`agyEnabled`). */
+    /** Opt-in master switch (`agyEnabled`). */
     enabled: boolean;
     /** Names hidden from the roster (`disabledAgents`). */
     disabledAgents?: readonly string[];

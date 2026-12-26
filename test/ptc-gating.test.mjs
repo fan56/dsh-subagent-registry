@@ -7,7 +7,7 @@ import assert from 'node:assert/strict'
 import { mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { apply } from '../lib/index.js'
+import { apply, Config } from '../lib/index.js'
 
 /** Mock ctx in the apply-smoke shape, extended with a fake PTC runtime. */
 function mockCtx({ providerNames = [], runtime } = {}) {
@@ -15,25 +15,39 @@ function mockCtx({ providerNames = [], runtime } = {}) {
   const registeredTools = []
   const registeredSkillProviders = []
   const effects = []
+  const effectDisposers = new Map()
   const providers = new Set(providerNames)
   return {
     listeners,
     registeredTools,
     registeredSkillProviders,
     effects,
+    effectDisposers,
     on(name, listener) {
       listeners.push({ name, listener })
       return () => true
     },
+    async fire(name, payload) {
+      for (const entry of listeners) {
+        if (entry.name === name) await entry.listener(payload)
+      }
+    },
     effect(fn, name) {
       effects.push(name)
-      fn()
+      const disposer = fn()
+      effectDisposers.set(name, disposer)
     },
     subagents: {
       getProvider: (name) => (providers.has(name) ? { name } : undefined),
     },
     tools: {
-      register: (tool) => registeredTools.push(tool),
+      register: (tool) => {
+        registeredTools.push(tool)
+        return () => {
+          const idx = registeredTools.indexOf(tool)
+          if (idx >= 0) registeredTools.splice(idx, 1)
+        }
+      },
     },
     skills: {
       registerProvider(create) {
@@ -124,6 +138,51 @@ const AGENTS_DIR = mkdtempSync(join(tmpdir(), 'registry-ptc-gating-'))
     'the runtime guard stays at call time with the friendly misconfiguration error',
   )
   console.log('PASS missing runtime: loud at the call, not at the mount')
+}
+
+// --- ptcEnabled is volatile: hot enable/disable without remounting -----------
+
+{
+  const defaults = Config({})
+  assert.equal(typeof defaults.ptcEnabled?.get, 'function', 'ptcEnabled schema field is volatile')
+  assert.equal(defaults.ptcEnabled.get(), false, 'ptcEnabled defaults to false')
+
+  const runtime = {
+    resolve: (req) => ({ ...req, cwd: '/fake', timeoutMs: req.timeoutMs ?? 60000 }),
+    run: async () => ({ value: { ok: 7 }, logs: [] }),
+  }
+  const ctx = mockCtx({ providerNames: ['spawn'], runtime })
+  const cfg = { agentsDir: AGENTS_DIR, provider: 'spawn', toolName: 'use_agent', ptcEnabled: false }
+  apply(ctx, cfg)
+  assert.equal(ctx.registeredTools.some((t) => t.name === 'codemode'), false, 'off at apply')
+  assert.equal(ctx.effects.includes('dsh-subagent-registry:codemode'), false, 'no effect armed while off')
+
+  // Hot enable via loader/volatile-update registers and executes codemode.
+  cfg.ptcEnabled = true
+  await ctx.fire('loader/volatile-update', ['ptcEnabled'])
+  await new Promise((r) => setTimeout(r, 15))
+  const codemode = ctx.registeredTools.find((t) => t.name === 'codemode')
+  assert.ok(codemode, 'hot enable registers codemode')
+  assert.ok(ctx.effects.includes('dsh-subagent-registry:codemode'), 'effect armed on first enable')
+  const exec = { signal: new AbortController().signal, agent: { id: 'a', session: undefined } }
+  assert.equal((await codemode.execute({ program: 'return 7' }, exec)).value.ok, 7)
+
+  // Hot disable via nested path array unregisters codemode.
+  cfg.ptcEnabled = false
+  await ctx.fire('loader/volatile-update', [['ptcEnabled']])
+  await new Promise((r) => setTimeout(r, 15))
+  assert.equal(ctx.registeredTools.some((t) => t.name === 'codemode'), false, 'hot disable unregisters codemode')
+
+  // Re-enable then dispose the effect: unregisters cleanly on unload.
+  cfg.ptcEnabled = true
+  await ctx.fire('loader/volatile-update', ['ptcEnabled'])
+  await new Promise((r) => setTimeout(r, 15))
+  assert.equal(ctx.registeredTools.some((t) => t.name === 'codemode'), true)
+  const dispose = ctx.effectDisposers.get('dsh-subagent-registry:codemode')
+  assert.equal(typeof dispose, 'function')
+  await dispose()
+  assert.equal(ctx.registeredTools.some((t) => t.name === 'codemode'), false, 'effect dispose unregisters codemode')
+  console.log('PASS hot toggle: ptcEnabled volatile enable, disable, and effect unload dispose')
 }
 
 rmSync(AGENTS_DIR, { recursive: true, force: true })

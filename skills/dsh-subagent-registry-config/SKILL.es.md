@@ -1,6 +1,6 @@
 ---
 name: dsh-subagent-registry-config
-description: "Guía de subagentes de dsh: use_agent/ask_agent, /registry-config, directorio agents, agent .md, reanudación; config: frontmatter de ~/.dsh/agents/*.md, entry config (agentsDir…/language/disabledAgents/ptcEnabled/jev*), agentes opcionales (ptc-subagent/minimal-subagent; experimentales, desactivados por defecto), asistente ask_user_question, diagnóstico. Activadores: subagente, agent, /registry-config, desactivar, disabledAgents, ptc, codemode, reanudar, depurar, no se invoca, idioma."
+description: "Guía de subagentes de dsh: use_agent/ask_agent, /registry-config, directorio agents, agent .md, reanudación; config: frontmatter de ~/.dsh/agents/*.md, entry config (agentsDir…/language/disabledAgents/ptcEnabled/jev*), agentes opcionales (ptc-subagent/minimal-subagent; desactivados por defecto), asistente ask_user_question, diagnóstico. Activadores: subagente, agent, /registry-config, desactivar, disabledAgents, ptc, codemode, reanudar, depurar, no se invoca, idioma."
 ---
 
 # Guía de dsh-subagent-registry (subagentes personalizados / use_agent)
@@ -66,8 +66,8 @@ Cuando tengas las respuestas, genera `<agentsDir>/<name>.md` y escríbelo en el 
 ## Configuración propia del plugin (entry config)
 
 El plugin no tiene espacio de nombres de ajustes; su configuración cuelga del **bloque de montaje del parche que lo carga** (la sección `config:` de la entrada `insert` del cordis.patch.yml del bundle, es decir, la configuración de entrada o entry config). Nueve claves de registro más seis claves jev (capacidad ptc, véase más abajo) más
-diez claves agy (experimentales, desactivadas por defecto) más tres claves de
-interruptores en línea: 28 claves en total, según el esquema de `src/index.ts`.
+diez claves agy (opcionales, desactivadas por defecto) más tres claves de
+interruptores en línea: 29 claves en total, según el esquema de `src/index.ts`.
 
 ```yaml
 - insert:
@@ -89,7 +89,7 @@ interruptores en línea: 28 claves en total, según el esquema de `src/index.ts`
         # jevTimeoutMs: 3000       # plazo máximo por cada classify; una sola señal, sin reintentos
         # jevSecretFile: ''        # lista de literales del filtro de secretos salientes (uno por línea)
         # storageDir: ''           # directorio del registro de uso (usage sink); vacío = <dsh home>/storages/ptc-subagent
-        # --- miembro agy experimental (desactivado por defecto; véase "Experimental: agy" más abajo) ---
+        # --- miembro agy opcional (desactivado por defecto; véase "Opcional: agy" más abajo) ---
         # agyEnabled: false        # interruptor general (volátil, se aplica al instante): true = registrar el proveedor ACP; 'agy' en use_agent, no en ask_agent
         # agyPermission: reject    # 'allow' | 'reject': cómo responder a las solicitudes de permiso ACP de agy; 'reject' = no responder por el usuario
         # agyTimeoutMs: 600000     # plazo máximo por tarea en primer plano (ms); las tareas en segundo plano usan agyBackgroundTimeoutMs
@@ -115,14 +115,14 @@ interruptores en línea: 28 claves en total, según el esquema de `src/index.ts`
 | `resume` | `auto` | Modo de reanudación; consulta la sección siguiente. |
 | `language` | `zh` | Idioma de la interfaz, de la guía y de las plantillas de agentes incluidas: `zh` / `en` / `ru` / `es`; reinicia dsh tras cambiarlo; consulta la sección siguiente. |
 | `disabledAgents` | `[]` (volátil) | El interruptor de la lista de agentes: los nombres incluidos desaparecen de las listas de `use_agent`/`ask_agent`; la ruta de ejecución vuelve a comprobar el valor vigente y rechaza las llamadas que los nombran explícitamente. **La semántica de desactivación está en esta clave de configuración, no en el frontmatter** — los archivos de agentes nunca se modifican. Una escritura volátil se aplica en caliente (junto con la actualización de la lista); el comando `/registry-config` la escribe por ti. |
-| `ptcEnabled` | `false` | El interruptor de la cadena de herramientas codemode: false no registra nada adicional; true registra la herramienta `codemode` en ámbito permanente (standing scope) en el siguiente montaje del plugin (reinicio de dsh). Las seis claves jev son volátiles y se leen en cada llamada. |
+| `ptcEnabled` | `false` (volátil) | El interruptor de la cadena de herramientas codemode: se aplica en vivo (registra/desregistra `codemode` sin reiniciar dsh). Las seis claves jev son volátiles y se leen en cada llamada. |
 | `jevEnabled` | `false` (volatile) | jev master switch; false = zero jev calls. |
 | `jevBackend` | `zen` (volatile) | `zen` / `native` / `openrouter`. |
 | `jevModel` | `''` (volatile) | Pinned model id; empty = backend default at call time. |
 | `jevTimeoutMs` | `3000` (volatile) | Per-classify deadline (ms). |
 | `jevSecretFile` | `''` (volatile) | Outbound secret-gate literal list (one per line). |
 | `storageDir` | `''` (volatile) | Usage sink directory; empty = `<dsh home>/storages/ptc-subagent`. |
-| `agyEnabled` | `false` (volatile) | Experimental agy master switch; flips apply immediately. |
+| `agyEnabled` | `false` (volatile) | Built-in agy master switch; flips apply immediately. |
 | `agyBackground` | `true` (volatile) | Default dispatch mode when an agy call omits `background`. |
 | `agyThinking` | `''` (volatile) | Default thinking tier; empty = agy's own, overridable per call. |
 | `agyBackgroundTimeoutMs` | `3600000` (volatile) | Background agy task deadline (ms, 60 min). |
@@ -141,9 +141,9 @@ interruptores en línea: 28 claves en total, según el esquema de `src/index.ts`
 Escribe `/registry-config` en la sesión para abrir el asistente de gestión (dos preguntas de selección múltiple mediante ask_user_question):
 
 1. **Interruptor de desactivación**: marca los agentes que quieras desactivar (el conjunto marcado PASA A SER la nueva lista `disabledAgents`; sin nada marcado = todos activados; los nombres que ya están desactivados deben SEGUIR marcados para continuar desactivados — las descripciones de las opciones indican el estado actual). Desactivar solo oculta un agente de la lista y rechaza las llamadas por nombre — **los archivos de agentes nunca se modifican**.
-2. **Instalaciones opcionales**: marca los agentes opcionales que quieras instalar — `ptc-subagent` (el especialista en trabajo de decisión por lotes; vinculado a `ptcEnabled`) y `minimal-subagent` (el ejecutor que solo usa el terminal; sin vínculo con la configuración). ⚠️ Ambos están marcados como **Experimental: desactivado por defecto** — la capacidad ya se ha migrado e integrado, pero la parte visible del producto sigue siendo experimental hasta que se estabilice, y no se activa nada hasta que lo marques explícitamente o escribas las claves de configuración. La instalación copia `templates/opt-in-agents/<language>/<name>.md` del paquete al directorio de agentes (un archivo existente nunca se sobrescribe; desmarcar nunca elimina un archivo copiado). Seleccionar `ptc-subagent` establece `ptcEnabled: true`; deseleccionarlo lo revierte (escribe false y aparca ptc-subagent en `disabledAgents`, conservando el archivo).
+2. **Instalaciones opcionales**: marca los agentes opcionales que quieras instalar — `ptc-subagent` (el especialista en trabajo de decisión por lotes; vinculado a `ptcEnabled`) y `minimal-subagent` (el ejecutor que solo usa el terminal; sin vínculo con la configuración). Ambos son **opcionales y están desactivados por defecto**; no se activa nada hasta que lo marques explícitamente o escribas las claves de configuración. La instalación copia `templates/opt-in-agents/<language>/<name>.md` del paquete al directorio de agentes (un archivo existente nunca se sobrescribe; desmarcar nunca elimina un archivo copiado). Seleccionar `ptc-subagent` establece `ptcEnabled: true`; deseleccionarlo lo revierte (escribe false y aparca ptc-subagent en `disabledAgents`, conservando el archivo).
 
-Momento de aplicación: `disabledAgents` es volátil — la escritura se aplica en caliente y el comando actualiza la lista de agentes al terminar; un cambio en `ptcEnabled` se aplica en el siguiente montaje del plugin (reinicio de dsh), que registra o retira la herramienta codemode. En un despliegue headless, sin interfaz (no hay panel de preguntas — la pregunta se rechaza con NO_PROVIDER), el comando se degrada a un mensaje de error con los pasos manuales (las claves `disabledAgents` / `ptcEnabled` y la ruta desde la que copiar la plantilla).
+Momento de aplicación: tanto `disabledAgents` como `ptcEnabled` son volátiles — se aplican en caliente al instante (el comando actualiza la lista de agentes y registra o retira la herramienta codemode de inmediato). En un despliegue headless, sin interfaz (no hay panel de preguntas — la pregunta se rechaza con NO_PROVIDER), el comando se degrada a un mensaje de error con los pasos manuales (las claves `disabledAgents` / `ptcEnabled` y la ruta desde la que copiar la plantilla).
 
 ## La capacidad ptc (opcional: la herramienta codemode)
 
@@ -153,9 +153,9 @@ Desde la 0.18.0, este paquete incluye todo el antiguo `@aiwayds/dsh-ptc-subagent
 
 El número de subagentes activos a la vez y la profundidad de anidamiento los gestiona el **servicio oficial dsh-subagent** (el plugin no mantiene ningún contador ni cola de concurrencia propios): `maxActiveSubagents` (por defecto `8`) y `maxDepth` (por defecto `1`), ambos campos volátiles que se pueden ajustar en caliente sin reiniciar. Cuando el usuario quiera «varios subagentes en paralelo / más niveles de anidamiento», escribe `subagent: { maxActiveSubagents: N, maxDepth: M }` en un parche de perfil o llama a `settings.update('subagent', …)` en tiempo de ejecución; el `deep` de un archivo de agente solo restringe dentro de este presupuesto oficial (a las hojas `deep: 0` se les quitan directamente las herramientas de lanzamiento). `maxRounds` (límite de rondas por agente) sigue siendo una clave frontmatter de este plugin — la interfaz oficial no ofrece presupuesto de rondas; lo consumen dos ejecutores según la titularidad del subagente — el perfil web (la escalera de límite de rondas de este plugin, ajustable con interruptores en línea) y la TUI (la escalera de parada forzosa de tui-pi).
 
-## Experimental: `agy` con la cuota del plan Gemini (desactivado por defecto)
+## Opcional: `agy` con la cuota del plan Gemini (desactivado por defecto)
 
-> ⚠️ **Experimental — desactivado por defecto**: esta sección solo aplica cuando
+> **Opcional — desactivado por defecto**: esta sección solo aplica cuando
 > `agyEnabled: true`; con el valor predeterminado, nada cambia para los usuarios
 > existentes.
 
@@ -169,8 +169,8 @@ hace preguntas de seguimiento a subagentes dsh en segundo plano). Si existe
 integrado.
 
 Cómo activarlo/desactivarlo: en la sesión, escribe `/registry-config`; el asistente
-hará una pregunta adicional de **interruptor agy**: marcar «agy (Gemini ·
-experimental)» escribe `agyEnabled: true`, desmarcar escribe `false`, y omitir la
+hará una pregunta adicional de **interruptor agy**: elegir «Activar agy»
+escribe `agyEnabled: true`, «Desactivar agy» escribe `false`, y omitir la
 pregunta no cambia nada; `agyEnabled` es una clave volátil, el cambio **se aplica al
 instante** (sin remontar ni reiniciar). La pregunta de instalación opcional no incluye agy: responderla
 no afecta a agy ni a codemode. Una vez activado, también puedes marcar agy en
@@ -298,4 +298,4 @@ Nota: dump-config muestra el **resultado de la composición** de la capa de parc
 
 1. **Se descarta un archivo de agente** → busca errores de análisis en los registros de arranque/del cargador: la falta de `name`, un `deep` no entero o negativo, o un valor no válido de `thinking`/`background` **descartan el archivo entero** (no hay reparación con valores degradados).
 2. **Un agente no aparece en la herramienta `use_agent`** → comprueba, por orden: si agentsDir está bien configurado (por defecto, `$DSH_HOME/agents`); si el archivo `<name>.md` está directamente en el nivel superior del directorio (no se recorren los subdirectorios); si el frontmatter es válido y name coincide con el nombre del archivo (consulta el punto anterior). Abrir o actualizar la página web de gestión sincroniza la lista de agentes; en CLI/TUI puros, la lista se actualiza en el siguiente montaje, y los archivos nuevos se pueden invocar por nombre de inmediato.
-3. **Agentes predefinidos perdidos o modificados** → el primer arranque crea los tres agentes predefinidos workhorse / oldfox / rubber-duck solo cuando el directorio está vacío («el trío inicial»); ptc-subagent / minimal-subagent son los **dos agentes opcionales** (Experimental: desactivado por defecto), que solo se instalan con el comando `/registry-config` o copiándolos a mano — nunca se crean automáticamente. Los archivos existentes nunca se sobrescriben, y lo que se elimina, eliminado queda. Desinstalar el plugin tampoco toca nunca los archivos de `~/.dsh/agents/`. Si falta un agente en la lista, comprueba primero si lo ha desactivado el interruptor de `/registry-config` (`disabledAgents`) — desactivar solo oculta, nunca toca los archivos.
+3. **Agentes predefinidos perdidos o modificados** → el primer arranque crea los tres agentes predefinidos workhorse / oldfox / rubber-duck solo cuando el directorio está vacío («el trío inicial»); ptc-subagent / minimal-subagent son los **dos agentes opcionales** (desactivado por defecto), que solo se instalan con el comando `/registry-config` o copiándolos a mano — nunca se crean automáticamente. Los archivos existentes nunca se sobrescriben, y lo que se elimina, eliminado queda. Desinstalar el plugin tampoco toca nunca los archivos de `~/.dsh/agents/`. Si falta un agente en la lista, comprueba primero si lo ha desactivado el interruptor de `/registry-config` (`disabledAgents`) — desactivar solo oculta, nunca toca los archivos.
