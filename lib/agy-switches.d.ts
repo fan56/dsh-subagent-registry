@@ -14,14 +14,11 @@
  * @module agy-switches
  */
 import type { AgyModelOption, AgySwitchPatch, BuiltinMemberRow, Language } from './preset-contract.ts';
+import { type RegistryConfigPlan, type SettingsPathOpLike } from './subagents-command.ts';
 /** One path op for the plugin's own entry-config writer (settings.mutate shape). */
-export interface RegistryConfigOp {
-    op: 'set' | 'unset';
-    path: readonly string[];
-    value?: unknown;
-}
+export type RegistryConfigOp = SettingsPathOpLike;
 /** Plan form of the config write: re-evaluated against the newest snapshot on every conflict retry. */
-export type AgyConfigPlan = (current: Record<string, unknown>) => readonly RegistryConfigOp[];
+export type AgyConfigPlan = RegistryConfigPlan;
 /** Live volatile values the row and the writer read; injected as one getter. */
 export interface AgyLiveValues {
     /** `agyEnabled` live value. */
@@ -78,18 +75,14 @@ export interface AgySwitchDeps {
 export declare const STATIC_AGY_MODEL_FAMILIES: readonly string[];
 /** Suggestion list for the thinking control: the reset choice plus the four tiers. */
 export declare const STATIC_AGY_THINKING_OPTIONS: readonly string[];
+export declare const AGY_FIXED_KEYS: ReadonlySet<string>;
+/** Validate an agy switch patch; shared by createAgySwitchWriter and presets-rpc. */
+export declare function validateAgySwitchPatch(patch: unknown, opts?: {
+    allowEmptyModel?: boolean;
+    labelFixed?: boolean;
+}): asserts patch is AgySwitchPatch;
 /** Model suggestions: the observed list when non-empty, else the static families. */
 export declare function agyModelOptions(observed: readonly AgyModelOption[]): readonly AgyModelOption[];
 /** `readBuiltinMembers()` for the presets `list` reply (one row: agy). */
 export declare function createAgyMemberReader(deps: AgySwitchDeps): () => BuiltinMemberRow[];
-/**
- * Write the agy switches into the volatile config keys. `null` resets a key to
- * its schema default (`agyEnabled` false, `agyModel`/`agyThinking` '').
- * `enable: true` also removes agy from `disabledAgents`; `enable: false` moves
- * it in. Fixed fields (dispatch/resume/maxRounds) are refused with
- * `fixed_switch`; a disable while runs are in flight is refused with
- * `agy_busy` and nothing is persisted. On success the T7b hot-sync hook runs
- * first, then the roster refresh, and the fresh row is returned as the
- * authoritative post-write snapshot.
- */
 export declare function createAgySwitchWriter(deps: AgySwitchDeps): (patch: AgySwitchPatch) => Promise<BuiltinMemberRow>;

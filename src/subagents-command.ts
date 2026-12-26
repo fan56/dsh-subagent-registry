@@ -1,45 +1,8 @@
 /**
- * The `/registry-config` slash command — the plugin's management wizard over
- * the two configuration surfaces it owns:
- *
- * 1. **The roster toggle** (`disabledAgents`, volatile): a multi-select
- *    question listing every roster agent; the checked set BECOMES the new
- *    `disabledAgents` list (default = nothing checked = all enabled). The
- *    toggle is a pure roster filter — agent `.md` files are never touched.
- *    The volatile write hot-swaps in place, so the trailing
- *    `refreshRoster()` applies it to the tool descriptions immediately.
- * 2. **The opt-in agents** (`ptc-subagent` / `minimal-subagent`): a
- *    multi-select over the templates shipped under
- *    `templates/opt-in-agents/`. Both are Experimental — disabled by default;
- *    the wizard texts mark it. Checking one installs its template into the
- *    agents dir (an existing file is NEVER overwritten; unchecking never
- *    deletes one). Selecting `ptc-subagent` additionally flips
- *    `ptcEnabled: true` (the codemode tool registers on the next plugin
- *    mount); unselecting flips it back to false and parks the installed
- *    `ptc-subagent` in `disabledAgents` (file kept, roster excluded).
- * 3. **The agy switch** (`agyEnabled`, volatile, only when agy is wired):
- *    a separate single-select question with two locale-labeled options
- *    ("on" / "off"). Because an empty selection means "not answered" (T20),
- *    the off path needs its own option; skipping leaves the switch untouched.
- *    Q2 never carries an agy row, so answering it for any other purpose cannot
- *    flip codemode or agy.
- *
- * Persistence goes through `settings.mutate` against the plugin's own entry
- * config (namespace = the entry id `dsh-subagent-registry`), the same
- * describe → mutate(with revision) → one-conflict-retry spell
- * dsh-tui's preference writer uses. `agyEnabled` is a volatile key since the
- * async-panel line (T3), so its write hot-swaps the live value and the T7b
- * hot sync (`onAgySwitchWritten` / the loader volatile-update event) flips the
- * provider without a remount; the truly non-volatile `ptcEnabled` is still
- * refused by that volatile-only form on rc hosts, so its write goes through
- * `ctx.configEditor.edit` instead (full profile row). The texts follow the
- * configured `language` via the packaged `locale/<language>.json`.
- *
- * Degradation: on a headless deployment no answerer accepts the ask (the
- * service rejects with `NO_PROVIDER`) — the handler catches any ask failure
- * and returns a CommandResult error carrying the manual configuration recipe
- * (the `disabledAgents` / `ptcEnabled` keys plus the template copy path), so
- * the command stays usable without an interactive surface.
+ * `/registry-config` wizard: manages `disabledAgents` (volatile roster toggle),
+ * opt-in agent installs (`ptc-subagent` / `minimal-subagent`, linked to `ptcEnabled`),
+ * and optional `agyEnabled` (volatile). Degrades to a manual config recipe when
+ * `userQuestions` is unavailable or rejects.
  *
  * @module subagents-command
  */
@@ -52,6 +15,7 @@ import type { Language } from './preset-contract.ts'
 import { listAgentFiles, type AgentFile } from './agents-dir.ts'
 import { currentDisabledAgents, type DisabledAgentsInput } from './tool-run-agent.ts'
 import { installOptInAgent, OPT_IN_AGENT_IDS, type OptInAgentId } from './opt-in-agents.ts'
+import { errorMessage } from './shared.ts'
 
 // ---------------------------------------------------------------------------
 // Structural seams (no host type imports — the shapes the command touches)
@@ -120,6 +84,46 @@ export interface SettingsPathOpLike {
  * stale batch. Static callers are wrapped as `() => ops` by `writeRegistryConfig`.
  */
 export type RegistryConfigPlan = (current: Record<string, unknown>) => readonly SettingsPathOpLike[]
+
+/** Read the string entries of `current.disabledAgents`, ignoring malformed elements. */
+export function readDisabledAgents(current: Record<string, unknown>): string[] {
+  return Array.isArray(current.disabledAgents)
+    ? current.disabledAgents.filter((name): name is string => typeof name === 'string')
+    : []
+}
+
+/**
+ * Produce a `disabledAgents` set op adding/removing the given names while
+ * preserving existing order for surviving entries. Returns undefined when
+ * nothing changed.
+ */
+export function disabledAgentsOp(
+  current: Record<string, unknown>,
+  add: readonly string[],
+  remove: readonly string[],
+): SettingsPathOpLike | undefined {
+  const latest = readDisabledAgents(current)
+  const removeSet = new Set(remove)
+  const next = new Set(latest.filter((name) => !removeSet.has(name)))
+  for (const name of add) next.add(name)
+  const merged = [...next]
+  const changed = merged.length !== latest.length || merged.some((name, index) => name !== latest[index])
+  return changed ? { op: 'set', path: ['disabledAgents'], value: merged } : undefined
+}
+
+/** Read the plugin's committed settings snapshot (`value` + `revision`). */
+export function readRegistryConfigSnapshot(ctx: Context): { current: Record<string, unknown>; revision?: number } {
+  try {
+    const settings = (ctx as unknown as { get?(name: string): unknown }).get?.('settings') as SettingsFormsLike | undefined
+    const descriptor = settings?.describe().find((d) => d.ns === SUBAGENTS_SETTINGS_NAMESPACE)
+    return {
+      current: (descriptor?.value ?? {}) as Record<string, unknown>,
+      revision: descriptor?.revision,
+    }
+  } catch {
+    return { current: {} }
+  }
+}
 
 /** Apply path ops to a config row; the editor path uses this to merge into its current value. */
 function applyConfigOps(current: Record<string, unknown>, ops: readonly SettingsPathOpLike[]): Record<string, unknown> {
@@ -268,13 +272,12 @@ function localeFilePath(language: string): string {
   return join(moduleDir(), '..', 'locale', `${language}.json`)
 }
 
-/**
- * Load the string table for one language from the packaged
- * `locale/<language>.json`. Any read/parse/shape failure falls back to the
- * English edition, then to the English constants (zh files keep the same key
- * set, so a missing zh section degrades to English rather than crash).
- */
+const stringsCache = new Map<Language, SubagentsStrings>()
+
+/** Load locale strings for `language`, falling back to `en` then `EN_STRINGS`. */
 export function loadSubagentsStrings(language: Language): SubagentsStrings {
+  const cached = stringsCache.get(language)
+  if (cached !== undefined) return cached
   for (const candidate of [language, 'en'] as const) {
     try {
       const path = localeFilePath(candidate)
@@ -288,11 +291,14 @@ export function loadSubagentsStrings(language: Language): SubagentsStrings {
         const value = section[key]
         if (typeof value === 'string' && value !== '') resolved[key] = value
       }
-      return { ...EN_STRINGS, ...resolved }
+      const table = { ...EN_STRINGS, ...resolved }
+      stringsCache.set(language, table)
+      return table
     } catch {
       // Corrupt or unreadable file for one language: try the next fallback.
     }
   }
+  stringsCache.set(language, EN_STRINGS)
   return EN_STRINGS
 }
 
@@ -305,19 +311,7 @@ function isSettingsConflict(error: unknown): boolean {
   return typeof error === 'object' && error !== null && (error as { code?: unknown }).code === 'SETTINGS_CONFLICT'
 }
 
-/**
- * Persist config into the plugin's entry. Accepts either a plan
- * (`current => ops`) or a static ops array (legacy callers, wrapped as
- * `() => ops`). The plan is re-evaluated against a fresh snapshot on every
- * attempt — including the SETTINGS_CONFLICT retry — so a retry merges into the
- * newest value instead of replaying a stale batch and clobbering a concurrent
- * writer's fields. Volatile-only commits hot-swap the running references
- * without remounting (disabledAgents, and agyEnabled since T3 — its provider
- * flips via the T7b hot sync); a non-volatile change (ptcEnabled) remounts the
- * plugin, which is exactly the codemode register/unregister act.
- * Best-effort: a deployment without the settings service reports the failure.
- * @returns undefined on success, the failure message otherwise.
- */
+/** Persist config via `settings.mutate` (retrying once on SETTINGS_CONFLICT) or `configEditor.edit` for non-volatile keys. */
 export async function writeRegistryConfig(
   ctx: Context,
   planOrOps: RegistryConfigPlan | readonly SettingsPathOpLike[],
@@ -331,19 +325,7 @@ export async function writeRegistryConfig(
 
   // The first snapshot doubles as attempt 0 for plan callers: one describe,
   // materialize the plan once for routing, then reuse both in the write loop.
-  const readSnapshot = (): { current: Record<string, unknown>; revision?: number } => {
-    if (settings === undefined) return { current: {} }
-    try {
-      const descriptor = settings.describe().find((d) => d.ns === SUBAGENTS_SETTINGS_NAMESPACE)
-      return {
-        current: (descriptor?.value ?? {}) as Record<string, unknown>,
-        revision: descriptor?.revision,
-      }
-    } catch {
-      return { current: {} }
-    }
-  }
-  const first = isPlan ? readSnapshot() : undefined
+  const first = isPlan ? readRegistryConfigSnapshot(ctx) : undefined
   const routeOps = first === undefined
     ? planOrOps as readonly SettingsPathOpLike[]
     : plan(first.current)
@@ -369,14 +351,14 @@ export async function writeRegistryConfig(
         await editor.edit(entry, (current) => applyConfigOps(current, plan(current)))
         return undefined
       } catch (error) {
-        return error instanceof Error ? error.message : String(error)
+        return errorMessage(error)
       }
     }
   }
   if (settings === undefined) return 'Settings service is not available.'
   for (let attempt = 0; ; attempt++) {
     const reuseFirst = first !== undefined && attempt === 0
-    const snapshot = reuseFirst ? first : readSnapshot()
+    const snapshot = reuseFirst ? first : readRegistryConfigSnapshot(ctx)
     // Static callers get their exact original ops; plan callers recompute from
     // the snapshot above on every attempt. Conflict -> next iteration re-reads.
     const ops = reuseFirst ? routeOps : plan(snapshot.current)
@@ -385,7 +367,7 @@ export async function writeRegistryConfig(
       return undefined
     } catch (error) {
       if (attempt === 0 && isSettingsConflict(error)) continue
-      return error instanceof Error ? error.message : String(error)
+      return errorMessage(error)
     }
   }
 }
@@ -397,14 +379,8 @@ export async function writeRegistryConfig(
  */
 export function makePtcEnabledReader(ctx: Context, applyTimeValue: boolean): () => boolean {
   return () => {
-    try {
-      const settings = (ctx as unknown as { get?(name: string): unknown }).get?.('settings') as SettingsFormsLike | undefined
-      const value = settings?.describe().find((d) => d.ns === SUBAGENTS_SETTINGS_NAMESPACE)?.value as { ptcEnabled?: unknown } | undefined
-      if (value !== undefined && typeof value.ptcEnabled === 'boolean') return value.ptcEnabled
-    } catch {
-      // describe() unavailable or shaped unexpectedly: use the apply-time value.
-    }
-    return applyTimeValue
+    const value = readRegistryConfigSnapshot(ctx).current as { ptcEnabled?: unknown }
+    return typeof value.ptcEnabled === 'boolean' ? value.ptcEnabled : applyTimeValue
   }
 }
 
@@ -415,35 +391,13 @@ export function makePtcEnabledReader(ctx: Context, applyTimeValue: boolean): () 
 /** Everything the command closes over; built once in `apply`. */
 export interface SubagentsCommandDeps {
   ctx: Context
-  /** The resolved (absolute) agents dir. */
   agentsDir: string
   language: Language
-  /** The live `disabledAgents` value (volatile ref or plain array). */
   disabledAgents: DisabledAgentsInput
-  /** The roster refresh the tool registration exposes. */
   refreshRoster: () => Promise<void>
-  /** Live codemode-switch reader (settings surface first, apply value fallback). */
   isPtcEnabled: () => boolean
-  /**
-   * Live agy switch state. Absent = built without agy wiring: both original
-   * question option lists stay byte-for-byte identical to the pre-agy wizard
-   * and no agy question is asked. When wired, a separate Q3 is added with the
-   * on/off + found/not-found marks; Q2 never carries an agy row.
-   */
   agy?: () => AgyCommandState
-  /**
-   * Live agy_busy verdict for the Q3 disable (agy review 补C): true while any
-   * agy run is in flight (provider active count + the process-level abandoned
-   * counter — the same basis the RPC-side agy branch refuses with). Absent =
-   * built without agy wiring; the disable then skips the busy check.
-   */
   isAgyBusy?: () => boolean
-  /**
-   * Hot-sync hook for the wizard's own agyEnabled write (T7b): called right
-   * after the volatile write persisted, before the roster refresh. The loader
-   * volatile-update event also fires for this write; the direct call is the
-   * plugin-own-write belt-and-braces of design §3.4.
-   */
   onAgySwitchWritten?: () => void
 }
 
@@ -483,19 +437,7 @@ interface CommandsSeam {
 /** The host command name (satisfies the host's `/^[a-z][a-z0-9_-]*$/` rule). */
 export const REGISTRY_CONFIG_COMMAND_NAME = 'registry-config'
 
-/**
- * Register the `/registry-config` command on the host command registry. A
- * no-op on a host without the commands service (the dispatch surfaces degrade
- * to the manual config recipe documented in the README).
- *
- * Collision guard: the host keeps commands in per-scope `NamedEntries` tables
- * that THROW on a duplicate name (`command "X" is already registered …`), and
- * its listing API (`list` / `find`) is agent-scoped — it needs a receiving
- * agent this plugin does not have at mount time, so a pre-check is impossible.
- * The registration therefore runs inside a try/catch: a name already taken
- * (e.g. a host/tui twin registration) degrades to a `console.warn` and the
- * plugin keeps mounting — startup never explodes over a command name.
- */
+/** Register `/registry-config` (no-op without commands service; duplicate-name errors degrade to warn). */
 export function registerSubagentsCommand(deps: SubagentsCommandDeps): void {
   // Read defensively through ctx.get: a property access (`ctx.commands`)
   // throws on an undeclared inject in cordis, and 'commands' stays off this
@@ -519,7 +461,7 @@ export function registerSubagentsCommand(deps: SubagentsCommandDeps): void {
     } catch (error) {
       console.warn(
         `[dsh-subagent-registry] '/${REGISTRY_CONFIG_COMMAND_NAME}' command not registered: ` +
-          `${error instanceof Error ? error.message : String(error)} — ` +
+          `${errorMessage(error)} — ` +
           'the name is likely taken by another plugin/host command; the wizard stays reachable via the manual config recipe (README).',
       )
       return () => {}
@@ -677,7 +619,7 @@ export async function handleSubagentsCommand(
   } catch (error) {
     // NO_PROVIDER (headless, no answerer) or an aborted/failed ask: degrade to
     // the manual recipe instead of a raw error dump.
-    const detail = error instanceof Error ? error.message : String(error)
+    const detail = errorMessage(error)
     return { kind: 'error', text: `${format(strings.askFailed, { error: detail })}\n\n${strings.manualHint}` }
   }
 
@@ -707,11 +649,6 @@ export async function handleSubagentsCommand(
     desiredDisabled.add('ptc-subagent')
   }
 
-  const sameSet = (a: Iterable<string>, b: Iterable<string>): boolean => {
-    const left = [...a].sort()
-    const right = [...b].sort()
-    return left.length === right.length && left.every((v, i) => v === right[i])
-  }
   // Q3 owns agy: its two locale-labeled options map to on / off. A blank
   // selection (or custom text only) is not an answer and flips nothing — T20
   // made "empty" mean "unchanged", so off has its own option. The labels come
@@ -765,30 +702,22 @@ export async function handleSubagentsCommand(
   // the newest committed `disabledAgents` on every attempt (including a
   // SETTINGS_CONFLICT retry), so a static wizard-start snapshot cannot overwrite
   // a concurrent writer's list (New P1-3).
-  const disabledTouched = !sameSet(desiredDisabled, currentDisabled)
   // Apply only the wizard's delta so a concurrent writer's entries survive.
   const toEnable = currentDisabled.filter((name) => !desiredDisabled.has(name))
   const toDisable = [...desiredDisabled].filter((name) => !currentDisabled.includes(name))
+  const disabledTouched = toEnable.length > 0 || toDisable.length > 0
+  const needsWrite = disabledTouched || ptcChanged || agyChanged
   const registryPlan: RegistryConfigPlan = (current) => {
     const planOps: SettingsPathOpLike[] = []
-    const latestDisabled = Array.isArray(current.disabledAgents)
-      ? current.disabledAgents.filter((name): name is string => typeof name === 'string')
-      : []
-    // Only the wizard's own decisions trigger a write: a blank Q1 with no Q2/Q3
-    // toggle leaves the list alone even if the host snapshot looks different.
     if (disabledTouched) {
-      // Stable order: keep the newest list's order for surviving entries, then
-      // append this wizard's additions. Nothing else is dropped.
-      const next = new Set(latestDisabled.filter((name) => !toEnable.includes(name)))
-      for (const name of toDisable) next.add(name)
-      planOps.push({ op: 'set', path: ['disabledAgents'], value: [...next] })
+      const op = disabledAgentsOp(current, toDisable, toEnable)
+      if (op !== undefined) planOps.push(op)
     }
     if (ptcChanged) planOps.push({ op: 'set', path: ['ptcEnabled'], value: desiredPtc })
     if (agyChanged) planOps.push({ op: 'set', path: ['agyEnabled'], value: desiredAgy })
     return planOps
   }
-  const ops = registryPlan({ disabledAgents: currentDisabled })
-  if (ops.length > 0) {
+  if (needsWrite) {
     const persistMessage = await writeRegistryConfig(deps.ctx, registryPlan)
     if (persistMessage !== undefined) {
       return {
@@ -805,16 +734,12 @@ export async function handleSubagentsCommand(
   // Report. The desired-vs-current diff drives the summary lines; an answer
   // that repeats the current state is a reported no-op (nothing was written,
   // so no refresh is triggered either).
-  const newlyDisabled = [...desiredDisabled].filter((name) => !currentDisabled.includes(name)).sort()
-  const newlyEnabled = currentDisabled.filter((name) => !desiredDisabled.has(name)).sort()
-  const changed = ops.length > 0
-    || newlyDisabled.length > 0
-    || newlyEnabled.length > 0
+  const newlyDisabled = [...toDisable].sort()
+  const newlyEnabled = [...toEnable].sort()
+  const changed = needsWrite
     || installed.length > 0
     || alreadyPresent.length > 0
     || installFailures.length > 0
-    || ptcChanged
-    || agyChanged
   if (!changed) return { kind: 'success', text: strings.noChanges }
 
   // Apply the hot toggle to the tool descriptions (the volatile write swapped
@@ -824,7 +749,7 @@ export async function handleSubagentsCommand(
     await deps.refreshRoster()
     notes.push(strings.rosterRefreshed)
   } catch (error) {
-    notes.push(format(strings.rosterRefreshFailed, { error: error instanceof Error ? error.message : String(error) }))
+    notes.push(format(strings.rosterRefreshFailed, { error: errorMessage(error) }))
   }
   if (newlyDisabled.length > 0) notes.push(format(strings.disabledLine, { names: newlyDisabled.join(', ') }))
   if (newlyEnabled.length > 0) notes.push(format(strings.enabledLine, { names: newlyEnabled.join(', ') }))

@@ -10,10 +10,7 @@
  * @module dsh-subagent-registry/agent-switches
  */
 
-import type { ThinkingLevel } from './agents-dir.ts'
-
-/** Kept aligned with agents-dir.ts; type-only import keeps this module IO-free. */
-const THINKING_LEVELS: readonly ThinkingLevel[] = ['off', 'low', 'medium', 'high', 'xhigh', 'max']
+import { isRecord, isThinkingLevel, type ThinkingLevel } from './shared.ts'
 
 export type AgentDispatchMode = 'foreground' | 'background'
 export type AgentResumeSwitch = 'on' | 'off'
@@ -87,10 +84,6 @@ export const AGENT_SWITCH_NOTICE_PREFIX = 'Inline switch settings for this profi
 export const AGENT_SWITCH_THINKING_UNSUPPORTED_NOTICE =
   'the effective model does not support the selected thinking level, so the thinking setting was ignored.'
 
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return value !== null && typeof value === 'object' && !Array.isArray(value)
-}
-
 function nonEmptyString(value: unknown): string | undefined {
   if (typeof value !== 'string') return undefined
   const trimmed = value.trim()
@@ -109,9 +102,7 @@ function completeModel(value: unknown): string | undefined {
 }
 
 function thinkingLevel(value: unknown): ThinkingLevel | undefined {
-  return typeof value === 'string' && (THINKING_LEVELS as readonly string[]).includes(value)
-    ? value as ThinkingLevel
-    : undefined
+  return isThinkingLevel(value) ? value : undefined
 }
 
 function positiveInteger(value: unknown): number | undefined {
@@ -142,24 +133,12 @@ export function normalizeAgentSwitch(raw: unknown, agentName: string): Normalize
   return normalized
 }
 
-function profileModel(profile: AgentModelProfile | null | undefined): string | undefined {
-  return nonEmptyString(profile?.model)
-}
-
-function profileThinking(profile: AgentModelProfile | null | undefined): ThinkingLevel | undefined {
-  return thinkingLevel(profile?.thinking)
-}
-
-function isEffortList(efforts: readonly string[] | ReadonlySet<string>): efforts is readonly string[] {
-  return Array.isArray(efforts)
-}
-
 function effortIsSupported(
   thinking: ThinkingLevel | undefined,
   efforts: ResolveAgentSwitchesInput['efforts'],
 ): boolean {
   if (thinking === undefined || efforts === undefined || efforts === null) return true
-  return isEffortList(efforts) ? efforts.includes(thinking) : efforts.has(thinking)
+  return Array.isArray(efforts) ? efforts.includes(thinking) : (efforts as ReadonlySet<string>).has(thinking)
 }
 
 /**
@@ -181,14 +160,14 @@ export function resolveAgentSwitches(
   const agentSwitch = normalizeAgentSwitch(rawSwitch, agentName)
 
   const model = agentSwitch.model
-    ?? profileModel(input.modelProfile)
-    ?? profileModel(input.frontmatter)
-    ?? profileModel(input.defaults)
+    ?? nonEmptyString(input.modelProfile?.model)
+    ?? nonEmptyString(input.frontmatter?.model)
+    ?? nonEmptyString(input.defaults?.model)
 
   let thinking = agentSwitch.thinking
-    ?? profileThinking(input.modelProfile)
-    ?? profileThinking(input.frontmatter)
-    ?? profileThinking(input.defaults)
+    ?? thinkingLevel(input.modelProfile?.thinking)
+    ?? thinkingLevel(input.frontmatter?.thinking)
+    ?? thinkingLevel(input.defaults?.thinking)
 
   let notice: string | undefined
   if (!effortIsSupported(thinking, input.efforts)) {

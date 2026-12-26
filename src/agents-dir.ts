@@ -39,12 +39,9 @@
 import { existsSync, readdirSync, readFileSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { join } from 'node:path'
+import { isThinkingLevel, THINKING_LEVELS, type ThinkingLevel } from './shared.ts'
 
-/** Valid frontmatter `thinking` values, in canonical order. */
-export const THINKING_LEVELS = ['off', 'low', 'medium', 'high', 'xhigh', 'max'] as const
-
-/** A reasoning effort id accepted in the `thinking` frontmatter key. */
-export type ThinkingLevel = (typeof THINKING_LEVELS)[number]
+export { THINKING_LEVELS, type ThinkingLevel }
 
 /** One agent's frontmatter-derived metadata (the editable surface). */
 export interface AgentMeta {
@@ -118,18 +115,13 @@ const FRONTMATTER_FENCE = '---'
 export const KEY_LINE = /^([A-Za-z_][A-Za-z0-9_]*)\s*:\s*(.*)$/
 
 /** Strip one pair of matching surrounding quotes, if present. */
-function stripQuotes(value: string): string {
+export function stripQuotes(value: string): string {
   if (value.length >= 2) {
     const first = value[0]
     const last = value[value.length - 1]
     if ((first === '"' && last === '"') || (first === "'" && last === "'")) return value.slice(1, -1)
   }
   return value
-}
-
-/** Check a candidate `thinking` value against the THINKING_LEVELS whitelist. */
-function isThinkingLevel(value: string): value is ThinkingLevel {
-  return (THINKING_LEVELS as readonly string[]).includes(value)
 }
 
 /** Find the closing fence line index of a frontmatter starting at line 0. */

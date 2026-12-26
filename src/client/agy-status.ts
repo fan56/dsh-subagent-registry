@@ -64,6 +64,8 @@ export interface AgyHistoryWindow {
 export interface AgySettlementCache {
   /** Remember a settlement; for the same pair the latest one wins. */
   see(sessionId: string, settlement: AgySettlement): void
+  /** O(1) lookup for one remembered settlement. */
+  get(sessionId: string, senderSessionId: string): AgySettlement | undefined
   /** All remembered settlements for a session, in first-seen key order. */
   list(sessionId: string): readonly AgySettlement[]
   /** Forget one session's entries, or all of them when omitted. */
@@ -79,6 +81,9 @@ export function createSettlementCache(): AgySettlementCache {
       let bySender = bySession.get(sessionId)
       if (bySender === undefined) { bySender = new Map(); bySession.set(sessionId, bySender) }
       bySender.set(settlement.senderSessionId, settlement)
+    },
+    get(sessionId, senderSessionId) {
+      return bySession.get(sessionId)?.get(senderSessionId)
     },
     list(sessionId) {
       const bySender = bySession.get(sessionId)

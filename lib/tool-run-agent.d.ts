@@ -31,7 +31,7 @@ import { type ChildComposition } from './host-compat.ts';
 import { type AgentFile, type ThinkingLevel } from './agents-dir.ts';
 import { type VolatileRef } from './ptc/config.ts';
 import { type ResumeMode } from './resume.ts';
-import { type RoundCapController } from './round-cap.ts';
+import { type RoundCapAgent, type RoundCapController, type RoundCapEntry } from './round-cap.ts';
 /**
  * The `disabledAgents` config value in either shape it arrives in: the live
  * volatile reference the loader hands `apply` (hot-swapped on a settings
@@ -60,6 +60,19 @@ export declare function holdForegroundRoundCap(childId: unknown): void;
 export declare function releaseForegroundRoundCap(childId: unknown): void;
 /** Whether subagent/end must preserve this entry for foreground result routing. */
 export declare function isForegroundRoundCapChild(childId: unknown): boolean;
+/** Arm and register a round-cap ledger entry when all ownership predicates hold. */
+export declare function armRoundCapIfNeeded(input: {
+    controller: RoundCapController | undefined;
+    childId: string;
+    parentId: string;
+    parent: unknown;
+    agent?: RoundCapAgent | null;
+    cap: number | null | undefined;
+    grace: number;
+    boundarySeq?: number;
+    registryDispatched: boolean;
+    isWebMounted: (() => boolean) | undefined;
+}): RoundCapEntry | undefined;
 /** Resolve the same frozen cap/grace pair for a fresh, resumed, or ask_agent activation. */
 export declare function roundCapSettingsForAgent(agentName: string, meta: AgentFile['meta'], cfg: Pick<RunAgentConfig, 'agentSwitches' | 'roundCapGrace' | 'resume'>): AgentRoundCapSettings;
 /** Read the TUI's in-process surface marker from the calling agent's scope. */
@@ -71,68 +84,27 @@ export interface RunAgentConfig {
     agentsDir: string;
     provider: string;
     toolName: string;
-    /**
-     * When `use_agent` continues a prior interrupted run of the same agent:
-     * `auto` (default) resumes whenever one exists, `opt-in` only when the
-     * caller passes `resume: true`, `off` never (an explicit `resume: true`
-     * still overrides the deployment default).
-     */
     resume?: ResumeMode;
-    /**
-     * Extra deny names installed on EVERY child, unioned with the mandatory
-     * spawn-tool list (including this plugin's own `toolName`). Children can
-     * never call subagents; this lets a deployment deny additional spawners.
-     */
     leafDenyTools?: readonly string[];
-    /**
-     * The follow-up tool's registered name (`ask_agent` by default), referenced
-     * in the background dispatch's guidance text. Informational only.
-     */
     askToolName?: string;
-    /**
-     * Agent names excluded from the roster (`disabledAgents` config key, the
-     * `/registry-config` command's toggle). A pure configuration filter: a disabled
-     * agent's `<name>.md` stays on disk untouched — it just disappears from the
-     * tool description roster, and an execute-time re-check refuses to run it
-     * even when the model names it directly.
-     */
     disabledAgents?: DisabledAgentsInput;
-    /** Live per-agent inline overrides; omitted fields follow composed runtime defaults. */
     agentSwitches?: AgentSwitchesInput;
-    /** Live grace period paired with each resolved per-activation round cap. */
     roundCapGrace?: RoundCapGraceInput;
-    /** T5a host adapter; absent keeps direct/legacy tool tests unchanged. */
     roundCapController?: RoundCapController;
-    /** Effect-owned web-mount predicate read at dispatch time. */
     isWebMounted?: () => boolean;
-    /**
-     * Experimental built-in `agy` member wiring. Absent means the built-in is
-     * never visible (the default); `enabled` is a volatile live value, so a flip
-     * registers/unregisters the provider without remounting the plugin, while the
-     * resolver cache is filled asynchronously at inject time. The host manager
-     * resolves `cwd`; this seam only decides visibility.
-     */
     agy?: {
         enabled: boolean;
         resolveExecutable: (name: string) => string | undefined;
     };
-    /**
-     * Default ACP model family for the built-in agy member (`agyModel` config key,
-     * volatile). Empty/undefined means agy's own default; a per-call `agyModel`
-     * argument on `use_agent` overrides this value.
-     */
     agyModel?: string;
-    /** Default dispatch mode when an agy call omits `background`; default true. */
     agyBackground?: boolean | VolatileRef<boolean>;
-    /** Default agy thinking tier; empty/undefined leaves agy's default unchanged. */
     agyThinking?: string | VolatileRef<string>;
-    /** Foreground agy task deadline in milliseconds. */
     agyTimeoutMs?: number | VolatileRef<number>;
-    /** Background agy task deadline in milliseconds. */
     agyBackgroundTimeoutMs?: number | VolatileRef<number>;
-    /** UI language for the built-in member's localized roster line. */
     language?: Language;
 }
+/** Check whether a user-owned `<name>.md` file exists (valid or broken) without scanning the dir. */
+export declare function hasAgentFile(dir: string, name: string): boolean;
 /** Inputs of the built-in member visibility check (pure, injected seams). */
 export interface AgyRoutingInput {
     enabled: boolean;
@@ -150,32 +122,9 @@ export interface AgyRoutingInput {
 export declare function builtinAgyIgnoringToggle(dir: string, input: AgyRoutingInput): BuiltinAgyDefinition | undefined;
 /** Resolve the built-in agy definition visible in the roster (toggle applied). */
 export declare function visibleBuiltinAgy(dir: string, input: AgyRoutingInput): BuiltinAgyDefinition | undefined;
-/**
- * Every known agent-spawning tool name in the dsh base distribution, PLUS this
- * plugin's own configurable `use_agent` tool name (registered separately
- * through `RunAgentConfig.toolName`). Every child gets all of these denied:
- * subagents cannot call subagents. `dsh-tool-workflow` fans work out across
- * many subagents and `dsh-tool-ralph` starts a fresh child every round, so
- * both are agent-spawning even though they are not `subagent`-named.
- * `send_message`/`interrupt_agent`/`list_agents` only address already-running
- * children, so they stay visible.
- */
+/** Built-in `agy` definition and roster formatting for `use_agent`. */
 export declare const SPAWN_TOOL_NAMES: readonly ["subagent", "subagent_fork", "subagent_codex", "subagent_claude_code", "workflow", "ralph"];
-/**
- * The deny list installed on EVERY child, at fresh dispatch and again at
- * resume: the mandatory spawn-tool names unioned with this plugin's own
- * `toolName` and the caller's `leafDenyTools` (so a customized tool name or a
- * deployment-specific spawner is always covered). Duplicates are collapsed.
- *
- * `hostKnown` is the host's currently-registered global tool names (see
- * `resolveHostToolNames`); when provided, the union is intersected with it.
- * The stock spawn-tool names are a static enumeration over a distribution
- * whose composition moves — dsh 0.1.7-rc.1 stopped registering
- * `dsh-tool-ralph` while its `tools.restrict()` became fail-fast on unknown
- * names, so passing a stale name verbatim aborts the whole spawn. The
- * mandatory union is what we WANT denied; the intersection is what the host
- * will accept without a fail-fast restriction error.
- */
+/** Intersect mandatory spawn names + toolName + leafDenyTools with host-registered names. */
 export declare function leafDenyList(toolName: string, leafDenyTools?: readonly string[], hostKnown?: ReadonlySet<string>): readonly string[];
 /**
  * The names the host would accept in a `tools.restrict()` filter for the
@@ -191,6 +140,8 @@ export declare function resolveHostToolNames(ctx: Context, scope?: ScopeKey): Re
 export declare function missingSpawnTools(hostKnown?: ReadonlySet<string>): readonly string[];
 /** Stable diagnostic text for the mandatory names the host cannot deny. */
 export declare function spawnToolWarningMessage(missing: readonly string[]): string;
+/** Emit a diagnostic through the host logger when present, else console.warn. */
+export declare function warnWithLogger(ctx: Context, message: string): void;
 /**
  * Warn whenever the host-known intersection drops a mandatory spawn tool.
  * Silently losing a name would let a child keep a spawner the plugin promised
@@ -234,7 +185,6 @@ export declare function splitModel(model: string): {
 export interface BuildStartRequestInput {
     agentName: string;
     prompt: string;
-    /** The delegating agent; only its delegation depth is read. */
     parent: {
         options: {
             subagentDepth?: number;
@@ -245,42 +195,16 @@ export interface BuildStartRequestInput {
             };
         };
     };
-    /** The agent file body, passed through verbatim as the child's persona. */
     persona: string;
-    /** @deprecated Inert compatibility field: parsed from frontmatter, no longer read (subagents cannot spawn subagents). */
+    /** @deprecated Inert compatibility field (subagents cannot spawn subagents). */
     deep: number;
-    /** This plugin's registered tool name (always denied on children). */
     toolName: string;
-    /** Optional extra deny names, unioned with the mandatory spawn-tool list. */
     leafDenyTools?: readonly string[];
-    /**
-     * The host's registered global tool names (`resolveHostToolNames`), used to
-     * intersect the deny list — see `leafDenyList`.
-     */
     hostKnownTools?: ReadonlySet<string>;
-    /** Optional dsh `provider/model` route from the agent frontmatter. */
     model?: string;
-    /** Optional display name used as the running child's display label (falls back to agentName). */
     displayName?: string;
-    /**
-     * Optional frontmatter `thinking` level of the agent, projected verbatim
-     * into `SubagentStartRequest.agentOptions.reasoningEffort` — the host's
-     * native carrier (requires the provider's `agentOptions` capability, which
-     * the in-process `spawn` provider declares; the start service rejects
-     * loudly on a provider without it instead of dropping the value).
-     */
     thinking?: ThinkingLevel;
 }
-/**
- * Build the one-shot subagent start request for one custom agent.
- *
- * Every child gets a `toolFilter` deny list that removes every agent-spawning
- * tool from its registry (the in-process driver applies it as a scoped
- * `tools.restrict()` in the creation window, so the tools vanish from the
- * prompt AND refuse to execute). The child keeps its full non-spawn tool set.
- * `deep` is an inert compatibility field: it no longer produces a `maxDepth`
- * or any nested spawn capability — subagents cannot call subagents.
- */
 export declare function buildStartRequest(input: BuildStartRequestInput): Omit<SubagentStartRequest, 'signal'> & ChildComposition;
 /** Per-dispatch ACP fields forwarded verbatim to the external provider. */
 export interface ExternalActivationFields {

@@ -176,6 +176,7 @@ export async function runProgram(deps: CodemodeDeps, args: {
   const linked = new AbortController()
   const onAbort = (): void => linked.abort()
   exec.signal.addEventListener('abort', onAbort, { once: true })
+  if (exec.signal.aborted) onAbort()
 
   const collectors: RunCollectors = { jevCalls: [], storeWrites: 0 }
   const session = exec.agent?.session

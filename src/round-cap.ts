@@ -9,6 +9,8 @@
  * @module dsh-subagent-registry/round-cap
  */
 
+import { isRecord } from './shared.ts'
+
 /** The only agent state needed to choose steer versus followup. */
 export interface RoundCapAgent {
   readonly status?: string
@@ -57,10 +59,6 @@ function nonNegativeInteger(value: number | undefined, fallback: number): number
   return typeof value === 'number' && Number.isInteger(value) && value >= 0 ? value : fallback
 }
 
-function normalizeGrace(value: number | undefined): number {
-  return nonNegativeInteger(value, 0)
-}
-
 /** Bounded in-memory ownership ledger. Ended entries remain queryable until removal. */
 export class RoundCapLedger {
   readonly maxEntries: number
@@ -92,7 +90,7 @@ export class RoundCapLedger {
       ...(input.parentId === undefined ? {} : { parentId: input.parentId }),
       agent: input.agent ?? null,
       cap: input.cap,
-      grace: normalizeGrace(input.grace),
+      grace: nonNegativeInteger(input.grace, 0),
       boundarySeq,
       count: 0,
       injected: false,
@@ -156,9 +154,13 @@ export class RoundCapLedger {
 
   #evictOverflow(): void {
     while (this.#entries.size > this.maxEntries) {
-      const values = [...this.#entries.values()]
-      const victim = values.find(entry => entry.ended) ?? values[0]
-      this.#entries.delete(victim.childId)
+      let victim: RoundCapEntry | undefined
+      let first: RoundCapEntry | undefined
+      for (const entry of this.#entries.values()) {
+        if (first === undefined) first = entry
+        if (entry.ended) { victim = entry; break }
+      }
+      this.#entries.delete((victim ?? first!).childId)
     }
   }
 }
@@ -218,10 +220,6 @@ export interface RoundCapSessionEvent {
   readonly type?: unknown
   readonly seq?: unknown
   readonly data?: unknown
-}
-
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return value !== null && typeof value === 'object' && !Array.isArray(value)
 }
 
 /**

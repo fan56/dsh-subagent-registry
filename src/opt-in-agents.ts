@@ -70,9 +70,11 @@ export function installOptInAgent(
   language: Language = 'zh',
 ): OptInInstallResult {
   const sourcePath = optInTemplatePath(id, language)
+  let bytes: Buffer
   let name: string
   try {
-    const parsed = parseAgentMarkdown(readFileSync(sourcePath, 'utf8'), sourcePath)
+    bytes = readFileSync(sourcePath)
+    const parsed = parseAgentMarkdown(bytes.toString('utf8'), sourcePath)
     if (!parsed.ok) {
       return { kind: 'error', path: sourcePath, message: parsed.error }
     }
@@ -86,7 +88,7 @@ export function installOptInAgent(
   }
   try {
     mkdirSync(targetDir, { recursive: true })
-    writeFileSync(targetPath, readFileSync(sourcePath))
+    writeFileSync(targetPath, bytes)
     return { kind: 'installed', path: targetPath }
   } catch (error) {
     return { kind: 'error', path: targetPath, message: error instanceof Error ? error.message : String(error) }

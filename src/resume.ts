@@ -1,13 +1,12 @@
 /** Foreground recall, with managed fresh dispatch and a scoped cold-resume driver. */
 
 import type { Context } from '@deepseek-ai/cordis'
-import { createUserMessage } from '@deepseek-ai/dsh-llm'
 import type { ContentBlock } from '@deepseek-ai/dsh-llm'
 import { foldConsumedWork } from '@deepseek-ai/dsh-agent'
 import type { Agent, AgentOptions, ResumeAgentOptions } from '@deepseek-ai/dsh-agent'
 import type { SessionEvent, SessionId } from '@deepseek-ai/dsh-session'
 import type { ToolRestriction } from '@deepseek-ai/dsh-tools'
-import { listDirectChildren, type DirectChildEntry } from './host-compat.ts'
+import { createRegistryNoticeMessage, listDirectChildren, type DirectChildEntry } from './host-compat.ts'
 import { assertTopLevelCaller } from './caller-guard.ts'
 import { wasRoundCapped, type RoundCapController } from './round-cap.ts'
 import {
@@ -467,14 +466,7 @@ async function driveLegacyResume(input: ResumeDriveInput): Promise<ResumedRunRes
     const boundary = child.session.seq
     input.onResumed?.(child, boundary)
     if (!flags.cancelled) {
-      child.followup(createUserMessage({
-        content: [{ type: 'text', text: input.continuationPrompt }],
-        source: {
-          kind: 'dsh-subagent-registry',
-          form: 'notice',
-          summary: input.noticeSummary.slice(0, 120),
-        },
-      }))
+      child.followup(createRegistryNoticeMessage(input.continuationPrompt, input.noticeSummary.slice(0, 120)))
       // Inbox listeners may cancel synchronously before followup wakes its driver.
       if (signal.aborted) onAbort()
       await child.whenIdle()

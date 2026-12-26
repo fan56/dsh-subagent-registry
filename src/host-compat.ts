@@ -45,30 +45,7 @@ export interface LegacySubagents {
 
 export const legacySubagents = (ctx: Context): LegacySubagents => ctx.subagents as unknown as LegacySubagents
 
-// ---------------------------------------------------------------------------
-// The 0.2.2-rc.2 child surface
-// ---------------------------------------------------------------------------
-//
-// The 0.2.2-rc.2 wave reshaped the child seams; every reshape keeps a
-// cross-generation reading here:
-//   1. `SubagentActivationSpec` flattened: the nested `request` object now
-//      rides the spec itself (the spec extends
-//      `Omit<SubagentStartRequest, 'label' | 'signal'>`).
-//   2. `SubagentRuntime.listChildren(parentId)` is gone. The direct-child read
-//      becomes `listDescendants(parentId)` cut to the `depth === 1` rows: the
-//      stable pre-order keeps the parent catalog's event order at depth 1, so
-//      the pickers' "last match wins" semantics survive unchanged.
-//   3. `ResumeAgentOptions.parentAgent` was removed — agent ownership now
-//      follows the calling context. A carried `parentAgent` key is inert on
-//      rc.2 while pre-rc.2 lines REQUIRE it.
-//
-// `waitForTreeWork` is the runtime probe for the whole wave: it first exists
-// in 0.2.2-rc.2 (rc.1 still carried waitForChildren/listChildren and the
-// nested spec), and the reshapes shipped together in that release. The probe
-// is structural only — it selects the flattened spec and catalog read, never
-// a descendant join (this plugin does not support nested subagents).
-
-/** Whether the host's subagents service speaks the 0.2.2-rc.2 child surface. */
+/** Whether the host's subagents service speaks the 0.2.2-rc.2 flattened/listDescendants surface. */
 export function rc2ChildSurface(ctx: Context): boolean {
   return typeof (ctx.subagents as unknown as { waitForTreeWork?: unknown }).waitForTreeWork === 'function'
 }
@@ -96,20 +73,7 @@ export async function listDirectChildren(ctx: Context, parentId: SessionId, sign
   return rows.filter((row): row is typeof row & { kind: 'child'; depth: 1 } => row.kind === 'child' && row.depth === 1)
 }
 
-// ---------------------------------------------------------------------------
-// Out-of-band child composition (activation hosts)
-// ---------------------------------------------------------------------------
-//
-// The 0.2.0 line carries a fresh child's `persona` and `toolFilter` inline in
-// the start request; the 0.2.1 line removed both fields from
-// `SubagentStartRequest` (composition moved to host agent presets). This
-// plugin keeps its markdown-file semantics without presets: each fresh
-// dispatch reserves the child's durable id and parks its composition here,
-// and `installChildCompositionListener` installs it on the child's own agent
-// scope at the `subagent/start` edge — the same window the host itself uses
-// (`applyChildOverrides` runs during creation setup, before the first prompt
-// is queued), so the persona shadows the deployment persona for that child
-// alone and the tool restriction lands before the first prompt assembly.
+/** Out-of-band child composition installed at `subagent/start` on activation hosts. */
 
 /** A fresh custom-agent child's persona and optional tool scoping. */
 export interface ChildComposition {
@@ -222,8 +186,17 @@ export interface RoundCapRuntime {
   install(): () => void
 }
 
-interface LiveSessionLike {
+export interface LiveSessionLike {
+  readonly seq?: number
   snapshotEvents?(fromSeq?: number): readonly RoundCapSessionEvent[]
+}
+
+/** Build a registry-authored notice UserMessage shared across steer/followup/send. */
+export function createRegistryNoticeMessage(text: string, summary: string) {
+  return createUserMessage({
+    content: [{ type: 'text', text }],
+    source: { kind: 'dsh-subagent-registry', form: 'notice', summary },
+  })
 }
 
 function liveAgent(ctx: Context, childId: string): Agent | undefined {
@@ -236,7 +209,7 @@ function liveAgent(ctx: Context, childId: string): Agent | undefined {
   }
 }
 
-function liveSession(ctx: Context, childId: string): LiveSessionLike | undefined {
+export function liveSession(ctx: Context, childId: string): LiveSessionLike | undefined {
   const get = (ctx as unknown as { get?: (name: string) => unknown }).get
   if (typeof get !== 'function') return undefined
   try {
@@ -262,18 +235,12 @@ export function createRoundCapRuntime(ctx: Context, options: RoundCapRuntimeOpti
     steer: (entry, reminder) => {
       const agent = currentAgent(entry)
       if (agent === undefined) return
-      agent.steer(createUserMessage({
-        content: [{ type: 'text', text: reminder }],
-        source: { kind: 'dsh-subagent-registry', form: 'notice', summary: 'Round cap reached; return partial results.' },
-      }))
+      agent.steer(createRegistryNoticeMessage(reminder, 'Round cap reached; return partial results.'))
     },
     followup: (entry, reminder) => {
       const agent = currentAgent(entry)
       if (agent === undefined) return
-      agent.followup(createUserMessage({
-        content: [{ type: 'text', text: reminder }],
-        source: { kind: 'dsh-subagent-registry', form: 'notice', summary: 'Round cap reached; return partial results.' },
-      }))
+      agent.followup(createRegistryNoticeMessage(reminder, 'Round cap reached; return partial results.'))
     },
     cancel: (entry, cause) => {
       const agent = currentAgent(entry)
@@ -322,7 +289,7 @@ export function createRoundCapRuntime(ctx: Context, options: RoundCapRuntimeOpti
         }),
       ]
       const poll = (): void => {
-        if (disposed) return
+        if (disposed || controller.ledger.size === 0) return
         for (const entry of controller.ledger.snapshot()) {
           if (entry.ended) continue
           const session = liveSession(ctx, entry.childId)
@@ -341,17 +308,17 @@ export function createRoundCapRuntime(ctx: Context, options: RoundCapRuntimeOpti
         }
       }
       const pollIntervalMs = options.pollIntervalMs ?? 5000
+      const clear = options.clearInterval ?? ((handle: unknown) => globalThis.clearInterval(handle as ReturnType<typeof setInterval>))
       let timer: unknown
       if (pollIntervalMs > 0) {
         const schedule = options.setInterval ?? ((callback: () => void, delayMs: number) => globalThis.setInterval(callback, delayMs))
-        const clear = options.clearInterval ?? ((handle: unknown) => globalThis.clearInterval(handle as ReturnType<typeof setInterval>))
         timer = schedule(poll, pollIntervalMs)
       }
       return () => {
         if (disposed) return
         disposed = true
         for (const release of releases) release()
-        if (timer !== undefined) (options.clearInterval ?? ((handle: unknown) => globalThis.clearInterval(handle as ReturnType<typeof setInterval>)))(timer)
+        if (timer !== undefined) clear(timer)
         controller.ledger.clear()
       }
     },

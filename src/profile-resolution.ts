@@ -23,7 +23,8 @@
 
 import { existsSync, readFileSync } from 'node:fs'
 import { dirname, join, resolve } from 'node:path'
-import { dshHome, THINKING_LEVELS } from './agents-dir.ts'
+import { dshHome } from './agents-dir.ts'
+import { isRecord, isThinkingLevel } from './shared.ts'
 
 /** The workspace pin file name — same convention as dsh-tui-pi (`.nvmrc` style). */
 export const PROFILE_PIN_FILE = '.dsh-profile'
@@ -89,20 +90,10 @@ export function readModelProfilesDoc(): unknown | null {
   }
 }
 
-/** Narrow a non-null, non-array object value. */
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return value !== null && typeof value === 'object' && !Array.isArray(value)
-}
-
 /** A recorded override survives only as a non-empty string. */
 function stringField(record: Record<string, unknown>, key: string): string | undefined {
   const value = record[key]
   return typeof value === 'string' && value !== '' ? value : undefined
-}
-
-/** Only THINKING_LEVELS values are valid reasoning efforts. */
-function isThinkingLevel(value: string): boolean {
-  return (THINKING_LEVELS as readonly string[]).includes(value)
 }
 
 /** The baseline fallback: non-empty base values only, nulls omitted. */

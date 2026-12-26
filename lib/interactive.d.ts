@@ -31,7 +31,7 @@ import type { ContentBlock } from '@deepseek-ai/dsh-llm';
 import type { SessionId } from '@deepseek-ai/dsh-session';
 import { type ChildListEntry, type MinimalSessionEvent } from './resume.ts';
 import { type AgentSwitchesInput, type DisabledAgentsInput, type RoundCapGraceInput } from './tool-run-agent.ts';
-import { type RoundCapController } from './round-cap.ts';
+import type { RoundCapController } from './round-cap.ts';
 import type { Language } from './preset-contract.ts';
 /**
  * Resolve the dispatch mode for one `use_agent` call: an explicit tool

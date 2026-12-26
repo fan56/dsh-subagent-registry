@@ -19,9 +19,10 @@
  * @module usage
  */
 
-import { appendFile, mkdir, readFile, rename, writeFile } from 'node:fs/promises'
+import { appendFile, mkdir, readFile, rename, stat, unlink, writeFile } from 'node:fs/promises'
 import { randomUUID } from 'node:crypto'
 import { join } from 'node:path'
+import { createSerialQueue } from '../shared.ts'
 
 /** The usage sink file name inside the plugin's storage directory. */
 export const USAGE_FILE_NAME = 'usage.jsonl'
@@ -81,20 +82,27 @@ export function createUsageLog(logDir: string): UsageLog {
 
   // Serialized so the compaction rewrite cannot interleave with an append.
   // Per-log, so two logs never block each other.
-  let queue: Promise<unknown> = Promise.resolve()
-
-  function enqueue<T>(op: () => Promise<T>): Promise<T> {
-    const run = queue.then(op, op)
-    queue = run.catch(() => undefined)
-    return run
-  }
+  const enqueue = createSerialQueue()
+  let dirReady = false
 
   /** All write failures die HERE — never upstream. */
   async function appendLine(line: string): Promise<void> {
     await enqueue(async () => {
       try {
-        await mkdir(logDir, { recursive: true })
-        await appendFile(file, `${line}\n`, 'utf8')
+        if (!dirReady) {
+          await mkdir(logDir, { recursive: true })
+          dirReady = true
+        }
+        try {
+          await appendFile(file, `${line}\n`, 'utf8')
+        } catch (error) {
+          if ((error as NodeJS.ErrnoException).code === 'ENOENT') {
+            await mkdir(logDir, { recursive: true })
+            await appendFile(file, `${line}\n`, 'utf8')
+          } else {
+            throw error
+          }
+        }
         await compactIfNeeded(file)
       } catch {
         // fail-open: a broken stats sink must never break the feature
@@ -103,8 +111,15 @@ export function createUsageLog(logDir: string): UsageLog {
   }
 
   // ~512KB cap; keep the most recent quarter when exceeded (headroom for the
-  // next window).
+  // next window). Check stat().size before reading to avoid O(N²) full reads.
   async function compactIfNeeded(target: string): Promise<void> {
+    let fileSize: number
+    try {
+      fileSize = (await stat(target)).size
+    } catch {
+      return
+    }
+    if (fileSize <= COMPACT_LIMIT) return
     let raw: string
     try {
       raw = await readFile(target, 'utf8')
@@ -119,7 +134,7 @@ export function createUsageLog(logDir: string): UsageLog {
       await writeFile(tmp, keep.map((l) => `${l}\n`).join(''), 'utf8')
       await rename(tmp, target)
     } catch {
-      // swallow — the next append retries the compaction
+      await unlink(tmp).catch(() => undefined)
     }
   }
 

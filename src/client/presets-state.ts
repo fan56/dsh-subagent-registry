@@ -3,6 +3,8 @@ import {
   type SwitchPatch, type SwitchSetEffective, type SwitchSetReply,
 } from '../preset-contract.ts'
 import { stringsFor } from './strings.ts'
+import { ExternalStore } from './helpers.ts'
+import { errorMessage } from '../shared.ts'
 import type { ModelCatalog } from '@deepseek-ai/dsh-api-settings-controller/types'
 
 export type DraftMode = 'create' | 'copy' | 'edit' | 'repair'
@@ -214,13 +216,10 @@ export function isDirty(draft?: Draft): boolean {
   return Boolean(request.patch || (draft.mode === 'edit' ? request.body !== undefined : draft.body !== ''))
 }
 
-const caught = (error: unknown): Failure => ({ error: error instanceof Error ? error.message : String(error), code: 'transport' })
+const caught = (error: unknown): Failure => ({ error: errorMessage(error), code: 'transport' })
 
 /** One instance per plugin activation: React mounting/unmounting never owns drafts. */
-export class PresetsController {
-  private snapshot: PresetsSnapshot = { status: 'idle', busy: false, catalogStatus: 'idle', switches: {} }
-  private readonly listeners = new Set<() => void>()
-  private disposed = false
+export class PresetsController extends ExternalStore<PresetsSnapshot> {
   private loading?: Promise<void>
   private catalogLoading?: Promise<void>
   private readonly client: PresetsClient
@@ -228,17 +227,15 @@ export class PresetsController {
   private readonly switchRecords = new Map<string, SwitchRecord>()
   /** One tail promise per agent: same-agent writes serialize, other agents run in parallel. */
   private readonly switchQueues = new Map<string, Promise<void>>()
-  constructor(client: PresetsClient) { this.client = client }
-  getSnapshot = (): PresetsSnapshot => this.snapshot
-  subscribe = (listener: () => void): (() => void) => { this.listeners.add(listener); return () => { this.listeners.delete(listener) } }
-  dispose(): void { this.disposed = true; this.listeners.clear() }
-  private publish(patch: Partial<PresetsSnapshot>): void {
-    if (this.disposed) return
-    this.snapshot = { ...this.snapshot, ...patch }
-    for (const listener of this.listeners) listener()
+  constructor(client: PresetsClient) {
+    super({ status: 'idle', busy: false, catalogStatus: 'idle', switches: {} })
+    this.client = client
   }
-  /** Opening refreshes the roster without replacing an in-progress draft or its revision. */
-  open(): void { void this.load(); void this.loadModels() }
+  /** Opening refreshes the roster without replacing an in-progress draft or reloading a ready catalog. */
+  open(): void {
+    void this.load()
+    if (this.snapshot.catalogStatus !== 'ready') void this.loadModels()
+  }
   load(): Promise<void> {
     if (this.loading) return this.loading
     this.publish({ status: 'loading' })
@@ -289,12 +286,6 @@ export class PresetsController {
     return views
   }
 
-  /** Current switch state for one agent; callers should prefer `getSnapshot().switches[agent]`. */
-  switchView(agent: string): AgentSwitchView {
-    const record = this.switchRecords.get(agent)
-    return switchView(record ?? emptySwitchRecord())
-  }
-
   /**
    * Write one switch patch. `agent` is the panel's map key: a bare agent name
    * addresses the file identity, a `builtin:`-prefixed key addresses the
@@ -310,7 +301,7 @@ export class PresetsController {
     record.pending.push(queued)
     record.failure = undefined
     this.switchRecords.set(agent, record)
-    this.publishSwitches()
+    this.publishSwitches(agent)
 
     const previous = this.switchQueues.get(agent) ?? Promise.resolve()
     const running = previous.then(() => this.performSwitch(agent, queued))
@@ -347,11 +338,18 @@ export class PresetsController {
     finally {
       const index = record.pending.findIndex(item => item === patch)
       if (index >= 0) record.pending.splice(index, 1)
-      this.publishSwitches()
+      this.publishSwitches(key)
     }
   }
 
-  private publishSwitches(): void {
+  private publishSwitches(changedKey?: string): void {
+    if (changedKey !== undefined) {
+      const record = this.switchRecords.get(changedKey)
+      if (record !== undefined) {
+        this.publish({ switches: { ...this.snapshot.switches, [changedKey]: switchView(record) } })
+        return
+      }
+    }
     const views: Record<string, AgentSwitchView> = {}
     for (const [agent, record] of this.switchRecords) views[agent] = switchView(record)
     this.publish({ switches: views })

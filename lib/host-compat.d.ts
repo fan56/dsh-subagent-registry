@@ -4,7 +4,7 @@ import type { Agent } from '@deepseek-ai/dsh-agent';
 import type { SessionId } from '@deepseek-ai/dsh-session';
 import type { SubagentResult, SubagentStartRequest } from '@deepseek-ai/dsh-subagent';
 import type { ToolRestriction } from '@deepseek-ai/dsh-tools';
-import { RoundCapController, type RoundCapEntry, type RoundCapHookCause } from './round-cap.ts';
+import { RoundCapController, type RoundCapEntry, type RoundCapHookCause, type RoundCapSessionEvent } from './round-cap.ts';
 export interface LegacyRun {
     readonly id: SessionId;
     readonly localAgent: Agent | undefined;
@@ -35,7 +35,7 @@ export interface LegacySubagents {
     listChildren?(parentSessionId: SessionId, signal?: AbortSignal): Promise<readonly DirectChildEntry[]>;
 }
 export declare const legacySubagents: (ctx: Context) => LegacySubagents;
-/** Whether the host's subagents service speaks the 0.2.2-rc.2 child surface. */
+/** Whether the host's subagents service speaks the 0.2.2-rc.2 flattened/listDescendants surface. */
 export declare function rc2ChildSurface(ctx: Context): boolean;
 /** Structural minimum of a direct-child catalog row the pickers read. */
 export interface DirectChildEntry {
@@ -50,6 +50,7 @@ export interface DirectChildEntry {
  * carries its `depth`; the pre-order keeps the parent catalog's order).
  */
 export declare function listDirectChildren(ctx: Context, parentId: SessionId, signal?: AbortSignal): Promise<DirectChildEntry[]>;
+/** Out-of-band child composition installed at `subagent/start` on activation hosts. */
 /** A fresh custom-agent child's persona and optional tool scoping. */
 export interface ChildComposition {
     readonly persona: string;
@@ -102,6 +103,23 @@ export interface RoundCapRuntime {
     /** Install root-scope event listeners and the polling fallback. */
     install(): () => void;
 }
+export interface LiveSessionLike {
+    readonly seq?: number;
+    snapshotEvents?(fromSeq?: number): readonly RoundCapSessionEvent[];
+}
+/** Build a registry-authored notice UserMessage shared across steer/followup/send. */
+export declare function createRegistryNoticeMessage(text: string, summary: string): {
+    content: {
+        type: "text";
+        text: string;
+    }[];
+    source: {
+        kind: "dsh-subagent-registry";
+        form: "notice";
+        summary: string;
+    };
+} & Pick<import("@deepseek-ai/dsh-session").UserMessage, "id" | "role">;
+export declare function liveSession(ctx: Context, childId: string): LiveSessionLike | undefined;
 /** Build the IO adapter around T4's pure controller without changing its contract. */
 export declare function createRoundCapRuntime(ctx: Context, options?: RoundCapRuntimeOptions): RoundCapRuntime;
 export {};

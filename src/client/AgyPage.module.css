@@ -38,7 +38,8 @@
 .list { display: flex; flex-direction: column; gap: 12px; }
 .card {
   display: flex;
-  align-items: center;
+  align-items: flex-start;
+  flex-wrap: wrap;
   justify-content: space-between;
   gap: 16px;
   padding: 16px 18px;
@@ -46,6 +47,13 @@
   border-radius: var(--dsw-radius-lg, 12px);
   background: var(--dsw-alias-bg-layer-1);
 }
+.cardMain { flex: 1 1 420px; min-width: 0; }
+.metrics { display: grid; grid-template-columns: repeat(auto-fit, minmax(110px, 1fr)); gap: 12px 20px; margin: 16px 0 0; }
+.metricLabel { color: var(--dsw-alias-label-secondary); font-size: 12px; }
+.metricValue { margin: 3px 0 0; font-size: 13px; overflow-wrap: anywhere; }
+.details { max-height: min(50vh, 480px); overflow: auto; margin-top: 16px; padding: 12px; border: 1px solid var(--dsw-alias-border-l1); border-radius: var(--dsw-radius-md); white-space: pre-wrap; overflow-wrap: anywhere; }
+.detailFirst { margin: 0; }
+.detailLine { margin: 8px 0 0; }
 .identity { display: flex; align-items: center; gap: 12px; min-width: 0; }
 .avatar {
   flex: none;

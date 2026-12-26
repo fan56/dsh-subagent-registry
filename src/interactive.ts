@@ -35,7 +35,7 @@ import { SubagentError, finalAssistantOutput } from '@deepseek-ai/dsh-subagent'
 import { defineTool } from '@deepseek-ai/dsh-tools'
 import type { JsonValue } from '@deepseek-ai/dsh-util-values'
 import { listAgentFiles, type AgentFile } from './agents-dir.ts'
-import { listDirectChildren } from './host-compat.ts'
+import { listDirectChildren, liveSession } from './host-compat.ts'
 import {
   accountingTurnEnd,
   readStoredEvents,
@@ -44,12 +44,12 @@ import {
   type MinimalSessionEvent,
 } from './resume.ts'
 import {
+  armRoundCapIfNeeded,
   isAgentDisabled,
   loadAgent,
   stopReasonError,
   textOf,
   builtinAgyIgnoringToggle,
-  isTuiSurfaceAgent,
   roundCapSettingsForAgent,
   type AgentRoundCapSettings,
   type AgentSwitchesInput,
@@ -57,7 +57,7 @@ import {
   type RoundCapGraceInput,
 } from './tool-run-agent.ts'
 import { isRegistryChild } from './caller-guard.ts'
-import { shouldArm, type RoundCapController, type RoundCapEntry } from './round-cap.ts'
+import type { RoundCapController } from './round-cap.ts'
 import { BUILTIN_AGY_ID } from './builtin-agy.ts'
 import { ACP_CODES, acpErrorText, classifyAcpError } from './acp/errors.ts'
 import type { Language } from './preset-contract.ts'
@@ -76,9 +76,7 @@ export function decideBackgroundMode(
   explicit: boolean | undefined,
   frontmatter: boolean | undefined,
 ): boolean {
-  if (explicit !== undefined) return explicit
-  if (frontmatter !== undefined) return frontmatter
-  return false
+  return explicit ?? frontmatter ?? false
 }
 
 // ---------------------------------------------------------------------------
@@ -138,10 +136,7 @@ export interface LiveSessionLike {
  * context (tests, exotic deployments) may omit it.
  */
 export function getLiveSession(ctx: Context, childId: SessionId): LiveSessionLike | undefined {
-  const sessions = (ctx as unknown as { get(name: string): unknown }).get('sessions') as
-    | { get(id: SessionId): LiveSessionLike | undefined }
-    | undefined
-  return sessions?.get(childId) ?? undefined
+  return liveSession(ctx, childId) as LiveSessionLike | undefined
 }
 
 /**
@@ -202,48 +197,62 @@ function sleep(ms: number, signal: AbortSignal): Promise<void> {
   })
 }
 
-/** Reconstruct inbox claims to identify the turn that consumed this exact delivery. */
-function messageReply(events: readonly MinimalSessionEvent[], messageId: unknown, boundary: number): ChildReply | undefined {
-  const inbox: Record<'next-turn' | 'next-step', { id: unknown }[]> = { 'next-turn': [], 'next-step': [] }
-  let open: number | undefined
-  let consumedTurn: number | undefined
-  let consumedAt = 0
-  let canceled = false
-  const log = events as unknown as readonly SessionEvent[]
-  for (let i = 0; i < log.length; i++) {
-    const event = log[i]
-    if (event.type === 'turn/start') open = event.data.turn
+/** Incremental inbox-claim state for matching one specific messageId without re-scanning from 0. */
+interface MessageReplyCursor {
+  cursor: number
+  messageId: unknown
+  readonly inbox: Record<'next-turn' | 'next-step', { id: unknown }[]>
+  open: number | undefined
+  consumedTurn: number | undefined
+  consumedAt: number
+  canceled: boolean
+  readonly acc: SessionEvent[]
+  corrupt: boolean
+}
+
+function advanceMessageReply(state: MessageReplyCursor, chunk: readonly MinimalSessionEvent[], boundary: number): ChildReply | undefined {
+  const incoming = chunk as unknown as readonly SessionEvent[]
+  for (let offset = 0; offset < incoming.length; offset++) {
+    const i = state.acc.length
+    const event = incoming[offset]
+    state.acc.push(event)
+    if (state.corrupt) continue
+    if (event.type === 'turn/start') state.open = event.data.turn
     if (event.type === 'agent/inbox/spliced') {
       const { target, start, removedCount = 0, inserted, outcome } = event.data
-      const queue = inbox[target]
-      if (!queue || start < 0 || start > queue.length || start + removedCount > queue.length) return undefined
+      const queue = state.inbox[target]
+      if (!queue || start < 0 || start > queue.length || start + removedCount > queue.length) {
+        state.corrupt = true
+        return undefined
+      }
       const removed = queue.splice(start, removedCount, ...inserted)
-      if (inserted.some((message) => message.id === messageId)) canceled = false
-      if (removed.some((message) => message.id === messageId)) {
+      if (inserted.some((message) => message.id === state.messageId)) state.canceled = false
+      if (removed.some((message) => message.id === state.messageId)) {
         if (outcome === 'canceled') {
-          canceled = inserted.length === 0
+          state.canceled = inserted.length === 0
           // replace() inserts a successor; GUI steering can reinsert the same id later.
-          if (inserted.length > 0) messageId = inserted[0].id
+          if (inserted.length > 0) state.messageId = inserted[0].id
         } else {
-          canceled = false
-          consumedTurn = open
-          consumedAt = i
+          state.canceled = false
+          state.consumedTurn = state.open
+          state.consumedAt = i
         }
       }
     }
-    if (event.type === 'user/message' && event.data.id === messageId) {
-      consumedTurn = open
-      consumedAt = i
+    if (event.type === 'user/message' && event.data.id === state.messageId) {
+      state.consumedTurn = state.open
+      state.consumedAt = i
     }
     if (event.type === 'turn/end') {
-      if (consumedTurn === event.data.turn && i >= boundary) return {
-        output: finalAssistantOutput(log.slice(consumedAt, i + 1)) ?? [],
+      if (state.consumedTurn === event.data.turn && i >= boundary) return {
+        output: finalAssistantOutput(state.acc.slice(state.consumedAt, i + 1)) ?? [],
         stopReason: toStopReason(event.data.reason.kind),
       }
-      if (open === event.data.turn) open = undefined
+      if (state.open === event.data.turn) state.open = undefined
     }
   }
-  return canceled ? { output: [], stopReason: 'aborted' } : undefined
+  state.cursor += incoming.length
+  return state.canceled && !state.corrupt ? { output: [], stopReason: 'aborted' } : undefined
 }
 
 /**
@@ -267,20 +276,34 @@ export async function waitForChildReply(input: {
 }): Promise<ChildReply | undefined> {
   const pollMs = input.pollMs ?? 300
   const deadline = input.timeoutMs !== undefined ? Date.now() + input.timeoutMs : undefined
+  const state: MessageReplyCursor | undefined = input.messageId === undefined ? undefined : {
+    cursor: 0,
+    messageId: input.messageId,
+    inbox: { 'next-turn': [], 'next-step': [] },
+    open: undefined,
+    consumedTurn: undefined,
+    consumedAt: 0,
+    canceled: false,
+    acc: [],
+    corrupt: false,
+  }
   while (true) {
     input.signal.throwIfAborted()
-    const events = await readEventsAfter(input.ctx, input.childId,
-      input.messageId === undefined ? input.boundary : 0, input.signal)
-    if (input.messageId !== undefined) {
-      const reply = messageReply(events, input.messageId, input.boundary)
-      if (reply !== undefined) return reply
-    }
-    const end = input.messageId === undefined ? accountingTurnEnd(events) : undefined
-    if (end !== undefined) {
-      const kind = (end.data as { reason?: { kind?: unknown } } | undefined)?.reason?.kind
-      return {
-        output: finalAssistantOutput(events as unknown as readonly SessionEvent[]) ?? [],
-        stopReason: toStopReason(typeof kind === 'string' ? kind : undefined),
+    if (state !== undefined) {
+      const chunk = await readEventsAfter(input.ctx, input.childId, state.cursor, input.signal)
+      if (chunk.length > 0 || state.canceled) {
+        const reply = advanceMessageReply(state, chunk, input.boundary)
+        if (reply !== undefined) return reply
+      }
+    } else {
+      const events = await readEventsAfter(input.ctx, input.childId, input.boundary, input.signal)
+      const end = accountingTurnEnd(events)
+      if (end !== undefined) {
+        const kind = (end.data as { reason?: { kind?: unknown } } | undefined)?.reason?.kind
+        return {
+          output: finalAssistantOutput(events as unknown as readonly SessionEvent[]) ?? [],
+          stopReason: toStopReason(typeof kind === 'string' ? kind : undefined),
+        }
       }
     }
     if (deadline !== undefined && Date.now() >= deadline) return undefined
@@ -346,12 +369,15 @@ export function askAgentTool(ctx: Context, cfg: AskAgentConfig) {
     childId: SessionId,
     parentId: SessionId,
     signal: AbortSignal,
+    cachedEntries?: readonly ChildListEntry[],
   ): Promise<AgentFile | undefined> => {
-    let entries: readonly ChildListEntry[]
-    try {
-      entries = await listDirectChildren(ctx, parentId, signal)
-    } catch {
-      return undefined
+    let entries = cachedEntries
+    if (entries === undefined) {
+      try {
+        entries = await listDirectChildren(ctx, parentId, signal)
+      } catch {
+        return undefined
+      }
     }
     const row = entries.find(entry => String(entry.id) === String(childId) && entry.mode === 'continuable')
     if (row?.label === undefined) return undefined
@@ -424,16 +450,16 @@ export function askAgentTool(ctx: Context, cfg: AskAgentConfig) {
 
       let childId: SessionId
       let targetAgent: AgentFile | undefined
+      let cachedEntries: readonly ChildListEntry[] | undefined
       if (hasId) {
         childId = (args.agent_id as string) as unknown as SessionId
-        let entries: readonly ChildListEntry[] | undefined
         try {
-          entries = await listDirectChildren(ctx, parent.id, exec.signal)
+          cachedEntries = await listDirectChildren(ctx, parent.id, exec.signal)
         } catch {
           // Catalog observation is best-effort here. If it is unavailable, keep
           // the original delivery path and let the host report target errors.
         }
-        if (entries?.some((entry) => String(entry.id) === String(childId) && entry.mode === 'external')) {
+        if (cachedEntries?.some((entry) => String(entry.id) === String(childId) && entry.mode === 'external')) {
           throw new Error(
             `${cfg.toolName}: subagent "${String(childId)}" is an external task; it cannot receive follow-ups. ` +
             `Wait for its settlement notice.`,
@@ -478,31 +504,23 @@ export function askAgentTool(ctx: Context, cfg: AskAgentConfig) {
       const controller = cfg.roundCapController
       const previous = controller?.ledger.get(childId)
       if (targetAgent === undefined && controller !== undefined) {
-        targetAgent = await findAgentForChild(childId, parent.id, exec.signal)
+        targetAgent = await findAgentForChild(childId, parent.id, exec.signal, cachedEntries)
       }
       const capSettings: AgentRoundCapSettings | undefined = targetAgent === undefined
         ? (previous === undefined ? undefined : { cap: previous.cap, grace: previous.grace })
         : roundCapSettingsForAgent(targetAgent.meta.name, targetAgent.meta, cfg)
-      const arm = controller !== undefined
-        && capSettings !== undefined
-        && capSettings.cap !== null
-        && boundary !== undefined
-        && shouldArm({
-          registryDispatched: isRegistryChild(childId),
-          webMounted: cfg.isWebMounted?.() === true,
-          callerIsTui: isTuiSurfaceAgent(parent),
-        })
-      let activationEntry: RoundCapEntry | undefined
-      if (arm && controller !== undefined && capSettings !== undefined && capSettings.cap !== null) {
-        activationEntry = controller.register({
-          childId,
-          parentId: parent.id,
-          agent: ctx.agents?.get?.(childId) ?? previous?.agent ?? null,
-          cap: capSettings.cap,
-          grace: capSettings.grace,
-          boundarySeq: boundary,
-        })
-      }
+      const activationEntry = boundary === undefined ? undefined : armRoundCapIfNeeded({
+        controller,
+        childId,
+        parentId: parent.id,
+        parent,
+        agent: ctx.agents?.get?.(childId) ?? previous?.agent ?? null,
+        cap: capSettings?.cap,
+        grace: capSettings?.grace ?? 0,
+        boundarySeq: boundary,
+        registryDispatched: isRegistryChild(childId),
+        isWebMounted: cfg.isWebMounted,
+      })
       let messageId: unknown
       try {
         messageId = await ctx.subagents.sendMessage(

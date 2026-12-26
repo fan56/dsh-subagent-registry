@@ -17,33 +17,12 @@ import {
 import type { SubprocessHandle, SubprocessSpawnSpec } from '@deepseek-ai/dsh-subprocess'
 import { assertTopLevelCaller } from '../caller-guard.ts'
 import { ACP_CODES, classifyAcpError } from './errors.ts'
-import { startAgyRun, type AgyPermissionPolicy, type AgyRunDeps, type AgyRunSpec } from './run.ts'
+import { startAgyRun, type AgyRunDeps, type AgyRunSpec } from './run.ts'
+import { errorMessage } from '../shared.ts'
 
-export interface AgyAcpProviderOptions {
-  /** Executable and arguments (defaults: `agy`, `['acp']`). */
-  command?: string
-  args?: readonly string[]
+export interface AgyAcpProviderOptions extends Omit<AgyRunSpec, 'cwd' | 'background'> {
   /** Concurrency cap for agy's database; default 1. Over-cap calls fail, never queue. */
   maxConcurrent?: number
-  /** `agyPermission`; default `reject`. */
-  permission?: AgyPermissionPolicy
-  handshakeTimeoutMs?: number
-  /** `agyTimeoutMs`; foreground task deadline. */
-  agyTimeoutMs?: number
-  /** `agyBackgroundTimeoutMs`; background task deadline. */
-  agyBackgroundTimeoutMs?: number
-  /** Legacy task-deadline fallback for callers that have not adopted the split keys. */
-  timeoutMs?: number
-  eofGraceMs?: number
-  graceMs?: number
-  model?: string
-  /** `agyThinking`; empty/undefined leaves agy's default unchanged. */
-  thinking?: string
-  env?: NodeJS.ProcessEnv
-  /** Subprocess seam supplied by the host (`ctx.subprocess.spawn`). */
-  spawn: (spec: SubprocessSpawnSpec) => SubprocessHandle
-  /** Diagnostic sink for post-publication failures. */
-  onError?: (error: Error, stopReason: SubagentStopReason) => void
   /** Log sink (tests capture it; production passes `ctx.logger`). */
   log?: AgyRunDeps
   /**
@@ -139,18 +118,27 @@ export class AgyAcpProvider implements SubagentProvider {
    */
   async cancelInFlight(capMs = 9000): Promise<{ cancelled: number; abandoned: number }> {
     const entries = [...this.inFlight]
+    const disposals: Promise<void>[] = []
     for (const entry of entries) {
       try {
-        void entry.dispose()
+        disposals.push(entry.dispose())
       } catch (error: unknown) {
         // A synchronous dispose failure surfaces through the run's result
         // path; the unload must keep going for the remaining runs.
-        this.deps.warn?.(`[agy-acp] unload dispose failed: ${error instanceof Error ? error.message : String(error)}`)
+        this.deps.warn?.(`[agy-acp] unload dispose failed: ${errorMessage(error)}`)
       }
     }
-    const deadline = Date.now() + capMs
-    while (this.inFlight.size > 0 && Date.now() < deadline) {
-      await new Promise((resolve) => setTimeout(resolve, 25))
+    // Keep capMs <= 0 immediate (no timer/microtask await before counting stragglers).
+    if (capMs > 0 && this.inFlight.size > 0 && disposals.length > 0) {
+      let timer: ReturnType<typeof setTimeout> | undefined
+      try {
+        await Promise.race([
+          Promise.allSettled(disposals),
+          new Promise<void>((resolve) => { timer = setTimeout(resolve, capMs) }),
+        ])
+      } finally {
+        if (timer !== undefined) clearTimeout(timer)
+      }
     }
     const stragglers = [...this.inFlight]
     for (const entry of stragglers) {
@@ -243,7 +231,7 @@ export class AgyAcpProvider implements SubagentProvider {
           // The host's dispose() can reject during teardown; a delayed rejection
           // must not escape into an already-settled abort/settle path.
           (error: unknown) => {
-            this.deps.warn?.(`[agy-acp] dispose failed: ${error instanceof Error ? error.message : String(error)}`)
+            this.deps.warn?.(`[agy-acp] dispose failed: ${errorMessage(error)}`)
           },
         ).finally(() => {
           request.signal.removeEventListener('abort', onAbort)
@@ -260,7 +248,7 @@ export class AgyAcpProvider implements SubagentProvider {
       // A rejected dispose must not become an unhandled rejection: release the
       // slot and finish the abort path regardless.
       void dispose().catch((error: unknown) => {
-        this.deps.warn?.(`[agy-acp] dispose on abort failed: ${error instanceof Error ? error.message : String(error)}`)
+        this.deps.warn?.(`[agy-acp] dispose on abort failed: ${errorMessage(error)}`)
       })
     }
     if (request.signal.aborted) onAbort()

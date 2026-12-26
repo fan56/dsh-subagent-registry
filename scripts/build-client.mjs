@@ -31,9 +31,8 @@ if (diagnostics.length) {
     entryPoints: ['src/client/index.ts'],
     outfile: resolve(outdir, 'client.js'),
     bundle: true, write: false, format: 'cjs', platform: 'browser', target: 'es2022',
-    packages: 'external', jsx: 'automatic', legalComments: 'none',
+    packages: 'external', jsx: 'automatic', legalComments: 'none', charset: 'utf8',
     loader: { '.module.css': 'local-css' },
-    metafile: true,
   })
   const js = result.outputFiles.find(file => file.path.endsWith('.js')).text
   const css = result.outputFiles.find(file => file.path.endsWith('.css'))?.text ?? ''

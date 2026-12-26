@@ -80,9 +80,11 @@ export declare class AcpError extends Error {
     readonly stage: AcpStage;
     readonly fact?: string;
     readonly nextStep: string;
+    /** JSON-RPC error code when originating from a remote error response. */
+    readonly rpcCode?: number;
     /** Flattened/bounded remote JSON-RPC `message` for logs only — never a diagnostic. */
     readonly remoteMessage?: string;
-    constructor(code: AcpCode, stage: AcpStage, fact?: string, nextStep?: string, remoteMessage?: string);
+    constructor(code: AcpCode, stage: AcpStage, fact?: string, nextStep?: string, remoteMessage?: string, rpcCode?: number);
 }
 /**
  * A pre-release failure whose `fact` is already diagnostic-safe — e.g. an

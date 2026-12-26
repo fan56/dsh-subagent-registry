@@ -9,7 +9,7 @@
  *
  * @module dsh-subagent-registry/agent-switches
  */
-import type { ThinkingLevel } from './agents-dir.ts';
+import { type ThinkingLevel } from './shared.ts';
 export type AgentDispatchMode = 'foreground' | 'background';
 export type AgentResumeSwitch = 'on' | 'off';
 export type AgentResumeMode = 'auto' | 'opt-in' | 'off';

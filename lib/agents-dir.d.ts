@@ -35,10 +35,8 @@
  * terminal UI's agent manager (dsh-tui-pi/src/agent-manager.ts) with no
  * dependency on that package.
  */
-/** Valid frontmatter `thinking` values, in canonical order. */
-export declare const THINKING_LEVELS: readonly ["off", "low", "medium", "high", "xhigh", "max"];
-/** A reasoning effort id accepted in the `thinking` frontmatter key. */
-export type ThinkingLevel = (typeof THINKING_LEVELS)[number];
+import { THINKING_LEVELS, type ThinkingLevel } from './shared.ts';
+export { THINKING_LEVELS, type ThinkingLevel };
 /** One agent's frontmatter-derived metadata (the editable surface). */
 export interface AgentMeta {
     /** File basename without `.md` — required, the stable agent id. */
@@ -98,6 +96,8 @@ export declare function dshHome(): string;
 export declare function agentsDir(): string;
 /** Frontmatter key pattern (same loose shape dsh-tui-pi / fun-agent accept). */
 export declare const KEY_LINE: RegExp;
+/** Strip one pair of matching surrounding quotes, if present. */
+export declare function stripQuotes(value: string): string;
 /** Find the closing fence line index of a frontmatter starting at line 0. */
 export declare function frontmatterBounds(lines: string[]): {
     close: number;

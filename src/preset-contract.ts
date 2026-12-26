@@ -78,6 +78,8 @@ export interface PresetListReply extends PresetList {
   agyActiveRuns?: Record<string, number>
   /** Whether each tab of the merged subagents panel shows (true = visible). */
   sidebar?: { presets: boolean; agy: boolean }
+  /** Live row cap for the in-conversation dock; see {@link normalizeWidgetMaxRows}. */
+  widgetMaxRows?: number
 }
 
 /** Client-side tolerant view of the `list` reply: new fields are read without
@@ -216,11 +218,4 @@ export interface SwitchSetReply {
  *   agy runs are in flight is rejected with `agy_busy`. File agents do not use
  *   `enable` — their toggle is written through `disabledAgents`.
  */
-export interface SwitchPatchInput {
-  model?: string | null
-  thinking?: string | null
-  dispatch?: 'foreground' | 'background' | null
-  resume?: 'on' | 'off' | null
-  maxRounds?: number | null
-  enable?: boolean | null
-}
+export type SwitchPatchInput = SwitchPatch

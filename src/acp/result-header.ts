@@ -9,10 +9,12 @@
  * @module acp/result-header
  */
 
-/** Thinking tiers agy confirms plus `default` for the unset case. */
-export type AgyThinkingLevel = 'low' | 'medium' | 'high' | 'xhigh' | 'default'
+import { AGY_THINKING_TIERS } from '../shared.ts'
 
-export const AGY_THINKING_LEVELS: readonly AgyThinkingLevel[] = ['low', 'medium', 'high', 'xhigh', 'default']
+/** Thinking tiers agy confirms plus `default` for the unset case. */
+export type AgyThinkingLevel = (typeof AGY_THINKING_TIERS)[number] | 'default'
+
+export const AGY_THINKING_LEVELS: readonly AgyThinkingLevel[] = [...AGY_THINKING_TIERS, 'default']
 
 /** Producer input; the last three fields are optional and independently skippable. */
 export interface AgyResultHeaderInput {
@@ -96,18 +98,19 @@ export function parseAgyResultHeader(text: string): ParsedAgyResultHeader | null
 
   for (let index = 1; index < parts.length; index++) {
     const part = parts[index]
+    let m: RegExpExecArray | null
     if (ELAPSED_RE.test(part)) {
       if (parsed.elapsedSeconds !== null) return null
       parsed.elapsedSeconds = Number.parseFloat(part.slice(0, -1))
     } else if (isThinking(part)) {
       if (parsed.thinking !== null) return null
       parsed.thinking = part
-    } else if (TOKENS_RE.test(part)) {
+    } else if ((m = TOKENS_RE.exec(part)) !== null) {
       if (parsed.tokens !== null) return null
-      parsed.tokens = Number.parseInt(TOKENS_RE.exec(part)![1], 10)
-    } else if (TOOL_CALLS_RE.test(part)) {
+      parsed.tokens = Number.parseInt(m[1], 10)
+    } else if ((m = TOOL_CALLS_RE.exec(part)) !== null) {
       if (parsed.toolCalls !== null) return null
-      parsed.toolCalls = Number.parseInt(TOOL_CALLS_RE.exec(part)![1], 10)
+      parsed.toolCalls = Number.parseInt(m[1], 10)
     } else if (!modelTaken && part !== '') {
       // The first non-empty unknown slot is the model; an empty segment (e.g.
       // "[agy ·  · 1.0s]") leaves the model unset, which rejects below.
@@ -129,9 +132,10 @@ export function parseAgyResultHeader(text: string): ParsedAgyResultHeader | null
  */
 export function isPureResultHeader(text: string): boolean {
   if (typeof text !== 'string') return false
-  const lines = text.split(/\r?\n/)
-  if (parseAgyResultHeader(lines[0]) === null) return false
-  return lines.slice(1).every(line => line.trim() === '')
+  const nl = text.indexOf('\n')
+  const first = nl < 0 ? text : text.slice(0, nl).replace(/\r$/, '')
+  if (parseAgyResultHeader(first) === null) return false
+  return nl < 0 || text.slice(nl + 1).trim() === ''
 }
 
 /** Split a text block into its parsed header (if any) and the remaining text. */

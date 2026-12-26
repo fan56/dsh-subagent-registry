@@ -1,7 +1,7 @@
-import type { PresetKey } from '../preset-contract.ts';
-import type { Language } from '../preset-contract.ts';
+import type { PresetKey, Language } from '../preset-contract.ts';
+import { LANGUAGES } from './helpers.ts';
 export type { Language };
-export declare const LANGUAGES: readonly Language[];
+export { LANGUAGES };
 export type FieldKey = PresetKey | 'body' | 'source';
 /**
  * Per-language UI strings for the presets page. Pure literals are string
@@ -130,13 +130,10 @@ export interface Strings {
     switchResumeAuto: string;
     switchResumeOptIn: string;
     switchNoCap: string;
-    switchNotApplicable: string;
     switchFixed: string;
     switchSaving: string;
     switchSaveFailed: (name: string, error: string) => string;
     switchUpdatedElsewhere: string;
-    switchInvalid: (field: string, reason: string) => string;
-    switchAgyBusy: string;
     switchResumeBgHint: string;
     switchBrokenHint: string;
     switchEffortUnsupported: (model: string) => string;
