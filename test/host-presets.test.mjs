@@ -100,7 +100,7 @@ try {
   assert.equal(login.status, 303)
   const cookie = login.headers.get('set-cookie')?.split(';')[0]
   assert(cookie)
-  const parent = await ctx.agentLoop.create(SessionId('presets-parent'), { provider: 'smoke', model: 'parent' })
+  const parent = (await ctx.agents.create({ sessionId: SessionId('presets-parent'), agentOptions: { provider: 'smoke', model: 'parent' } })).agent
   const scope = scopeOf(parent.ctx)
   const registry = await ctx.plugin(Registry, { agentsDir: directory, provider: 'spawn', toolName: 'use_agent', askToolName: 'ask_agent' })
   for (const runtime of ctx.registry.values()) for (const fiber of runtime.fibers) await fiber.await()

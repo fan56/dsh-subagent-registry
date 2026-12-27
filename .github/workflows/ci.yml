@@ -43,7 +43,7 @@ jobs:
       # test/package-compat.test.mjs and test/host-matrix.test.mjs.
       - name: Check supported host version is published
         run: |
-          SUPPORTED='0.3.0-rc.4'
+          SUPPORTED='0.4.0-rc.1'
           PUBLISHED="$(npm view "@deepseek-ai/dsh@${SUPPORTED}" version)"
           echo "dsh ${SUPPORTED} published as ${PUBLISHED}; supported=${SUPPORTED}"
           if [ "$PUBLISHED" != "$SUPPORTED" ]; then
@@ -100,7 +100,7 @@ jobs:
           # History: newest-of(latest,next) floated 2026-10-17; incident-pinned
           # 2026-11-04 (incomplete 0.2.2-rc.1 wave); restored 2026-11-05 after
           # that adaptation. On 2026-12-12 upstream put 0.3.0-alpha.1 then
-          # 0.3.0-rc.1 on `next`; the float picked rc.1 and broke compile
+          # 0.4.0-rc.1 on `next`; the float picked rc.1 and broke compile
           # against the 0.2.2-rc.5-only support matrix (alpha filtering alone
           # could not help — rc.1 is an rc). The step name said "never alpha"
           # since 2026-09-03 but the code never even enforced that.
@@ -200,7 +200,7 @@ jobs:
           # History: newest-of(latest,next) floated 2026-10-17; incident-pinned
           # 2026-11-04 (incomplete 0.2.2-rc.1 wave); restored 2026-11-05 after
           # that adaptation. On 2026-12-12 upstream put 0.3.0-alpha.1 then
-          # 0.3.0-rc.1 on `next`; the float picked rc.1 and broke compile
+          # 0.4.0-rc.1 on `next`; the float picked rc.1 and broke compile
           # against the 0.2.2-rc.5-only support matrix (alpha filtering alone
           # could not help — rc.1 is an rc). The step name said "never alpha"
           # since 2026-09-03 but the code never even enforced that.
@@ -282,7 +282,7 @@ jobs:
           # before a fixture is allowed to run — no synthetic closure here.
           # Only the latest RC is supported; old hosts are no longer tested.
           for SPEC in \
-            0.3.0-rc.4:DSH_TEST_030RC4_CLOSURE_DIR; do
+            0.4.0-rc.1:DSH_TEST_040RC1_CLOSURE_DIR; do
             VERSION="${SPEC%%:*}"
             VAR="${SPEC##*:}"
             DIR="${RUNNER_TEMP:-/tmp}/host-closure-${VERSION}"

@@ -184,7 +184,7 @@ try {
   await ctx.plugin(SkillRegistry)
   ctx.llm.registerAdapter(['smoke'], adapter)
   await ctx.plugin(Loader)
-  const parent = await ctx.agentLoop.create(SessionId('verify-agy-parent'), { provider: 'smoke', model: 'parent' })
+  const parent = (await ctx.agents.create({ sessionId: SessionId('verify-agy-parent'), agentOptions: { provider: 'smoke', model: 'parent' } })).agent
   const scope = scopeOf(parent.ctx)
   const signal = new AbortController().signal
 

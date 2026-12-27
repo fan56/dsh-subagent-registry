@@ -24,7 +24,7 @@ export interface RegistryNoticeMessageSource {
     /** One-line account of what this plugin did, ellipsized to the bound. */
     readonly summary: string;
 }
-declare module '@deepseek-ai/dsh-llm' {
+declare module '@deepseek-ai/dsh-llm/types' {
     interface MessageSourceMap {
         'dsh-subagent-registry': RegistryNoticeMessageSource;
     }

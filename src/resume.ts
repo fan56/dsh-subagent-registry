@@ -39,7 +39,9 @@ export interface RegistryNoticeMessageSource {
   readonly summary: string
 }
 
-declare module '@deepseek-ai/dsh-llm' {
+import type {} from '@deepseek-ai/dsh-llm/types'
+
+declare module '@deepseek-ai/dsh-llm/types' {
   interface MessageSourceMap {
     'dsh-subagent-registry': RegistryNoticeMessageSource
   }
