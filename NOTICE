@@ -8,10 +8,6 @@ the respective contributions.
 
 Third-party MIT contributions:
 
-  Pavel Gorh (GitHub: pahuss1984)
-    - PR #7: "i18n: translate UI, bundled skill, shipped agents and README
-      from Chinese to Russian" (commit 93da04e)
-
   caiqy
     - "feat: add subagent presets UI, prompt delegation guidance, and
       dsh-alpha compatibility" (commit 669e166)
