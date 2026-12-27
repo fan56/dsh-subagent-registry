@@ -10,7 +10,6 @@ import type { SubagentAddress, SubagentCatalogEntry } from '@deepseek-ai/dsh-sub
 // ctx.configForms Context merge (the form service is a cordis service, never a
 // value import from the settings plugin).
 import type { ConfigForm, ConfigFormSnapshot } from '@deepseek-ai/dsh-client-ui-settings/client'
-import type {} from '@deepseek-ai/dsh-client-ui-plugin-manager/client'
 import type {} from '@deepseek-ai/dsh-client-ui-conversation/client'
 import { PRESETS_CHANNEL, PRESETS_ENDPOINT_PREFIX, type Language, type PresetReply, type SubagentList } from '../preset-contract.ts'
 import { PresetsPage } from './PresetsPage.tsx'
@@ -490,10 +489,18 @@ export function apply(ctx: Context & { readonly connection: ConnectionHandle }):
 
   // DSH 0.4.0-rc.1 Plugin Detail `设置` tab: registered unconditionally so the
   // bundle config page stays present and renders an unavailable hint instead of
-  // throwing when `configForms` is not yet ready or absent.
+  // throwing when `configForms` is not yet ready or absent. Cast locally so
+  // compiling against a host closure that omits ui-plugin-manager types stays green.
+  const bundleSlots = ctx.slots as unknown as {
+    inject(name: string, factory: () => (() => void) | undefined): () => void
+    register(
+      options: { name: string; key: string; inject: () => PanelVisibilityTabFace },
+      component: typeof PanelVisibilityTab,
+    ): () => void
+  }
   ctx.effect(() => {
     let activeLanguage = configuredLanguage()
-    const registerBundleConfig = (language: Language) => ctx.slots.inject('plugins.bundle.config', () => ctx.slots.register({
+    const registerBundleConfig = (language: Language) => bundleSlots.inject('plugins.bundle.config', () => bundleSlots.register({
       name: 'plugins.bundle.config',
       key: BUNDLE_PACKAGE_NAME,
       inject: (): PanelVisibilityTabFace => ({
