@@ -10,6 +10,7 @@ export declare const inject: string[];
 interface PanelVisibility {
     showPresets: boolean;
     showAgy: boolean;
+    showInSidebar: boolean;
     language: Language;
 }
 export type SubagentTab = 'presets' | 'agy';

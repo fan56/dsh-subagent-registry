@@ -210,7 +210,7 @@ export function stripFrontmatter(raw: string): string {
 export const inject = ['tools', 'subagents', 'agents', 'skills', 'systemPrompt']
 
 /**
- * Plugin config (29 keys). Runtime feature switches (including `ptcEnabled` and
+ * Plugin config (30 keys). Runtime feature switches (including `ptcEnabled` and
  * `agyEnabled`) are volatile and apply live without remounting.
  */
 const AgentSwitch = z.object({
@@ -236,6 +236,7 @@ export const Config: z = z.object({
   disabledAgents: z.array(z.string()).default([]).volatile(),
   agentSwitches: z.dict(AgentSwitch).default({}).description('Per-agent switch overrides; omitted fields inherit.').volatile(),
   roundCapGrace: z.natural().min(0).default(7).description('Round-cap grace period; 0 reports without forcing a stop.').volatile(),
+  showInSidebar: z.boolean().default(true).description('Show the Subagents entry in the left sidebar.').volatile(),
   hidePresetsEntry: z.boolean().default(false).description('Hide the Subagents tab; host-owned entries are unaffected.').volatile(),
   ptcEnabled: z.boolean().default(false).volatile().description('Enable the codemode (PTC) toolchain.'),
   jevEnabled: z.boolean().default(false).volatile(),

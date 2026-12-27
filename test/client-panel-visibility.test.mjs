@@ -6,7 +6,7 @@ import { build } from 'esbuild'
 import { runInNewContext } from 'node:vm'
 import { fileURLToPath } from 'node:url'
 import { resolve } from 'node:path'
-import { checkedOf, maxRowsOf, PANEL_VISIBILITY_FIELDS, WIDGET_MAX_ROWS_FIELD, WIDGET_MAX_ROWS_OPTIONS } from '../src/client/panel-visibility-state.ts'
+import { checkedOf, maxRowsOf, PANEL_VISIBILITY_FIELDS, SHOW_IN_SIDEBAR_FIELD, showInSidebarOf, WIDGET_MAX_ROWS_FIELD, WIDGET_MAX_ROWS_OPTIONS } from '../src/client/panel-visibility-state.ts'
 import { panelVisibilityStringsFor } from '../src/client/strings.ts'
 
 // --- pure derivation: user layer > resolved value > false --------------------
@@ -23,6 +23,17 @@ for (const field of PANEL_VISIBILITY_FIELDS) {
     'an explicit user value wins over the resolved value',
   )
 }
+
+// --- showInSidebar: user layer > resolved value > true -----------------------
+assert.equal(SHOW_IN_SIDEBAR_FIELD, 'showInSidebar')
+assert.equal(showInSidebarOf(undefined), true, 'missing snapshot defaults showInSidebar to true')
+assert.equal(showInSidebarOf(snapshot()), true, 'absent showInSidebar defaults to true')
+assert.equal(showInSidebarOf(snapshot({ value: { showInSidebar: false } })), false)
+assert.equal(showInSidebarOf(snapshot({ user: { showInSidebar: false } })), false)
+assert.equal(
+  showInSidebarOf(snapshot({ value: { showInSidebar: false }, user: { showInSidebar: true } })), true,
+  'an explicit user value wins over the resolved value for showInSidebar',
+)
 
 // --- row cap: user layer > resolved value > default 3, junk clamps -----------
 assert.equal(maxRowsOf(snapshot()), 3, 'the dock defaults to three rows')
@@ -115,12 +126,36 @@ const checkbox = (nodes, field) => {
 }
 const textOf = nodes => nodes.filter(node => typeof node.props?.children === 'string').map(node => node.props.children)
 
-// --- default snapshot: both switches false, keys named in the copy -----------
+// --- default snapshot: showInSidebar true (top row), hide switches false -----
 let face = makeFace({ value: {}, user: {} })
 let nodes = render(face)
+const allCheckboxes = nodes.filter(node => node.type === 'input' && node.props?.type === 'checkbox')
+assert.equal(allCheckboxes[0]?.props?.['data-visibility-field'], SHOW_IN_SIDEBAR_FIELD, 'showInSidebar renders as the top toggle row')
+assert.equal(checkbox(nodes, SHOW_IN_SIDEBAR_FIELD).props.checked, true, 'showInSidebar defaults to checked')
 for (const field of PANEL_VISIBILITY_FIELDS) assert.equal(checkbox(nodes, field).props.checked, false)
+assert.ok(textOf(nodes).some(text => text.includes('showInSidebar')))
 assert.ok(textOf(nodes).some(text => text.includes('hidePresetsEntry')))
 assert.ok(textOf(nodes).some(text => text.includes('hideAgyEntry')))
+
+// --- showInSidebar follows user layer and writes its own key -----------------
+face = makeFace({ value: { showInSidebar: true }, user: { showInSidebar: false } })
+nodes = render(face)
+assert.equal(checkbox(nodes, SHOW_IN_SIDEBAR_FIELD).props.checked, false)
+checkbox(nodes, SHOW_IN_SIDEBAR_FIELD).props.onChange({ target: { checked: true } })
+await flush()
+assert.deepEqual(face.calls, [{ field: SHOW_IN_SIDEBAR_FIELD, value: true }])
+assert.equal(checkbox(render(face), SHOW_IN_SIDEBAR_FIELD).props.checked, false, 'a write alone must not flip showInSidebar')
+face.setSnapshot({ user: { showInSidebar: true } })
+assert.equal(checkbox(render(face), SHOW_IN_SIDEBAR_FIELD).props.checked, true, 'snapshot refresh flips showInSidebar')
+
+// --- missing form / configForms not ready never throws -----------------------
+{
+  const bare = { view: 'page', form: undefined, language: 'zh' }
+  const bareNodes = render(bare)
+  assert.equal(checkbox(bareNodes, SHOW_IN_SIDEBAR_FIELD).props.disabled, true)
+  assert.ok(textOf(bareNodes).includes(panelVisibilityStringsFor('zh').disabledHint))
+  assert.equal(PanelVisibilityTab({ view: 'summary', form: undefined, language: 'en' }), null)
+}
 
 // --- user layer drives the first switch --------------------------------------
 face = makeFace({ value: { hidePresetsEntry: false }, user: { hidePresetsEntry: true } })
@@ -194,9 +229,16 @@ face.setSnapshot({ user: { widgetMaxRows: 6 } })
 assert.equal(render(face).find(node => node.type === 'select' && node.props?.['data-max-rows-field'] === WIDGET_MAX_ROWS_FIELD).props.value, 6)
 assert.ok(textOf(render(face)).some(text => text.includes('widgetMaxRows')))
 
-// --- four-language tab label --------------------------------------------------
+// --- four-language tab label and showInSidebar copy --------------------------
 assert.equal(panelVisibilityStringsFor('zh').tabLabel, '子智能体面板')
 assert.equal(panelVisibilityStringsFor('en').tabLabel, 'Subagent panel')
+assert.equal(panelVisibilityStringsFor('zh').showInSidebarTitle, '显示在左侧导航栏')
+assert.equal(panelVisibilityStringsFor('en').showInSidebarTitle, 'Show in left sidebar')
+for (const lang of ['zh', 'en', 'ru', 'es']) {
+  const strings = panelVisibilityStringsFor(lang)
+  assert.ok(strings.showInSidebarTitle.length > 0, `${lang} provides showInSidebarTitle`)
+  assert.ok(strings.showInSidebarDesc.includes('showInSidebar'), `${lang} desc names showInSidebar`)
+}
 
 // --- failed writes show a transient alert and never cache a switch value -----
 {

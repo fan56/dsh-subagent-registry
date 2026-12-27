@@ -6,6 +6,7 @@ import * as React from 'react'
 import * as jsx from 'react/jsx-runtime'
 
 const metadata = JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8'))
+assert.ok(metadata.dsh.client.inject.includes('@deepseek-ai/dsh-client-ui-plugin-manager'), 'dsh.client.inject must include @deepseek-ai/dsh-client-ui-plugin-manager')
 const target = { mode: 'queue', pendingQueue: [], load(registration) { this.pendingQueue.push(registration) } }
 const globals = { window: { __ModuleLoader__: target } }
 const modulesUrl = import.meta.resolve('@deepseek-ai/dsh-client-modules/client')

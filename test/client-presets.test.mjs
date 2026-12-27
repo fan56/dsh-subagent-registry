@@ -225,6 +225,7 @@ assert.equal(styleNodes[1].textContent, '')
 assert.equal(styleNodes[2].textContent, '', 'settings tab carries its own scoped style chunk')
 assert.equal(styleNodes[3].textContent, '', 'subagent widget carries its own scoped style chunk')
 assert.ok(registrations.has('settings.section:dsh-subagent-registry'), 'settings tab is always registered')
+assert.ok(registrations.has('plugins.bundle.config:@aiwayds/dsh-subagent-registry'), 'plugins.bundle.config is registered for the bundle package')
 const main = registrations.get('main:subagent-presets')
 const sidebar = registrations.get('sidebar.panellist:subagent-presets')
 const agyMain = registrations.get('main:subagent-agy')
@@ -906,8 +907,13 @@ console.log('Live conditional sidebar registration checks passed (tab toggling, 
   assert.equal(live.registrations.has('main:subagent-presets'), true, 'no configForms must not block the main panel')
   assert.equal(live.registrations.has('sidebar.panellist:subagent-presets'), true, 'no configForms must not block the sidebar')
   assert.equal(live.registrations.has('settings.section:dsh-subagent-registry'), false, 'no settings tab without configForms')
+  const bundleConfig = live.registrations.get('plugins.bundle.config:@aiwayds/dsh-subagent-registry')
+  assert.ok(bundleConfig, 'plugins.bundle.config stays registered without configForms')
+  assert.equal(bundleConfig.options.key, '@aiwayds/dsh-subagent-registry')
+  const bundleFace = bundleConfig.options.inject()
+  assert.equal(bundleFace.getSnapshot().status, 'unavailable', 'bundle config reports unavailable until configForms arrives')
   live.dispose()
-  console.log('PASS optional settings: hosts without configForms keep both main panels')
+  console.log('PASS optional settings: hosts without configForms keep both main panels and show unavailable bundle config')
 }
 
 // --- config-form notifications resync the sidebar without the 3s poll --------
@@ -921,6 +927,7 @@ console.log('Live conditional sidebar registration checks passed (tab toggling, 
   assert.equal(live.listCalls(), before + 1, 'a settings write triggers an immediate list re-read')
   assert.equal(live.injected().showPresets, false, 'sidebar follows the settings toggle without a poll tick')
   assert.equal(live.registrations.has('settings.section:dsh-subagent-registry'), true)
+  assert.equal(live.registrations.has('plugins.bundle.config:@aiwayds/dsh-subagent-registry'), true)
   // Bound accessors must be stable across slot re-injection (useSyncExternalStore).
   const face = live.registrations.get('settings.section:dsh-subagent-registry').options.inject()
   const again = live.registrations.get('settings.section:dsh-subagent-registry').options.inject()
@@ -929,4 +936,47 @@ console.log('Live conditional sidebar registration checks passed (tab toggling, 
   assert.equal(again.set, face.set, 'set identity stays stable')
   live.dispose()
   console.log('PASS immediate resync: config-form notifications drive the sidebar; bound accessors are stable')
+}
+
+// --- showInSidebar toggles ONLY sidebar.panellist, never main or dock widget -
+{
+  const live = mountLive({ sidebar: { presets: true, agy: true } })
+  await live.ready()
+  const initialMain = live.registrations.get('main:subagent-presets')
+  const initialDock = live.registrations.get('conversation.input.dock:subagent-status')
+  assert.equal(live.registrations.has('sidebar.panellist:subagent-presets'), true)
+
+  // Flip off: unmount sidebar synchronously, keep main and dock untouched.
+  live.notifyForm({ user: { showInSidebar: false } })
+  assert.equal(live.registrations.has('sidebar.panellist:subagent-presets'), false, 'showInSidebar=false unmounts sidebar.panellist immediately')
+  assert.equal(live.registrations.get('main:subagent-presets'), initialMain, 'main registration stays mounted untouched')
+  assert.equal(live.registrations.get('conversation.input.dock:subagent-status'), initialDock, 'dock registration stays mounted untouched')
+  await new Promise(resolve => setImmediate(resolve))
+  assert.equal(live.registrations.has('sidebar.panellist:subagent-presets'), false, 'RPC resync preserves showInSidebar=false')
+
+  // Hide both tabs: unmounts main and dock; sidebar remains absent.
+  live.setSidebar({ presets: false, agy: false })
+  live.tick()
+  await new Promise(resolve => setImmediate(resolve))
+  assert.equal(live.registrations.has('main:subagent-presets'), false)
+  assert.equal(live.registrations.has('conversation.input.dock:subagent-status'), false)
+  assert.equal(live.registrations.has('sidebar.panellist:subagent-presets'), false)
+
+  // Recover a tab while showInSidebar is still false: main and dock return, sidebar stays hidden.
+  live.setSidebar({ presets: true, agy: false })
+  live.tick()
+  await new Promise(resolve => setImmediate(resolve))
+  assert.equal(live.registrations.has('main:subagent-presets'), true)
+  assert.equal(live.registrations.has('conversation.input.dock:subagent-status'), true)
+  assert.equal(live.registrations.has('sidebar.panellist:subagent-presets'), false, 'sidebar stays hidden while showInSidebar=false')
+
+  // Flip back on: remount sidebar synchronously, keep main and dock untouched.
+  const recoveredMain = live.registrations.get('main:subagent-presets')
+  const recoveredDock = live.registrations.get('conversation.input.dock:subagent-status')
+  live.notifyForm({ user: { showInSidebar: true } })
+  assert.equal(live.registrations.has('sidebar.panellist:subagent-presets'), true, 'showInSidebar=true remounts sidebar.panellist immediately')
+  assert.equal(live.registrations.get('main:subagent-presets'), recoveredMain, 'main registration stays untouched when sidebar remounts')
+  assert.equal(live.registrations.get('conversation.input.dock:subagent-status'), recoveredDock, 'dock registration stays untouched when sidebar remounts')
+  live.dispose()
+  console.log('PASS showInSidebar: toggles only sidebar.panellist while keeping main and dock mounted')
 }
