@@ -9,7 +9,7 @@ import type { SubagentAddress, SubagentCatalogEntry } from '@deepseek-ai/dsh-sub
 // Type-only: pulls the SlotMap entry for `settings.section` and the
 // ctx.configForms Context merge (the form service is a cordis service, never a
 // value import from the settings plugin).
-import type {} from '@deepseek-ai/dsh-client-ui-settings/client'
+import type { ConfigForm, ConfigFormSnapshot } from '@deepseek-ai/dsh-client-ui-settings/client'
 import type {} from '@deepseek-ai/dsh-client-ui-conversation/client'
 import { PRESETS_CHANNEL, PRESETS_ENDPOINT_PREFIX, type Language, type PresetReply, type SubagentList } from '../preset-contract.ts'
 import { PresetsPage } from './PresetsPage.tsx'
@@ -20,7 +20,7 @@ import { parseSettlement, type AgySettlement } from './agy-status.ts'
 import { agyStringsFor, panelVisibilityStringsFor } from './strings.ts'
 import { resolveLanguage } from './helpers.ts'
 import { PanelVisibilityTab } from './PanelVisibilityTab.tsx'
-import { readConfigField, type PanelVisibilityConfig, type PanelVisibilityTabFace } from './panel-visibility-state.ts'
+import { readConfigField, showInSidebarOf, type PanelVisibilityConfig, type PanelVisibilityTabFace } from './panel-visibility-state.ts'
 import { SubagentWidgetDock } from './SubagentWidget.tsx'
 import { SubagentWidgetController, type SubagentWidgetClient, type SubagentWidgetProjection } from './subagent-widget-state.ts'
 
@@ -33,6 +33,16 @@ export const PANEL_ID = 'subagent-presets' as MainPanelId
 export const PANEL_LABEL = '子智能体'
 /** Settings namespace, spelled here rather than imported: client code must not pull a Host module into the browser bundle. */
 const SETTINGS_NAMESPACE = 'dsh-subagent-registry'
+/** Bundle package name, key for DSH 0.4.0-rc.1 `plugins.bundle.config`. */
+const BUNDLE_PACKAGE_NAME = '@aiwayds/dsh-subagent-registry'
+const UNAVAILABLE_FORM_SNAPSHOT: ConfigFormSnapshot<PanelVisibilityConfig> = {
+  status: 'unavailable',
+  value: undefined,
+  user: undefined,
+  base: undefined,
+  revision: 0,
+  writable: false,
+}
 /** Minimal structural shape of the rc.1 `remote.models.catalog()` result, so
  * the client also typechecks without a linked Host type closure (CI host matrix). */
 type ModelCatalogResult = {
@@ -59,6 +69,7 @@ export const inject = ['slots', 'layout', 'connection', 'remote', 'remote:sessio
 interface PanelVisibility {
   showPresets: boolean
   showAgy: boolean
+  showInSidebar: boolean
   language: Language
 }
 
@@ -456,23 +467,68 @@ export function apply(ctx: Context & { readonly connection: ConnectionHandle }):
     }, 'subagent-registry: widget detail navigation')
   })
   // Bridge from the optional config-form service to the unconditional sidebar
-  // effect: notifications are forwarded to every subscriber, so a settings-page
-  // toggle resyncs the entry immediately without any shadow visibility state.
+  // effect and Plugin Detail `设置` tab (`plugins.bundle.config`). Bound
+  // accessors stay stable for useSyncExternalStore even before `configForms`
+  // arrives or across slot re-injections.
+  let visibilityForm: ConfigForm<PanelVisibilityConfig> | undefined
   const visibilityListeners = new Set<() => void>()
+  const notifyVisibility = (): void => {
+    for (const listener of [...visibilityListeners]) listener()
+  }
   const subscribeVisibility = (listener: () => void): (() => void) => {
     visibilityListeners.add(listener)
     return () => { visibilityListeners.delete(listener) }
   }
+  const getVisibilitySnapshot = (): ConfigFormSnapshot<PanelVisibilityConfig> =>
+    visibilityForm === undefined ? UNAVAILABLE_FORM_SNAPSHOT : visibilityForm.getSnapshot()
+  const setVisibilityField = (field: string, value: unknown): Promise<boolean> =>
+    visibilityForm === undefined ? Promise.resolve(false) : visibilityForm.set(field, value)
+  const configuredLanguage = (): Language =>
+    resolveLanguage(readConfigField(getVisibilitySnapshot(), 'language'), fallbackLanguage)
+  const readShowInSidebar = (): boolean => showInSidebarOf(getVisibilitySnapshot())
 
-  // The settings tab is OPTIONAL: a host without `configForms` keeps the main
-  // panels and the sidebar. Bound accessors are created once per injection so
-  // useSyncExternalStore sees stable subscribe/getSnapshot identities.
+  // DSH 0.4.0-rc.1 Plugin Detail `设置` tab: registered unconditionally so the
+  // bundle config page stays present and renders an unavailable hint instead of
+  // throwing when `configForms` is not yet ready or absent. Cast locally so
+  // compiling against a host closure that omits ui-plugin-manager types stays green.
+  const bundleSlots = ctx.slots as unknown as {
+    inject(name: string, factory: () => (() => void) | undefined): () => void
+    register(
+      options: { name: string; key: string; inject: () => PanelVisibilityTabFace },
+      component: typeof PanelVisibilityTab,
+    ): () => void
+  }
+  ctx.effect(() => {
+    let activeLanguage = configuredLanguage()
+    const registerBundleConfig = (language: Language) => bundleSlots.inject('plugins.bundle.config', () => bundleSlots.register({
+      name: 'plugins.bundle.config',
+      key: BUNDLE_PACKAGE_NAME,
+      inject: (): PanelVisibilityTabFace => ({
+        subscribe: subscribeVisibility,
+        getSnapshot: getVisibilitySnapshot,
+        set: setVisibilityField,
+        language,
+      }),
+    }, PanelVisibilityTab))
+    let disposeBundleConfig = registerBundleConfig(activeLanguage)
+    const unsubLanguage = subscribeVisibility(() => {
+      const next = configuredLanguage()
+      if (next !== activeLanguage) {
+        activeLanguage = next
+        disposeBundleConfig?.()
+        disposeBundleConfig = registerBundleConfig(next)
+      }
+    })
+    return () => { unsubLanguage(); disposeBundleConfig?.() }
+  }, 'subagent-registry: plugin bundle config tab')
+
+  // The settings.section entry is OPTIONAL: a host without `configForms` keeps
+  // the main panels, sidebar and bundle config hint. DSH `PluginManagerPage`
+  // does not duplicate `settings.section` on the bundle page when
+  // `plugins.bundle.config` is registered.
   ctx.inject?.(['configForms'], (settingsCtx: Context) => {
-    const visibilityForm = settingsCtx.configForms.get<PanelVisibilityConfig>(SETTINGS_NAMESPACE)
-    const subscribe = (listener: () => void): (() => void) => visibilityForm.subscribe(listener)
-    const getSnapshot = (): ReturnType<typeof visibilityForm.getSnapshot> => visibilityForm.getSnapshot()
-    const set = (field: string, value: unknown): Promise<boolean> => visibilityForm.set(field, value)
-    const configuredLanguage = (): Language => resolveLanguage(readConfigField(visibilityForm.getSnapshot(), 'language'), fallbackLanguage)
+    const form = settingsCtx.configForms.get<PanelVisibilityConfig>(SETTINGS_NAMESPACE)
+    const faceLanguage = (): Language => resolveLanguage(readConfigField(form.getSnapshot(), 'language'), fallbackLanguage)
 
     // Hiding both tabs only unregisters the sidebar entry, never this settings
     // page that lets a person bring them back. rc.1 removed the
@@ -480,28 +536,42 @@ export function apply(ctx: Context & { readonly connection: ConnectionHandle }):
     // its documented replacement for a plugin's own settings page is a
     // `settings.section` entry (Settings nav + the Plugins page row).
     settingsCtx.effect(() => {
-      let activeLanguage = configuredLanguage()
+      visibilityForm = form
+      let activeLanguage = faceLanguage()
       const registerTab = (language: Language) => settingsCtx.slots.inject('settings.section', () => settingsCtx.slots.register({
         name: 'settings.section',
         id: SETTINGS_NAMESPACE,
         order: 60,
         label: panelVisibilityStringsFor(language).tabLabel,
-        inject: (): PanelVisibilityTabFace => ({ subscribe, getSnapshot, set, language: configuredLanguage() }),
+        inject: (): PanelVisibilityTabFace => ({
+          subscribe: subscribeVisibility,
+          getSnapshot: getVisibilitySnapshot,
+          set: setVisibilityField,
+          language: faceLanguage(),
+        }),
       }, PanelVisibilityTab))
       let disposeTab = registerTab(activeLanguage)
       // Snapshot changes also drive the sidebar; a late-arriving plugin language
       // re-registers the tab label so the configured language wins over the
       // browser fallback.
-      const unsubForm = visibilityForm.subscribe(() => {
-        for (const listener of [...visibilityListeners]) listener()
-        const next = configuredLanguage()
+      const unsubForm = form.subscribe(() => {
+        notifyVisibility()
+        const next = faceLanguage()
         if (next !== activeLanguage) {
           activeLanguage = next
           disposeTab?.()
           disposeTab = registerTab(next)
         }
       })
-      return () => { unsubForm(); disposeTab?.() }
+      notifyVisibility()
+      return () => {
+        unsubForm()
+        disposeTab?.()
+        if (visibilityForm === form) {
+          visibilityForm = undefined
+          notifyVisibility()
+        }
+      }
     }, 'subagent-registry: plugin settings tab')
   })
 
@@ -520,22 +590,38 @@ export function apply(ctx: Context & { readonly connection: ConnectionHandle }):
   ctx.effect(() => {
     let disposed = false
     let poll: ReturnType<typeof setInterval> | undefined
-    let registered = false
-    let disposers: (() => void)[] = []
+    let mainRegistered = false
+    let mainDisposers: (() => void)[] = []
+    let sidebarRegistered = false
+    let sidebarDispose: (() => void) | undefined
     let activeTab: SubagentTab = 'presets'
-    let visibility: PanelVisibility = { showPresets: true, showAgy: true, language: fallbackLanguage }
-    let appliedKey: string | undefined
-    const keyOf = (value: PanelVisibility): string => `${value.showPresets}:${value.showAgy}`
+    let visibility: PanelVisibility = { showPresets: true, showAgy: true, showInSidebar: readShowInSidebar(), language: fallbackLanguage }
+    let appliedMainKey: string | undefined
+    const mainKeyOf = (value: PanelVisibility): string => `${value.showPresets}:${value.showAgy}`
+    const shouldShowMain = (value: PanelVisibility): boolean => value.showPresets || value.showAgy
+    const shouldShowSidebar = (value: PanelVisibility): boolean => shouldShowMain(value) && value.showInSidebar !== false
 
-    const unregisterAll = (): void => {
-      for (; disposers.length > 0;) disposers.pop()?.()
-      registered = false
-      appliedKey = undefined
+    const unregisterMain = (): void => {
+      for (; mainDisposers.length > 0;) mainDisposers.pop()?.()
+      mainRegistered = false
+      appliedMainKey = undefined
     }
 
-    /** dsh-context conditionalRegister: when the visible tab set moves, drop every slot and rebuild. */
-    const register = (): void => {
-      if (disposed || !visibility.showPresets && !visibility.showAgy) return
+    const unregisterSidebar = (): void => {
+      const dispose = sidebarDispose
+      sidebarDispose = undefined
+      sidebarRegistered = false
+      dispose?.()
+    }
+
+    const unregisterAll = (): void => {
+      unregisterSidebar()
+      unregisterMain()
+    }
+
+    /** Register `main` and `conversation.input.dock`; independent from `sidebar.panellist`. */
+    const registerMain = (): void => {
+      if (disposed || !shouldShowMain(visibility)) return
       const disposeMain = ctx.slots.inject('main', () => ctx.slots.register({
         name: 'main', key: PANEL_ID,
         inject: () => ({
@@ -545,11 +631,7 @@ export function apply(ctx: Context & { readonly connection: ConnectionHandle }):
           onActiveChange: (tab: SubagentTab) => { activeTab = tab },
         }),
       }, SubagentPage))
-      if (typeof disposeMain === 'function') disposers.push(disposeMain)
-      const disposeSidebar = ctx.slots.inject('sidebar.panellist', () => ctx.slots.register({
-        name: 'sidebar.panellist', id: PANEL_ID, label: PANEL_LABEL, order: 50,
-      }, SubagentIcon))
-      if (typeof disposeSidebar === 'function') disposers.push(disposeSidebar)
+      if (typeof disposeMain === 'function') mainDisposers.push(disposeMain)
       // Wrapped: a host that never declares the composer dock must lose only this
       // widget, never the manager page or the sidebar entry beside it. rc.1 types
       // the injection callback as `() => SlotInjectionEffect`, so the caught
@@ -569,18 +651,34 @@ export function apply(ctx: Context & { readonly connection: ConnectionHandle }):
           },
         }),
       }, SubagentWidgetDock) } catch { return () => {} } })
-      if (typeof disposeWidget === 'function') disposers.push(disposeWidget)
-      registered = true
-      appliedKey = keyOf(visibility)
+      if (typeof disposeWidget === 'function') mainDisposers.push(disposeWidget)
+      mainRegistered = true
+      appliedMainKey = mainKeyOf(visibility)
+    }
+
+    const registerSidebar = (): void => {
+      if (disposed || sidebarRegistered || !shouldShowSidebar(visibility)) return
+      const disposeSidebar = ctx.slots.inject('sidebar.panellist', () => ctx.slots.register({
+        name: 'sidebar.panellist', id: PANEL_ID, label: PANEL_LABEL, order: 50,
+      }, SubagentIcon))
+      if (typeof disposeSidebar === 'function') sidebarDispose = disposeSidebar
+      sidebarRegistered = true
     }
 
     const sync = (next: PanelVisibility): void => {
       if (disposed) return
-      const nextKey = keyOf(next)
-      if (registered && appliedKey === nextKey) { visibility = next; return }
-      if (registered) unregisterAll()
       visibility = next
-      register()
+      if (!shouldShowMain(next)) {
+        unregisterAll()
+        return
+      }
+      const nextMainKey = mainKeyOf(next)
+      if (!mainRegistered || appliedMainKey !== nextMainKey) {
+        if (mainRegistered) unregisterMain()
+        registerMain()
+      }
+      if (shouldShowSidebar(next)) registerSidebar()
+      else unregisterSidebar()
     }
 
     const sameRuns = (a: Record<string, number> | undefined, b: Record<string, number> | undefined): boolean => {
@@ -620,6 +718,7 @@ export function apply(ctx: Context & { readonly connection: ConnectionHandle }):
       return {
         showPresets: value.sidebar?.presets !== false,
         showAgy: value.sidebar?.agy !== false,
+        showInSidebar: readShowInSidebar(),
         language,
       }
     }
@@ -637,14 +736,19 @@ export function apply(ctx: Context & { readonly connection: ConnectionHandle }):
         resyncInFlight = false
       }
     }
-    // Settings-page writes notify through the config form immediately; the poll
-    // below stays as the fallback for external config edits.
-    const unsubVisibility = subscribeVisibility(() => { void resync() })
+    // Settings-page writes notify through the config form immediately: update
+    // `showInSidebar` synchronously so only `sidebar.panellist` mounts/unmounts
+    // without waiting for the RPC round-trip, and still refresh list facts.
+    const unsubVisibility = subscribeVisibility(() => {
+      if (disposed) return
+      sync({ ...visibility, showInSidebar: readShowInSidebar() })
+      void resync()
+    })
 
     void (async () => {
       // First frame keeps the fail-open bootstrap: a failed read or a reply
-      // without `sidebar` still registers both tabs.
-      let initial: PanelVisibility = { showPresets: true, showAgy: true, language: fallbackLanguage }
+      // without `sidebar` still registers both tabs (while honoring local showInSidebar).
+      let initial: PanelVisibility = { showPresets: true, showAgy: true, showInSidebar: readShowInSidebar(), language: fallbackLanguage }
       try {
         const reply = await client.call<SubagentList>('list', null)
         if (reply.ok) initial = readFacts(reply.value)

@@ -794,9 +794,11 @@ export function agyStringsFor(lang: Language | undefined): AgyStrings {
   return pickStrings(agyTables, lang)
 }
 
-/** Copy of the Plugins-settings tab that toggles the two panel tabs. */
+/** Copy of the Plugins-settings tab that toggles sidebar and panel tabs. */
 export interface PanelVisibilityStrings {
   tabLabel: string
+  showInSidebarTitle: string
+  showInSidebarDesc: string
   hidePresetsTitle: string
   hidePresetsDesc: string
   hideAgyTitle: string
@@ -809,6 +811,8 @@ export interface PanelVisibilityStrings {
 
 const panelVisibilityZh: PanelVisibilityStrings = {
   tabLabel: '子智能体面板',
+  showInSidebarTitle: '显示在左侧导航栏',
+  showInSidebarDesc: '即时生效；关闭后仅隐藏左侧入口，已打开的面板与会话内状态条仍可用。对应配置键 showInSidebar（默认 true）。',
   hidePresetsTitle: '隐藏「子智能体」tab',
   hidePresetsDesc: '即时生效；对应配置键 hidePresetsEntry（默认 false）。',
   hideAgyTitle: '隐藏「外部任务」tab',
@@ -821,6 +825,8 @@ const panelVisibilityZh: PanelVisibilityStrings = {
 
 const panelVisibilityEn: PanelVisibilityStrings = {
   tabLabel: 'Subagent panel',
+  showInSidebarTitle: 'Show in left sidebar',
+  showInSidebarDesc: 'Applies immediately; hides only the sidebar entry while keeping the panel and dock widget available. Config key showInSidebar (default true).',
   hidePresetsTitle: 'Hide the "Subagents" tab',
   hidePresetsDesc: 'Applies immediately; config key hidePresetsEntry (default false).',
   hideAgyTitle: 'Hide the "External tasks" tab',

@@ -1,34 +1,40 @@
-/* Plugins-settings tab for the two panel visibility keys. Only host alias tokens, so light/dark themes follow the shell. */
+/* Plugins-settings tab for the sidebar and panel visibility keys. Only host alias tokens, so light/dark themes follow the shell. */
 .tab {
+  box-sizing: border-box;
   display: flex;
   flex-direction: column;
   gap: 14px;
   width: 100%;
+  min-width: 0;
   max-width: 760px;
   color: var(--dsw-alias-label-primary);
 }
 .tab[aria-busy='true'] { opacity: 0.72; }
 .row {
+  box-sizing: border-box;
   display: flex;
   flex-direction: column;
   gap: 4px;
+  min-width: 0;
   padding: 12px 14px;
   border: 1px solid var(--dsw-alias-border-l2);
   border-radius: 6px;
   background: var(--dsw-alias-bg-layer-1);
 }
 .control {
-  display: inline-flex;
+  display: flex;
+  flex-wrap: wrap;
   align-items: center;
   gap: 8px;
+  min-width: 0;
   font: inherit;
   font-size: 13px;
   line-height: 20px;
   cursor: pointer;
 }
-.control input { margin: 0; cursor: pointer; }
+.control input { flex-shrink: 0; margin: 0; cursor: pointer; }
 .select {
-  margin-left: 8px;
+  flex-shrink: 0;
   padding: 2px 6px;
   border: 1px solid var(--dsw-alias-border-l2);
   border-radius: 4px;
@@ -39,7 +45,7 @@
 }
 .select:disabled { cursor: not-allowed; opacity: 0.5; }
 .control:has(input:disabled) { cursor: not-allowed; }
-.title { color: var(--dsw-alias-label-primary); font-weight: 500; }
+.title { color: var(--dsw-alias-label-primary); font-weight: 500; overflow-wrap: anywhere; }
 .control:has(input:disabled) .title { opacity: 0.5; }
-.desc { margin: 0; font-size: 12px; line-height: 18px; color: var(--dsw-alias-label-tertiary); }
-.hint { margin: 0; font-size: 12px; line-height: 18px; color: var(--dsw-alias-state-warn-primary); }
+.desc { margin: 0; font-size: 12px; line-height: 18px; color: var(--dsw-alias-label-tertiary); overflow-wrap: anywhere; }
+.hint { margin: 0; font-size: 12px; line-height: 18px; color: var(--dsw-alias-state-warn-primary); overflow-wrap: anywhere; }

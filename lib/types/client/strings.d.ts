@@ -187,9 +187,11 @@ export interface AgyStrings {
 }
 /** Unknown or missing languages fall back to Chinese; ru/es use their English placeholder tables. */
 export declare function agyStringsFor(lang: Language | undefined): AgyStrings;
-/** Copy of the Plugins-settings tab that toggles the two panel tabs. */
+/** Copy of the Plugins-settings tab that toggles sidebar and panel tabs. */
 export interface PanelVisibilityStrings {
     tabLabel: string;
+    showInSidebarTitle: string;
+    showInSidebarDesc: string;
     hidePresetsTitle: string;
     hidePresetsDesc: string;
     hideAgyTitle: string;

@@ -1,6 +1,6 @@
 {
   "name": "@aiwayds/dsh-subagent-registry",
-  "version": "0.30.0",
+  "version": "0.31.0",
   "description": "Register ~/.dsh/agents/*.md custom agents as callable dsh subagents: background dispatch, follow-ups, resume.",
   "type": "module",
   "main": "lib/index.js",
@@ -187,6 +187,7 @@
         "@deepseek-ai/dsh-client-ui-renderer",
         "@deepseek-ai/dsh-client-ui-sidebar",
         "@deepseek-ai/dsh-client-ui-settings",
+        "@deepseek-ai/dsh-client-ui-plugin-manager",
         "@deepseek-ai/dsh-client-connection",
         "@deepseek-ai/dsh-api-remotes",
         "@deepseek-ai/dsh-client-ui-conversation"

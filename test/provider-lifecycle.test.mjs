@@ -185,13 +185,15 @@ async function waitFor(predicate, label, capMs = 2000) {
 
 const AGY_EVENT = 'loader/volatile-update'
 
-// --- schema defaults: 29 keys; agy/panel and switch keys are volatile --------
+// --- schema defaults: 30 keys; agy/panel and switch keys are volatile --------
 
 {
   const defaults = Config({})
-  assert.equal(Object.keys(defaults).length, 29, 'Config exposes 29 keys')
+  assert.equal(Object.keys(defaults).length, 30, 'Config exposes 30 keys')
   assert.deepEqual(defaults.agentSwitches.get(), {})
   assert.equal(defaults.roundCapGrace.get(), 7)
+  assert.equal(typeof defaults.showInSidebar.get, 'function', 'showInSidebar is volatile')
+  assert.equal(defaults.showInSidebar.get(), true, 'showInSidebar defaults true')
   assert.equal(defaults.hidePresetsEntry.get(), false)
   assert.equal(defaults.widgetMaxRows.get(), 3, 'the dock row cap defaults to three')
   assert.equal(defaults.agyEnabled.get(), false, 'master switch defaults false')
@@ -207,7 +209,7 @@ const AGY_EVENT = 'loader/volatile-update'
   assert.equal(typeof defaults.ptcEnabled.get, 'function', 'ptcEnabled switch is volatile')
   assert.equal(defaults.ptcEnabled.get(), false, 'ptcEnabled defaults false')
   assert.equal(typeof defaults.agyEnabled.get, 'function', 'master switch is volatile')
-  console.log('PASS Config: 28 keys; agy/panel and switch keys are volatile with the specified defaults')
+  console.log('PASS Config: 30 keys; agy/panel and switch keys are volatile with the specified defaults')
 }
 
 // --- switch off at apply: provider constructed, NOT registered ---------------
