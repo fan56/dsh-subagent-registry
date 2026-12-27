@@ -33,9 +33,14 @@ export function registerDelegationGuidance(ctx: Context, dispatch: ToolDefinitio
     // section only exists when its tool was actually presented).
     const tools = ctx.tools as unknown as {
       names?: (scope?: object) => { known?: readonly string[] }
+      getRegistration?: (name: string, scope?: object) => unknown
       registered?: (name: string, scope?: object) => unknown
     }
-    const hasRegistered = typeof tools.registered === 'function'
+    const readRegistration = typeof tools.getRegistration === 'function'
+      ? (name: string, scope?: object) => tools.getRegistration!(name, scope)
+      : typeof tools.registered === 'function'
+        ? (name: string, scope?: object) => tools.registered!(name, scope)
+        : undefined
     let visible: Set<string> | undefined
     let ptcKnown: Set<string> | undefined
     const ensureLegacyViews = () => {
@@ -45,12 +50,12 @@ export function registerDelegationGuidance(ctx: Context, dispatch: ToolDefinitio
       }
     }
     const present = (name: string): boolean => {
-      if (hasRegistered) return tools.registered!(name, context.scope) !== undefined
+      if (readRegistration !== undefined) return readRegistration(name, context.scope) !== undefined
       ensureLegacyViews()
       return visible!.has(name) || ptcKnown!.has(name)
     }
-    const isDispatch = hasRegistered
-      ? tools.registered!(dispatch.name, context.scope) === dispatch
+    const isDispatch = readRegistration !== undefined
+      ? readRegistration(dispatch.name, context.scope) === dispatch
       : ctx.tools.get(dispatch.name, context.scope) === dispatch
     if (!present(dispatch.name) || !isDispatch) return assembly
 

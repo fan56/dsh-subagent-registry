@@ -22,8 +22,8 @@ assert.equal(dshPeers.length, 15, 'all 15 published DSH peers must be declared')
 // the next minor — under BOTH default node-semver semantics and
 // includePrerelease (no prerelease escape hatch may widen the declared support
 // matrix).
-const admitted = ['0.3.0-rc.1', '0.3.0-rc.2', '0.3.0-rc.3', '0.3.0-rc.4']
-const rejected = ['0.2.2-rc.5', '0.3.0-alpha.1', '0.4.0']
+const admitted = ['0.4.0-rc.1']
+const rejected = ['0.3.0-rc.5', '0.4.0-alpha.3', '0.5.0']
 const semantics = [
   ['default', {}],
   ['includePrerelease', { includePrerelease: true }],
@@ -44,9 +44,8 @@ for (const name of dshPeers) {
 // 3.20.1 so the rc.1–rc.4 host closures satisfy it; 3.19 is out of support.
 const schemastery = '@deepseek-ai/schemastery'
 for (const [label, options] of semantics) {
-  assert(semver.satisfies('3.20.0', peers[schemastery], options), `schemastery peer must admit 3.20.0 with ${label} semantics`)
-  assert(semver.satisfies('3.20.1', peers[schemastery], options), `schemastery peer must admit 3.20.1 with ${label} semantics`)
-  assert(!semver.satisfies('3.19.0', peers[schemastery], options), `schemastery peer must reject 3.19.0 with ${label} semantics`)
+  assert(semver.satisfies('3.21.0', peers[schemastery], options), `schemastery peer must admit 3.21.0 with ${label} semantics`)
+  assert(!semver.satisfies('3.20.0', peers[schemastery], options), `schemastery peer must reject 3.20.0 with ${label} semantics`)
 }
 
 // Every pinned devDependency that has a peer must agree with that peer, with
@@ -57,10 +56,10 @@ for (const [name, range] of Object.entries(peers)) {
   assert(semver.satisfies(pinned, range), `devDependency ${name}@${pinned} must satisfy peer ${range}`)
   assert(semver.satisfies(pinned, range, { includePrerelease: true }), `devDependency ${name}@${pinned} must satisfy peer ${range} with includePrerelease`)
   if (name.startsWith('@deepseek-ai/dsh-')) {
-    assert.equal(pinned, '0.3.0-rc.4', `${name} devDependency must be pinned to 0.3.0-rc.4`)
+    assert.equal(pinned, '0.4.0-rc.1', `${name} devDependency must be pinned to 0.4.0-rc.1`)
   }
 }
-assert.equal(devDependencies[schemastery], '3.20.1', 'schemastery devDependency must stay on 3.20.1')
+assert.equal(devDependencies[schemastery], '3.21.0', 'schemastery devDependency must stay on 3.21.0')
 
 // Host-owned packages stay peer-only; the host closure supplies exactly one
 // copy. All peers are optional so npm/pnpm never materialize a second one.
@@ -69,4 +68,4 @@ for (const name of Object.keys(peers)) {
   assert.equal(peerMeta[name]?.optional, true, `${name} must be an optional peer`)
 }
 
-console.log(`package-compat: PASS — ${pkg.version}, 15 DSH peers admit ${admitted.join(' / ')} (reject 0.2.2-rc.5 / 0.3.0-alpha.1 / 0.4.0), schemastery admits 3.20.0 and 3.20.1, devDeps agree, all peers optional`)
+console.log(`package-compat: PASS — ${pkg.version}, 15 DSH peers admit ${admitted.join(' / ')} (reject 0.3.0-rc.5 / 0.4.0-alpha.3 / 0.5.0), schemastery admits 3.21.0, devDeps agree, all peers optional`)

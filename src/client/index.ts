@@ -54,7 +54,7 @@ const GET_IDLE_TAB_REQUEST = (): TabRequest => IDLE_TAB_REQUEST
 // `configForms` is deliberately NOT a top-level dependency: hosts without the
 // optional settings package must still activate both main panels. The settings
 // tab is registered through an optional sub-injection below.
-export const inject = ['slots', 'layout', 'connection', 'remote', 'remote.session', 'remote.models', 'remote.subagents', 'sessions']
+export const inject = ['slots', 'layout', 'connection', 'remote', 'remote:session', 'remote:models', 'remote:subagents', 'sessions']
 
 interface PanelVisibility {
   showPresets: boolean
@@ -148,10 +148,10 @@ function readSubagentCatalog(ctx: Context, sessionId: string): SubagentCatalogEn
   return rows
 }
 
-/** One page RPC supplies both settlement bodies and the loaded-history window. */
+/** One events RPC supplies both settlement bodies and the loaded-history window. */
 async function readSettlementPage(ctx: Context & { readonly connection: ConnectionHandle }, sessionId: string): Promise<AgySettlementPage> {
-  const request = { address: { kind: 'session', sessionId }, maxMessages: 200 } as Parameters<typeof ctx.remote.session.page>[0]
-  const result = await ctx.remote.session.page(request)
+  const request = { address: { kind: 'session', sessionId }, maxMessages: 200 } as Parameters<typeof ctx.remote.session.events>[0]
+  const result = await ctx.remote.session.events(request)
   if (!result.ok) throw new Error(failureText(result.error))
   const found: AgySettlement[] = []
   let earliestTime: number | null = null

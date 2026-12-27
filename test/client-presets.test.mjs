@@ -139,8 +139,8 @@ runInNewContext(js, { module, exports: module.exports, __PRESETS_CSS__: css, __A
   if (id === '@deepseek-ai/dsh-client-ui-primitives') return { Button: 'HostButton', Input: 'HostInput', Modal: 'HostModal' }
   throw new Error(`Unexpected bundled dependency ${id}`)
 } })
-assert.ok(module.exports.inject.includes('remote.subagents'), 'inject must declare remote.subagents so the web stop path can reach interruptByUser')
-assert.ok(module.exports.inject.includes('remote.models'), 'inject must declare remote.models for the rc.1 model catalog')
+assert.ok(module.exports.inject.includes('remote:subagents'), 'inject must declare remote:subagents so the web stop path can reach interruptByUser')
+assert.ok(module.exports.inject.includes('remote:models'), 'inject must declare remote:models for the rc.1 model catalog')
 const registrations = new Map()
 const cleanups = []
 const navigation = []

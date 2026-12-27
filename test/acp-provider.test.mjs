@@ -93,7 +93,7 @@ async function stopAll(children) {
   const { provider } = makeProvider()
   assert.equal(provider.name, 'registry-acp')
   assert.deepEqual({ ...provider.capabilities }, {
-    agentOptions: false, agentPreset: false, outputSchema: false, depthLimit: false,
+    agentOptions: false, agentPreset: false, depthLimit: false,
   })
   assert.equal(provider.inheritsParentContext, false)
   assert.equal(provider.prepareContinuable, undefined)

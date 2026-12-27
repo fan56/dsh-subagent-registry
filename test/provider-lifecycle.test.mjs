@@ -229,7 +229,7 @@ const AGY_EVENT = 'loader/volatile-update'
   apply(ctx, config({ agyEnabled: true }))
   const provider = ctx.providers.get('registry-acp')
   assert.equal(provider?.name, 'registry-acp', 'registration went through syncAgyProvider at apply')
-  for (const key of ['agentOptions', 'agentPreset', 'outputSchema', 'depthLimit']) {
+  for (const key of ['agentOptions', 'agentPreset', 'depthLimit']) {
     assert.equal(provider.capabilities[key], false, `one-shot provider advertises no ${key}`)
   }
   assert.equal(provider.inheritsParentContext, false)

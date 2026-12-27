@@ -111,7 +111,7 @@ try {
   await ctx.plugin(Delegate, { provider: 'spawn', toolName: 'subagent', backgroundMode: 'continuable', maxDepth: 1 })
   await ctx.plugin(Delegate, { provider: 'fork', toolName: 'subagent_fork', backgroundMode: 'continuable', maxDepth: 1 })
   await ctx.plugin(SkillRegistry)
-  const parent = await ctx.agentLoop.create(SessionId('registry-smoke-parent'), { provider: 'smoke', model: 'parent' })
+  const parent = (await ctx.agents.create({ sessionId: SessionId('registry-smoke-parent'), agentOptions: { provider: 'smoke', model: 'parent' } })).agent
   const scope = scopeOf(parent.ctx)
   const assemble = () => ctx.systemPrompt.assemble({ scope })
   // rc.1 rebuilds the `systemUpdates` callback on every assembly; compare the

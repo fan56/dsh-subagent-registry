@@ -108,9 +108,7 @@
         order: 0
         plugins:
           - id: tool-presentation
-            name: '@deepseek-ai/dsh-agent-tool-presentation'
-            config:
-              mode: native
+            name: '@deepseek-ai/dsh-tool-registry-native'
     # The Codemode preset (migrated from @aiwayds/dsh-ptc-subagent): the
     # official PTC preset rows + a specialist persona. Only meaningful once
     # `ptcEnabled: true` puts the codemode tool on the registry — the persona
@@ -228,8 +226,6 @@
           - id: delegation
             name: cordis:group
             group: true
-            isolate:
-              workflowEngine: true
             config:
               - id: tool-subagent-control
                 name: '@deepseek-ai/dsh-tool-subagent-control'
@@ -269,20 +265,6 @@
                   provider: claude-code
                   toolName: subagent_claude_code
                   maxDepth: provider-managed
-              - id: workflow-ptc
-                name: '@deepseek-ai/dsh-workflow-ptc'
-                disabled: true
-                config:
-                  provider: spawn
-              - id: tool-workflow
-                name: '@deepseek-ai/dsh-tool-workflow'
-                disabled: true
-              - id: tool-ralph
-                name: '@deepseek-ai/dsh-tool-ralph'
-                disabled: true
-                config:
-                  subagentProvider: spawn
-                  maxRounds: 64
           - id: tool-ask-user
             name: '@deepseek-ai/dsh-tool-ask-user'
           - id: tool-todo
@@ -295,9 +277,7 @@
               fetch: true
               searchTimeoutMs: 60000
           - id: tool-presentation
-            name: '@deepseek-ai/dsh-agent-tool-presentation'
-            config:
-              mode: ptc
+            name: '@deepseek-ai/dsh-tool-registry-ptc'
           - id: present
             name: '@deepseek-ai/dsh-tool-present'
           - id: tool-plugin-manager
