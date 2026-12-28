@@ -6,7 +6,7 @@
   "main": "lib/index.js",
   "types": "lib/index.d.ts",
   "icon": "./icon.svg",
-  "license": "Apache-2.0",
+  "license": "SEE LICENSE IN LICENSE",
   "keywords": [
     "dsh",
     "dsh-plugin",
@@ -40,7 +40,9 @@
     "docs",
     "icon.svg",
     "locale/*.json",
-    "detail"
+    "detail",
+    "LICENSE",
+    "NOTICE"
   ],
   "scripts": {
     "build": "tsc --preserveSymlinks -p tsconfig.json && node scripts/build-client.mjs",
